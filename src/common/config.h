@@ -1586,9 +1586,13 @@ struct Config
     // disabled the desktop window behaves exactly as it always has. Like
     // resolution_scale, this takes effect on the next game start.
     bool fit_desktop_window = true;
-    // Halo 3 and ODST: one eye of the headset's picture on the monitor while in VR, which otherwise stays on its last
-    // flat frame (for anyone watching or streaming the window). One extra full-screen draw a frame.
+    // Desktop Spectator View (all six Halo titles): show one eye of the headset's picture on the monitor while in VR,
+    // which otherwise stays on its last flat frame (for anyone watching or streaming the window).
     bool desktop_mirror = true;
+    int desktop_mirror_eye = 0;                // 0 = Left eye, 1 = Right eye
+    float desktop_mirror_fov = 90.0f;          // Horizontal FOV in degrees (50..120, clamped to eye cover)
+    float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
+    bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
 
     // The VR frame is submitted inside MCC's desktop Present, so MCC's own
     // V-Sync would pace the HEADSET at the DESKTOP monitor's refresh -- a 60 Hz

@@ -1,0 +1,455 @@
+// Execute the production Tier 1 desktop viewer D3D11 pass on a real WARP device.
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+#include "../src/dll/d3d_state.h"
+#include "../src/common/vr_desktop_mirror_logic.h"
+
+using Microsoft::WRL::ComPtr;
+namespace
+{
+unsigned g_failures = 0;
+ID3D11Device* g_device = nullptr;
+ID3D11DeviceContext* g_context = nullptr;
+ID3D11VertexShader* g_blitVs = nullptr;
+ID3D11SamplerState* g_blitSampler = nullptr;
+ID3D11RasterizerState* g_blitRasterizer = nullptr;
+ID3D11DepthStencilState* g_blitDepthOff = nullptr;
+
+void Check(bool value, const char* why)
+{
+    if (!value)
+    {
+        ++g_failures;
+        std::fprintf(stderr, "vr_desktop_mirror_d3d11_tests FAIL: %s\n", why);
+    }
+}
+
+ComPtr<ID3DBlob> Compile(const char* source, const char* entry, const char* target)
+{
+    ComPtr<ID3DBlob> code, error;
+    const HRESULT hr = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr,
+                                  entry, target, 0, 0, &code, &error);
+    if (FAILED(hr))
+    {
+        std::fprintf(stderr, "fixture shader %s: %s\n", entry,
+                     error ? static_cast<const char*>(error->GetBufferPointer()) : "compile failed");
+    }
+    return code;
+}
+
+bool IsSrgb(DXGI_FORMAT format)
+{
+    return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+           format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+}
+
+bool EnsureBlitPipeline()
+{
+    if (g_blitVs && g_blitSampler && g_blitRasterizer && g_blitDepthOff)
+        return true;
+    static constexpr char kVs[] = R"(
+struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+Varying main(uint id : SV_VertexID) {
+    Varying o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    o.uv = uv;
+    return o;
+})";
+    const auto code = Compile(kVs, "main", "vs_5_0");
+    if (!code || FAILED(g_device->CreateVertexShader(code->GetBufferPointer(),
+                                                     code->GetBufferSize(), nullptr, &g_blitVs)))
+        return false;
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    if (FAILED(g_device->CreateSamplerState(&sampler, &g_blitSampler)))
+        return false;
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    if (FAILED(g_device->CreateRasterizerState(&raster, &g_blitRasterizer)))
+        return false;
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = FALSE;
+    return SUCCEEDED(g_device->CreateDepthStencilState(&depth, &g_blitDepthOff));
+}
+} // namespace
+
+#include "../src/dll/vr_desktop_mirror.inl"
+
+namespace
+{
+D3D11_TEXTURE2D_DESC Descriptor(UINT width, UINT height,
+                                DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                UINT arraySize = 1)
+{
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = width;
+    d.Height = height;
+    d.ArraySize = arraySize;
+    d.MipLevels = 1;
+    d.Format = format;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    return d;
+}
+
+ComPtr<ID3D11Texture2D> Texture(const D3D11_TEXTURE2D_DESC& d)
+{
+    ComPtr<ID3D11Texture2D> texture;
+    Check(SUCCEEDED(g_device->CreateTexture2D(&d, nullptr, &texture)), "fixture texture creation");
+    return texture;
+}
+
+void PaintSlice(ID3D11Texture2D* texture, UINT width, UINT height, UINT slice, uint32_t color)
+{
+    const std::vector<uint32_t> pixels(static_cast<size_t>(width) * height, color);
+    const UINT subresource = D3D11CalcSubresource(0, slice, 1);
+    g_context->UpdateSubresource(texture, subresource, nullptr, pixels.data(), width * 4, 0);
+}
+
+std::vector<uint32_t> Pixels(ID3D11Texture2D* texture, UINT slice = 0)
+{
+    D3D11_TEXTURE2D_DESC d{};
+    texture->GetDesc(&d);
+    d.BindFlags = 0;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.ArraySize = 1;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(g_device->CreateTexture2D(&d, nullptr, &staging)))
+        return {};
+    const UINT srcSubresource = D3D11CalcSubresource(0, slice, std::max(d.MipLevels, 1u));
+    g_context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture, srcSubresource, nullptr);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(g_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return {};
+    std::vector<uint32_t> result(static_cast<size_t>(d.Width) * d.Height);
+    for (UINT y = 0; y < d.Height; ++y)
+    {
+        std::memcpy(result.data() + static_cast<size_t>(y) * d.Width,
+                    static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+                    d.Width * 4);
+    }
+    g_context->Unmap(staging.Get(), 0);
+    return result;
+}
+
+bool Solid(ID3D11Texture2D* texture, uint32_t color, int tolerance = 1)
+{
+    const auto pixels = Pixels(texture);
+    if (pixels.empty())
+        return false;
+    for (uint32_t pixel : pixels)
+    {
+        for (unsigned shift = 0; shift < 32; shift += 8)
+        {
+            if (std::abs(static_cast<int>((pixel >> shift) & 255) -
+                         static_cast<int>((color >> shift) & 255)) > tolerance)
+                return false;
+        }
+    }
+    return true;
+}
+
+void TestLeftRightSliceCaptureAndSrgbPaths()
+{
+    // 2-slice TYPELESS stereo array (mirrors SteamVR/OpenXR swapchains).
+    const auto stereoDesc = Descriptor(32, 32, DXGI_FORMAT_R8G8B8A8_TYPELESS, 2);
+    auto stereo = Texture(stereoDesc);
+    constexpr uint32_t leftColor = 0xff224488u;
+    constexpr uint32_t rightColor = 0xff99cc33u;
+    PaintSlice(stereo.Get(), 32, 32, 0, leftColor);
+    PaintSlice(stereo.Get(), 32, 32, 1, rightColor);
+    const auto leftOrig = Pixels(stereo.Get(), 0);
+    const auto rightOrig = Pixels(stereo.Get(), 1);
+
+    const float coverHalf = std::atan(1.0f);
+    vr_desktop_mirror::RotationSmootherState smoother{};
+    vr_desktop_mirror::ShaderConstants constants{};
+    vr_desktop_mirror::FrustumResult frustum{};
+
+    const DXGI_FORMAT typedHints[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
+    const DXGI_FORMAT targetFormats[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
+
+    for (DXGI_FORMAT hint : typedHints)
+    {
+        for (DXGI_FORMAT targetFmt : targetFormats)
+        {
+            auto target = Texture(Descriptor(32, 18, targetFmt));
+            D3D11_TEXTURE2D_DESC targetDesc{};
+            target->GetDesc(&targetDesc);
+
+            // Left slice (eye 0)
+            Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, hint), "capture left slice from typeless array");
+            Check(vr_desktop_mirror::StepDesktopViewer(smoother, 1'000'000'000, 1, {}, coverHalf, coverHalf,
+                                                       1920, 1080, {0, 90.0f, 0.0f, false}, constants, frustum),
+                  "step viewer for left eye");
+            Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                    target.Get(), targetDesc, constants) &&
+                      Solid(target.Get(), leftColor, 1),
+                  "left eye slice draws with exact sRGB/UNORM conversion");
+
+            // Right slice (eye 1)
+            Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 1, hint), "capture right slice from typeless array");
+            Check(vr_desktop_mirror::StepDesktopViewer(smoother, 1'016'666'666, 1, {}, coverHalf, coverHalf,
+                                                       1920, 1080, {1, 90.0f, 0.0f, false}, constants, frustum),
+                  "step viewer for right eye");
+            Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                    target.Get(), targetDesc, constants) &&
+                      Solid(target.Get(), rightColor, 1),
+                  "right eye slice draws with exact sRGB/UNORM conversion");
+        }
+    }
+
+    Check(Pixels(stereo.Get(), 0) == leftOrig && Pixels(stereo.Get(), 1) == rightOrig,
+          "stereo swapchain array slices remain unmodified");
+}
+
+void TestFovZoomAndRotatedProjection()
+{
+    const auto stereoDesc = Descriptor(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, 2);
+    auto stereo = Texture(stereoDesc);
+    std::vector<uint32_t> gradient(64 * 64);
+    for (UINT y = 0; y < 64; ++y)
+    {
+        for (UINT x = 0; x < 64; ++x)
+        {
+            const uint32_t r = static_cast<uint32_t>(std::lround(255.0 * (x + 0.5) / 64.0));
+            const uint32_t g = static_cast<uint32_t>(std::lround(255.0 * (y + 0.5) / 64.0));
+            gradient[static_cast<size_t>(y) * 64 + x] = 0xff000000u | (g << 8) | r;
+        }
+    }
+    g_context->UpdateSubresource(stereo.Get(), 0, nullptr, gradient.data(), 64 * 4, 0);
+    PaintSlice(stereo.Get(), 64, 64, 1, 0xffffffffu);
+
+    auto target = Texture(Descriptor(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM));
+    D3D11_TEXTURE2D_DESC targetDesc{};
+    target->GetDesc(&targetDesc);
+
+    const float coverHalf = std::atan(1.376f); // ~54 deg half-angle
+    vr_desktop_mirror::RotationSmootherState smoother{};
+    vr_desktop_mirror::ShaderConstants constants{};
+    vr_desktop_mirror::FrustumResult frustum{};
+
+    // Zoomed-in 60 deg HFOV + 5 deg yaw offset between smoothed and actual camera.
+    const vr_desktop_mirror::Quat q0 = vr_desktop_mirror::FromYawPitchRoll(0.0f, 0.0f, 0.0f);
+    const vr_desktop_mirror::Quat q1 = vr_desktop_mirror::FromYawPitchRoll(5.0f * vr_desktop_mirror::kDegToRad, 0.0f, 0.0f);
+    vr_desktop_mirror::StepDesktopViewer(smoother, 1'000'000'000, 1, q0, coverHalf, coverHalf,
+                                         64, 36, {0, 60.0f, 0.8f, false}, constants, frustum);
+    vr_desktop_mirror::StepDesktopViewer(smoother, 1'011'111'111, 1, q1, coverHalf, coverHalf,
+                                         64, 36, {0, 60.0f, 0.8f, false}, constants, frustum);
+
+    Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM) &&
+              DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                target.Get(), targetDesc, constants),
+          "zoomed and rotated reprojection renders");
+
+    const auto output = Pixels(target.Get());
+    bool matchesCpuProjection = output.size() == 64u * 36u;
+    for (UINT y = 0; matchesCpuProjection && y < 36; ++y)
+    {
+        for (UINT x = 0; x < 64; ++x)
+        {
+            const float u = (static_cast<float>(x) + 0.5f) / 64.0f;
+            const float v = (static_cast<float>(y) + 0.5f) / 36.0f;
+            float eu = 0.0f, ev = 0.0f;
+            if (!vr_desktop_mirror::ProjectDesktopUv(constants, u, v, eu, ev))
+            {
+                matchesCpuProjection = false;
+                break;
+            }
+            const uint32_t pixel = output[static_cast<size_t>(y) * 64 + x];
+            const int gotR = static_cast<int>(pixel & 255);
+            const int gotG = static_cast<int>((pixel >> 8) & 255);
+            const int expR = static_cast<int>(std::lround(eu * 255.0f));
+            const int expG = static_cast<int>(std::lround(ev * 255.0f));
+            if (std::abs(gotR - expR) > 3 || std::abs(gotG - expG) > 3)
+            {
+                matchesCpuProjection = false;
+                break;
+            }
+        }
+    }
+    Check(matchesCpuProjection, "GPU shader output matches ProjectDesktopUv math across full 64x36 frame");
+}
+
+bool SameState(const D3DStateBackup& a, const D3DStateBackup& b)
+{
+    return !std::memcmp(a.rtvs, b.rtvs, sizeof(a.rtvs)) && a.dsv == b.dsv &&
+           a.numViewports == b.numViewports &&
+           !std::memcmp(a.viewports, b.viewports, a.numViewports * sizeof(D3D11_VIEWPORT)) &&
+           a.rasterizer == b.rasterizer && a.blend == b.blend &&
+           !std::memcmp(a.blendFactor, b.blendFactor, sizeof(a.blendFactor)) &&
+           a.sampleMask == b.sampleMask && a.depthStencil == b.depthStencil && a.stencilRef == b.stencilRef &&
+           a.inputLayout == b.inputLayout && a.topology == b.topology &&
+           a.vs == b.vs && a.ps == b.ps && a.gs == b.gs &&
+           a.psSrv0 == b.psSrv0 && a.psSampler0 == b.psSampler0;
+}
+
+class LifetimeMarker final : public IUnknown
+{
+    ULONG refs_{1};
+    std::shared_ptr<bool> released_;
+public:
+    explicit LifetimeMarker(std::shared_ptr<bool> released) : released_(std::move(released)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override
+    {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != __uuidof(IUnknown)) return E_NOINTERFACE;
+        *out = this;
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG rem = --refs_;
+        if (!rem)
+        {
+            *released_ = true;
+            delete this;
+        }
+        return rem;
+    }
+};
+
+void TestStateAndLifetime()
+{
+    const auto d = Descriptor(16, 16);
+    auto stereo = Texture(Descriptor(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, 2));
+    PaintSlice(stereo.Get(), 16, 16, 0, 0xff224466u);
+    PaintSlice(stereo.Get(), 16, 16, 1, 0xff88aaccu);
+    Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM), "capture eye for state test");
+
+    auto nativeTarget = Texture(d);
+    auto target = Texture(d);
+    ComPtr<ID3D11RenderTargetView> rtv;
+    Check(SUCCEEDED(g_device->CreateRenderTargetView(nativeTarget.Get(), nullptr, &rtv)), "native RTV");
+
+    D3D11_BUFFER_DESC cbDesc{};
+    cbDesc.ByteWidth = 16;
+    cbDesc.Usage = D3D11_USAGE_DEFAULT;
+    cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11Buffer> nativeCb;
+    Check(SUCCEEDED(g_device->CreateBuffer(&cbDesc, nullptr, &nativeCb)), "native PS CB0");
+
+    static constexpr char kLinkedPs[] = R"(
+interface IColor { float4 Evaluate(); };
+class ColorChoice : IColor { float4 value; float4 Evaluate() { return value; } };
+ColorChoice nativeColor;
+IColor chosenColor;
+float4 main() : SV_Target { return chosenColor.Evaluate(); }
+)";
+    const auto code = Compile(kLinkedPs, "main", "ps_5_0");
+    ComPtr<ID3D11ClassLinkage> linkage;
+    ComPtr<ID3D11ClassInstance> instance;
+    ComPtr<ID3D11PixelShader> linkedPs;
+    const bool ready = code &&
+        SUCCEEDED(g_device->CreateClassLinkage(&linkage)) &&
+        SUCCEEDED(g_device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
+                                              linkage.Get(), &linkedPs)) &&
+        SUCCEEDED(linkage->CreateClassInstance("ColorChoice", 0, 0, 0, 0, &instance));
+    Check(ready, "dynamic shader linkage fixture created");
+    if (!ready)
+        return;
+
+    auto* rtvPtr = rtv.Get();
+    auto* cbPtr = nativeCb.Get();
+    auto* clsPtr = instance.Get();
+    const D3D11_VIEWPORT vps[] = {{1, 1, 8, 8, 0, 1}};
+    g_context->OMSetRenderTargets(1, &rtvPtr, nullptr);
+    g_context->RSSetViewports(1, vps);
+    g_context->PSSetShader(linkedPs.Get(), &clsPtr, 1);
+    g_context->PSSetConstantBuffers(0, 1, &cbPtr);
+
+    D3DStateBackup before, after;
+    before.Capture(g_context);
+
+    vr_desktop_mirror::RotationSmootherState smoother{};
+    vr_desktop_mirror::ShaderConstants constants{};
+    vr_desktop_mirror::FrustumResult frustum{};
+    vr_desktop_mirror::StepDesktopViewer(smoother, 1'000'000'000, 1, {}, std::atan(1.0f), std::atan(1.0f),
+                                         16, 16, {0, 90.0f, 0.0f, false}, constants, frustum);
+    Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                            target.Get(), d, constants) &&
+              Solid(target.Get(), 0xff224466u, 1),
+          "DrawDesktopViewer executes cleanly over dynamically linked native shader");
+
+    after.Capture(g_context);
+    Check(SameState(before, after), "D3D11 pipeline state restored identically");
+    before.Release();
+    after.Release();
+
+    ComPtr<ID3D11Buffer> actualCb;
+    g_context->PSGetConstantBuffers(0, 1, &actualCb);
+    Check(actualCb.Get() == nativeCb.Get(), "PS constant buffer slot 0 restored identically");
+
+    ComPtr<ID3D11PixelShader> actualPs;
+    ID3D11ClassInstance* actualCls = nullptr;
+    UINT count = 1;
+    g_context->PSGetShader(&actualPs, &actualCls, &count);
+    Check(actualPs.Get() == linkedPs.Get() && count == 1 && actualCls == instance.Get(),
+          "Dynamic shader class linkage instance restored");
+    if (actualCls)
+        actualCls->Release();
+
+    g_context->ClearState();
+    Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                            target.Get(), d, constants),
+          "DrawDesktopViewer runs with zero preexisting viewports");
+    UINT vpCount = 0;
+    g_context->RSGetViewports(&vpCount, nullptr);
+    Check(vpCount == 0, "Zero preexisting viewports remain zero");
+
+    // Verify DrawDesktopViewer never retains a backbuffer reference across frames.
+    const GUID lifetimeGuid = {0x9d6d0e1a, 0x3b6c, 0x45f2, {0x8e, 0x11, 0x42, 0x77, 0x99, 0x12, 0xab, 0xcd}};
+    auto destroyed = std::make_shared<bool>(false);
+    auto* marker = new LifetimeMarker(destroyed);
+    Check(SUCCEEDED(target->SetPrivateDataInterface(lifetimeGuid, marker)), "backbuffer lifetime marker attached");
+    marker->Release();
+    target.Reset();
+    g_context->Flush();
+    Check(*destroyed, "DrawDesktopViewer drops temporary backbuffer RTV immediately before returning");
+}
+} // namespace
+
+int main()
+{
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1,
+                                 D3D11_SDK_VERSION, &device, nullptr, &context)))
+        return 2;
+    g_device = device.Get();
+    g_context = context.Get();
+
+    TestLeftRightSliceCaptureAndSrgbPaths();
+    TestFovZoomAndRotatedProjection();
+    TestStateAndLifetime();
+
+    context->ClearState();
+    ReleaseDesktopViewerResources();
+    if (g_blitVs) g_blitVs->Release();
+    if (g_blitSampler) g_blitSampler->Release();
+    if (g_blitRasterizer) g_blitRasterizer->Release();
+    if (g_blitDepthOff) g_blitDepthOff->Release();
+    g_device = nullptr;
+    g_context = nullptr;
+    if (!g_failures)
+        std::puts("vr_desktop_mirror_d3d11_tests passed");
+    return g_failures ? 1 : 0;
+}

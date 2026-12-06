@@ -85,6 +85,10 @@ int main()
     g_config.aim_frame_hud_height_scale = 0.9f;
     g_config.reclaimer_share_device = false;
     g_config.desktop_mirror = false;
+    g_config.desktop_mirror_eye = 1;
+    g_config.desktop_mirror_fov = 72.5f;
+    g_config.desktop_mirror_smoothing = 0.45f;
+    g_config.desktop_mirror_level_horizon = true;
     g_config.two_hand_one_hand_range_m = 0.30f;
     ConfigSave();
 
@@ -128,6 +132,12 @@ int main()
           "aim_frame_hud_height_scale is remembered");
     Check(!g_config.reclaimer_share_device, "reclaimer_share_device is remembered");
     Check(!g_config.desktop_mirror, "desktop_mirror is remembered");
+    Check(g_config.desktop_mirror_eye == 1, "desktop_mirror_eye is remembered");
+    Check(g_config.desktop_mirror_fov > 72.4f && g_config.desktop_mirror_fov < 72.6f,
+          "desktop_mirror_fov is remembered");
+    Check(g_config.desktop_mirror_smoothing > 0.44f && g_config.desktop_mirror_smoothing < 0.46f,
+          "desktop_mirror_smoothing is remembered");
+    Check(g_config.desktop_mirror_level_horizon, "desktop_mirror_level_horizon is remembered");
     Check(g_config.two_hand_one_hand_range_m > 0.29f && g_config.two_hand_one_hand_range_m < 0.31f,
           "two_hand_one_hand_range_m is remembered");
 

@@ -94,6 +94,11 @@ void Telemetry_RequestStart() noexcept {}
 void Telemetry_RequestStop() noexcept {}
 
 bool VR_GetDlssRenderPlan(VrDlssRenderPlan&) { return false; }
+bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg)
+{
+    effectiveHfovDeg = maxCoverHfovDeg = 0.0f;
+    return false;
+}
 bool VR_HolsterCaptureArmed() noexcept { return false; }
 bool VR_IsPausePresentation() { return false; }
 bool VR_IsScopeActive() { return false; }

@@ -3002,6 +3002,7 @@ namespace
 
     #include "haloce_desktop_mirror.inl"
     #include "../common/vr_desktop_mirror_logic.h"
+    #include "vr_desktop_mirror.inl"
 
     // Image-quality pipeline. Compiles the resolve/AA/sharpen pixel shaders and
     // the params constant buffer once; reuses the blit VS/sampler/rasterizer/
@@ -18222,6 +18223,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // Build the descriptors every frame from the predicted eye poses/FOV.
         // A later M2 render hook only needs to fill/release both swapchain
         // images and replace the mono quad in `layers` with `projection`.
+        float stereoCoverHalfX[2]{}, stereoCoverHalfY[2]{};
+        bool stereoCoverValid = false;
         if (viewsValid && g_stereoChain != XR_NULL_HANDLE && locatedViewCount == 2)
         {
             projection.space = g_localSpace;
@@ -18393,6 +18396,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             }
             if (renderFovsValid)
             {
+                stereoCoverHalfX[0] = haloHalfX[0];
+                stereoCoverHalfX[1] = haloHalfX[1];
+                stereoCoverHalfY[0] = haloHalfY[0];
+                stereoCoverHalfY[1] = haloHalfY[1];
+                stereoCoverValid = true;
                 // Also cover the symmetric-FOV fallback: asynchronous CE
                 // preparation always submits the pose that drew these pixels.
                 if (ceImages)
@@ -18419,6 +18427,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 D3D11_TEXTURE2D_DESC bd{};
                 backbuffer->GetDesc(&bd);
                 HaloCE_RecordPresentationTexture(backbuffer,bd);
+                bool desktopMirrorCaptured = false;
+                bool desktopMirrorTheater = false;
+                bool desktopMirrorAimFrame = false;
+                const int desktopMirrorEye = monoFrame
+                    ? monoEye
+                    : std::clamp(g_config.desktop_mirror_eye, 0, 1);
                 if (g_recenterRequested.exchange(
                         false, std::memory_order_acq_rel))
                 {
@@ -19062,6 +19076,22 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         ReportIqGpuTiming();
                         theaterProjectionReady =
                             theaterProjectionAttempted && everyEyeUploaded;
+                        if (g_config.desktop_mirror && everyEyeUploaded &&
+                            !D3D_HostUiPanelIsScreen())
+                        {
+                            if (theaterProjectionAttempted)
+                            {
+                                desktopMirrorTheater = true;
+                                g_desktopMirrorSmoother.Reset();
+                            }
+                            else
+                            {
+                                desktopMirrorCaptured = CaptureDesktopViewerEyeSlice(
+                                    g_stereoImages[idx],
+                                    static_cast<uint32_t>(desktopMirrorEye),
+                                    static_cast<DXGI_FORMAT>(g_xrFormat));
+                            }
+                        }
                         const XrResult stereoRelease =
                             xrReleaseSwapchainImage(g_stereoChain, &ri);
                         stereoReleased = exactStereoTransaction
@@ -19663,6 +19693,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                                   aimFrameQuads)
                             : 0;
                         const bool aimFrameQueued = aimFrameQuadCount > 0;
+                        desktopMirrorAimFrame = aimFrameQueued;
                         if (reachProjectionAdmitted)
                         {
                             if (theaterPresentation)
@@ -20801,106 +20832,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     }
                 }
 
-                // H3/H2's native final output already contains one full eye.
-                // CE leaves its packed native atlas here instead. Present one
-                // completed eye only after all headset/screen consumers above
-                // have read their inputs, while the same pair borrow is held.
-                // A desktop failure is independent of XR ownership/submission.
-                if (ceImages&&ceOwned&&stereoWorldFrame)
-                {
-                    const bool mirrored=MirrorCeDesktop(ceLease.pair,backbuffer,bd);
-                    static int lastCeMirrorState=-1;
-                    static uint64_t lastCeMirrorLogMs=0;
-                    const uint64_t nowMs=GetTickCount64();
-                    if (lastCeMirrorState!=static_cast<int>(mirrored)||
-                        (!mirrored&&nowMs-lastCeMirrorLogMs>=2000))
-                    {
-                        lastCeMirrorState=static_cast<int>(mirrored);lastCeMirrorLogMs=nowMs;
-                        LOG("CE desktop mirror: %s; left eye %ux%u -> desktop %ux%u; XR pair unchanged",
-                            mirrored?"one view":"copy failed; native output retained",
-                            ceLease.pair.descriptor.Width,ceLease.pair.descriptor.Height,bd.Width,bd.Height);
-                    }
-                }
-
-                // HALO 3 AND ODST ON THE MONITOR (desktop_mirror): the world is drawn into the eye caches, so what the
-                // game presents stays as it was. One finished eye goes to the window, cropped to its shape. Not over
-                // a menu of the host's on the panel (Project Reclaimer): its drawing is the point of that frame. Any
-                // other host drawing is not held for: under ODST it draws into every frame. The view is let go at
-                // once: it would hold the backbuffer, which a host's next engine needs freed.
-                const GameTitle mirrorTitle=TitleAdapter_GetActiveTitle();
-                static uint32_t mirrorFrames=0,mirrorDraws=0;
-                static uint64_t mirrorReportMs=0;
-                ++mirrorFrames;
-                if (g_config.desktop_mirror&&stereoWorldFrame&&!D3D_HostUiPanelIsScreen()&&
-                    (mirrorTitle==GameTitle::Halo3||mirrorTitle==GameTitle::Halo3ODST))
-                {
-                    const int mirrorEye=monoFrame?monoEye:0;
-                    float mirrorHalfX[2]{},mirrorHalfY[2]{};
-                    RECT mirrorClient{};
-                    D3D11_VIEWPORT mirrorViewport{};
-                    mirrorViewport.MaxDepth=1.0f;
-                    // Every 10 s: whether the drawing changes the backbuffer the window is to show.
-                    const uint64_t mirrorNowMs=GetTickCount64();
-                    const bool mirrorReport=mirrorNowMs-mirrorReportMs>=10000;
-                    uint32_t texelBefore=0,texelAfter=0;
-                    const bool readBefore=mirrorReport&&ReadDesktopMiddle(backbuffer,bd,texelBefore);
-                    const bool mirrored=g_eyeCache[mirrorEye]&&g_eyeHasImage[mirrorEye]&&
-                        Game_GetRenderHalfFovs(g_preparedFrame.serial,mirrorHalfX,mirrorHalfY)&&
-                        GetClientRect(D3D_GameWindow(),&mirrorClient)&&
-                        vr_desktop_mirror::CropViewport(std::tan(mirrorHalfX[mirrorEye]),std::tan(mirrorHalfY[mirrorEye]),
-                            mirrorClient.right-mirrorClient.left,mirrorClient.bottom-mirrorClient.top,
-                            bd.Width,bd.Height,mirrorViewport.TopLeftX,mirrorViewport.TopLeftY,
-                            mirrorViewport.Width,mirrorViewport.Height)&&
-                        DrawEyeToDesktop(g_eyeCache[mirrorEye],g_eyeCacheDesc,backbuffer,bd,mirrorViewport);
-                    if (g_ceDesktopRtv) g_ceDesktopRtv->Release();
-                    g_ceDesktopRtv=nullptr;g_ceDesktopBuffer=nullptr;
-                    mirrorDraws+=mirrored?1u:0u;
-                    if (mirrorReport)
-                    {
-                        const bool readAfter=ReadDesktopMiddle(backbuffer,bd,texelAfter);
-                        LOG("desktop mirror: %u of %u frames drawn in 10 s; backbuffer %p middle texel %s%08X -> %s%08X",
-                            mirrorDraws,mirrorFrames,static_cast<void*>(backbuffer),readBefore?"":"unread ",texelBefore,
-                            readAfter?"":"unread ",texelAfter);
-                        mirrorReportMs=mirrorNowMs;
-                        mirrorDraws=mirrorFrames=0;
-                    }
-                    static int lastMirrorState=-1;
-                    if (lastMirrorState!=static_cast<int>(mirrored))
-                    {
-                        lastMirrorState=static_cast<int>(mirrored);
-                        LOG("desktop mirror: %s; eye %d, window %ldx%ld, backbuffer %ux%u",
-                            mirrored?"on":"not drawn; the window keeps what the game presents",mirrorEye,
-                            mirrorClient.right-mirrorClient.left,mirrorClient.bottom-mirrorClient.top,bd.Width,bd.Height);
-                        // Which window this swapchain really shows, against the one on top of the monitor.
-                        DXGI_SWAP_CHAIN_DESC mirrorChain{};
-                        sc->GetDesc(&mirrorChain);
-                        RECT shown{};GetWindowRect(mirrorChain.OutputWindow,&shown);
-                        POINT middle{(shown.left+shown.right)/2,(shown.top+shown.bottom)/2};
-                        const HWND top=GetAncestor(WindowFromPoint(middle),GA_ROOT);
-                        char chainClass[64]{},topClass[64]{};
-                        GetClassNameA(mirrorChain.OutputWindow,chainClass,sizeof(chainClass));
-                        GetClassNameA(top,topClass,sizeof(topClass));
-                        LOG("desktop mirror: the swapchain shows window %p (%s), visible %d, the mod's game window %p; "
-                            "on top at its middle: %p (%s); foreground %p",
-                            static_cast<void*>(mirrorChain.OutputWindow),chainClass,
-                            IsWindowVisible(mirrorChain.OutputWindow)?1:0,static_cast<void*>(D3D_GameWindow()),
-                            static_cast<void*>(top),topClass,static_cast<void*>(GetForegroundWindow()));
-                        LOG("desktop mirror: that window: style 0x%08llX, extended 0x%08llX, %ldx%ld at %ld,%ld",
-                            static_cast<unsigned long long>(GetWindowLongPtrW(mirrorChain.OutputWindow,GWL_STYLE)),
-                            static_cast<unsigned long long>(GetWindowLongPtrW(mirrorChain.OutputWindow,GWL_EXSTYLE)),
-                            shown.right-shown.left,shown.bottom-shown.top,shown.left,shown.top);
-                        EnumChildWindows(mirrorChain.OutputWindow,[](HWND child,LPARAM)->BOOL{
-                            char childClass[64]{};
-                            GetClassNameA(child,childClass,sizeof(childClass));
-                            RECT rect{};GetWindowRect(child,&rect);
-                            LOG("desktop mirror: child window %p (%s), visible %d, %ldx%ld at %ld,%ld",
-                                static_cast<void*>(child),childClass,IsWindowVisible(child)?1:0,
-                                rect.right-rect.left,rect.bottom-rect.top,rect.left,rect.top);
-                            return TRUE;
-                        },0);
-                    }
-                }
-
                 if (g_abortFrameForSwapchainFailure)
                 {
 #if HALOMCCVR_HALO2_STEREO6DOF
@@ -20967,6 +20898,188 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     }
                 }
 #endif
+
+                // UNIFIED DESKTOP SPECTATOR VIEWER (Tier 1, all six Halo titles):
+                // Runs after PrepareHostUiPanel so Project Reclaimer reads the untouched host backbuffer
+                // first, and after swapchain failure aborts so aborted frames leave the monitor intact.
+                // Any temporary backbuffer RTV is created and released inside DrawDesktopViewer so no
+                // backbuffer reference is ever retained between presents.
+                {
+                    const GameTitle mirrorTitle = TitleAdapter_GetActiveTitle();
+                    static uint32_t mirrorFrames = 0, mirrorDraws = 0;
+                    static uint64_t mirrorReportMs = 0;
+                    ++mirrorFrames;
+                    bool desktopMirrorDrawn = false;
+                    if (stereoWorldFrame && !D3D_HostUiPanelIsScreen())
+                    {
+                        const bool canDrawTier1 = g_config.desktop_mirror && desktopMirrorCaptured &&
+                            stereoCoverValid && desktopMirrorEye >= 0 && desktopMirrorEye < 2 &&
+                            desktopMirrorEye < static_cast<int>(projectionViews.size());
+                        if (canDrawTier1)
+                        {
+                            RECT mirrorClient{};
+                            long winW = static_cast<long>(bd.Width);
+                            long winH = static_cast<long>(bd.Height);
+                            if (GetClientRect(D3D_GameWindow(), &mirrorClient) &&
+                                mirrorClient.right > mirrorClient.left &&
+                                mirrorClient.bottom > mirrorClient.top)
+                            {
+                                winW = mirrorClient.right - mirrorClient.left;
+                                winH = mirrorClient.bottom - mirrorClient.top;
+                            }
+
+                            vr_desktop_mirror::ViewerParams viewerParams{};
+                            viewerParams.eye = desktopMirrorEye;
+                            viewerParams.horizontalFovDeg = g_config.desktop_mirror_fov;
+                            float coverHalfX = stereoCoverHalfX[desktopMirrorEye];
+                            float coverHalfY = stereoCoverHalfY[desktopMirrorEye];
+                            if (desktopMirrorAimFrame)
+                            {
+                                viewerParams.smoothing = 0.0f;
+                                viewerParams.levelHorizon = false;
+                                g_desktopMirrorSmoother.Reset();
+                                const float afTanX = g_aimFramePicture.tanX.load(std::memory_order_relaxed);
+                                const float afTanY = g_aimFramePicture.tanY.load(std::memory_order_relaxed);
+                                if (std::isfinite(afTanX) && std::isfinite(afTanY) &&
+                                    afTanX > 1.0e-4f && afTanX < 100.0f &&
+                                    afTanY > 1.0e-4f && afTanY < 100.0f)
+                                {
+                                    coverHalfX = std::atan(afTanX);
+                                    coverHalfY = std::atan(afTanY);
+                                }
+                            }
+                            else
+                            {
+                                viewerParams.smoothing = g_config.desktop_mirror_smoothing;
+                                viewerParams.levelHorizon = g_config.desktop_mirror_level_horizon;
+                            }
+
+                            const uint32_t titleGen = TitleAdapter_GetGeneration(mirrorTitle);
+                            const uint64_t modeBits = static_cast<uint64_t>(TitleAdapter_GetRuntimeMode());
+                            const uint64_t contextEpoch =
+                                (static_cast<uint64_t>(mirrorTitle) << 56) |
+                                (static_cast<uint64_t>(titleGen) << 24) |
+                                (modeBits << 8) |
+                                (desktopMirrorAimFrame ? 2ull : 0ull) |
+                                (monoFrame ? 1ull : 0ull);
+
+                            const XrQuaternionf& viewQ = projectionViews[desktopMirrorEye].pose.orientation;
+                            const vr_desktop_mirror::Quat actualQ{viewQ.x, viewQ.y, viewQ.z, viewQ.w};
+
+                            vr_desktop_mirror::ShaderConstants shaderConstants{};
+                            vr_desktop_mirror::FrustumResult frustum{};
+                            const uint64_t mirrorNowMs = GetTickCount64();
+                            const bool mirrorReport = mirrorNowMs - mirrorReportMs >= 10000;
+                            uint32_t texelBefore = 0, texelAfter = 0;
+                            const bool readBefore = mirrorReport && ReadDesktopMiddle(backbuffer, bd, texelBefore);
+
+                            desktopMirrorDrawn =
+                                vr_desktop_mirror::StepDesktopViewer(
+                                    g_desktopMirrorSmoother, fs.predictedDisplayTime, contextEpoch, actualQ,
+                                    coverHalfX, coverHalfY,
+                                    winW, winH, viewerParams, shaderConstants, frustum) &&
+                                DrawDesktopViewer(
+                                    g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                    backbuffer, bd, shaderConstants);
+
+                            if (desktopMirrorDrawn)
+                            {
+                                g_desktopMirrorLastEffectiveHfov.store(
+                                    frustum.effectiveHorizontalFovDeg, std::memory_order_relaxed);
+                                g_desktopMirrorLastMaxHfov.store(
+                                    frustum.maxCoverHorizontalFovDeg, std::memory_order_relaxed);
+                            }
+                            else
+                            {
+                                ResetDesktopViewerReadout();
+                            }
+
+                            mirrorDraws += desktopMirrorDrawn ? 1u : 0u;
+                            if (mirrorReport)
+                            {
+                                const bool readAfter = ReadDesktopMiddle(backbuffer, bd, texelAfter);
+                                LOG("desktop mirror: %u of %u frames drawn in 10 s; backbuffer %p middle texel %s%08X -> %s%08X",
+                                    mirrorDraws, mirrorFrames, static_cast<void*>(backbuffer),
+                                    readBefore ? "" : "unread ", texelBefore,
+                                    readAfter ? "" : "unread ", texelAfter);
+                                mirrorReportMs = mirrorNowMs;
+                                mirrorDraws = mirrorFrames = 0;
+                            }
+
+                            static int lastMirrorState = -1;
+                            static int lastMirrorEyeLogged = -1;
+                            if (lastMirrorState != static_cast<int>(desktopMirrorDrawn) ||
+                                lastMirrorEyeLogged != desktopMirrorEye)
+                            {
+                                lastMirrorState = static_cast<int>(desktopMirrorDrawn);
+                                lastMirrorEyeLogged = desktopMirrorEye;
+                                LOG("desktop mirror: %s; title %d, eye %d, fov %.0f/%.0f deg, window %ldx%ld, backbuffer %ux%u",
+                                    desktopMirrorDrawn ? "on" : "not drawn; the window keeps what the game presents",
+                                    static_cast<int>(mirrorTitle), desktopMirrorEye,
+                                    frustum.effectiveHorizontalFovDeg, frustum.maxCoverHorizontalFovDeg,
+                                    winW, winH, bd.Width, bd.Height);
+                            }
+                        }
+                        else if (g_config.desktop_mirror && desktopMirrorTheater &&
+                                 (mirrorTitle == GameTitle::Halo3 || mirrorTitle == GameTitle::Halo3ODST))
+                        {
+                            ResetDesktopViewerReadout();
+                            float mirrorHalfX[2]{}, mirrorHalfY[2]{};
+                            RECT mirrorClient{};
+                            D3D11_VIEWPORT mirrorViewport{};
+                            mirrorViewport.MaxDepth = 1.0f;
+                            const bool mirrored = g_eyeCache[desktopMirrorEye] && g_eyeHasImage[desktopMirrorEye] &&
+                                Game_GetRenderHalfFovs(g_preparedFrame.serial, mirrorHalfX, mirrorHalfY) &&
+                                GetClientRect(D3D_GameWindow(), &mirrorClient) &&
+                                vr_desktop_mirror::CropViewport(
+                                    std::tan(mirrorHalfX[desktopMirrorEye]),
+                                    std::tan(mirrorHalfY[desktopMirrorEye]),
+                                    mirrorClient.right - mirrorClient.left,
+                                    mirrorClient.bottom - mirrorClient.top,
+                                    bd.Width, bd.Height, mirrorViewport.TopLeftX, mirrorViewport.TopLeftY,
+                                    mirrorViewport.Width, mirrorViewport.Height) &&
+                                DrawEyeToDesktop(g_eyeCache[desktopMirrorEye], g_eyeCacheDesc,
+                                                 backbuffer, bd, mirrorViewport);
+                            if (g_ceDesktopRtv)
+                                g_ceDesktopRtv->Release();
+                            g_ceDesktopRtv = nullptr;
+                            g_ceDesktopBuffer = nullptr;
+                            desktopMirrorDrawn = mirrored;
+                        }
+                        else
+                        {
+                            g_desktopMirrorSmoother.Reset();
+                            ResetDesktopViewerReadout();
+                        }
+
+                        if (!desktopMirrorDrawn && ceImages && ceOwned)
+                        {
+                            const bool mirrored = MirrorCeDesktop(ceLease.pair, backbuffer, bd);
+                            if (g_ceDesktopRtv)
+                                g_ceDesktopRtv->Release();
+                            g_ceDesktopRtv = nullptr;
+                            g_ceDesktopBuffer = nullptr;
+                            static int lastCeMirrorState = -1;
+                            static uint64_t lastCeMirrorLogMs = 0;
+                            const uint64_t nowMs = GetTickCount64();
+                            if (lastCeMirrorState != static_cast<int>(mirrored) ||
+                                (!mirrored && nowMs - lastCeMirrorLogMs >= 2000))
+                            {
+                                lastCeMirrorState = static_cast<int>(mirrored);
+                                lastCeMirrorLogMs = nowMs;
+                                LOG("CE desktop mirror: %s; left eye %ux%u -> desktop %ux%u; XR pair unchanged",
+                                    mirrored ? "one view" : "copy failed; native output retained",
+                                    ceLease.pair.descriptor.Width, ceLease.pair.descriptor.Height,
+                                    bd.Width, bd.Height);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        g_desktopMirrorSmoother.Reset();
+                        ResetDesktopViewerReadout();
+                    }
+                }
 
                 // One-shot welcome page for this launch. The latch is a
                 // process-lifetime static that is never cleared, so quitting a
@@ -22695,6 +22808,7 @@ void VR_ReleaseSwapchainHolds()
 {
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ReleaseDesktopViewerResources();
     ReleaseSourceViews();
     if (ID3D11Texture2D* retained =
             g_nextGameBackbuffer.exchange(nullptr, std::memory_order_acq_rel))
@@ -22745,6 +22859,7 @@ void VR_BeforePresent(IDXGISwapChain* sc)
     // engine's targets names nothing it will bind, and while it stands nothing of this engine's would be learned.
     if (g_forgetEngineTargets.exchange(false, std::memory_order_acq_rel))
     {
+        ReleaseDesktopViewerResources();
         ReleaseSourceViews();
         ReleaseDlssResources();
         if (g_sceneColorRtv)
@@ -23234,6 +23349,7 @@ bool VR_OnResizeBuffers(IDXGISwapChain* sc)
 {
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ReleaseDesktopViewerResources();
 #if HALOMCCVR_HALO2_STEREO6DOF
     VR_ResetHalo2SynchronousStereo();
 #endif
@@ -23525,6 +23641,7 @@ void VR_DetachGamePresentation()
 #endif
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ReleaseDesktopViewerResources();
     ReleaseSourceViews();
     ReleaseIqChain();
     ReleaseIqTimer();
@@ -23715,6 +23832,21 @@ bool VR_GetDlssRenderPlan(VrDlssRenderPlan& out)
         out.liveRenderH = g_gameBackbufferDesc.Height;
     }
     return out.outputW != 0 && out.outputH != 0;
+}
+
+bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg)
+{
+    const float eff = g_desktopMirrorLastEffectiveHfov.load(std::memory_order_relaxed);
+    const float maxCov = g_desktopMirrorLastMaxHfov.load(std::memory_order_relaxed);
+    if (!(eff > 0.0f) || !(maxCov > 0.0f))
+    {
+        effectiveHfovDeg = 0.0f;
+        maxCoverHfovDeg = 0.0f;
+        return false;
+    }
+    effectiveHfovDeg = eff;
+    maxCoverHfovDeg = maxCov;
+    return true;
 }
 
 #if HALOMCCVR_EXPERIMENTAL_HALO4_CAMERA

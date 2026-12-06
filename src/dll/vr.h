@@ -1415,3 +1415,6 @@ void VR_DualWieldObserveOwner(GameTitle title,uint32_t generation,uint32_t unit,
 
 // Cold-worker input admission and clock diagnostics (self-throttled to every 5 s).
 void VR_ReportDualWieldReloadInput(GameTitle title);
+
+// Current desktop spectator horizontal FOV and eye cover ceiling in degrees (false when inactive).
+bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg);

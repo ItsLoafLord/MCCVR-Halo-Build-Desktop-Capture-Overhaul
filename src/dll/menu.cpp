@@ -48,6 +48,7 @@
 #include "launcher_credits.generated.h"
 #include "../common/halo2_vehicle_identity.h"
 #include "../common/window_focus_policy.h"
+#include "../common/vr_desktop_mirror_logic.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -3884,9 +3885,55 @@ namespace
         {
         changed |= ImGui::Checkbox("Show the headset's picture on my monitor",&g_config.desktop_mirror);
         if(ImGui::IsItemHovered())
-            ImGui::SetTooltip("Halo 3 and ODST: one eye of the VR picture on the monitor, for streaming or anyone "
-                              "watching.\nOff saves one full-screen draw a frame; the monitor then stays on its last "
-                              "flat frame while in VR. Live.");
+            ImGui::SetTooltip("All six Halo titles: one eye of the VR picture on the monitor, for streaming or anyone "
+                              "watching.\nOff saves the monitor draw; the monitor then stays on its last flat frame "
+                              "while in VR (Halo CE keeps its single-eye view). Live.");
+        ImGui::BeginDisabled(!g_config.desktop_mirror);
+        {
+            SettingGroup eyeGroup("Mirror eye", SettingGroup::kNameOnly);
+            auto eyeTip = [] {
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Which headset eye to show on the monitor (mono rendering shares one eye). Live.");
+            };
+            ImGui::TextUnformatted("Mirror eye");
+            ImGui::SameLine();
+            changed |= ImGui::RadioButton("Left eye", &g_config.desktop_mirror_eye, 0);
+            eyeTip();
+            ImGui::SameLine();
+            changed |= ImGui::RadioButton("Right eye", &g_config.desktop_mirror_eye, 1);
+            eyeTip();
+        }
+        changed |= vr_menu::SliderFloat("Desktop FOV", &g_config.desktop_mirror_fov,
+            vr_desktop_mirror::kFovMinDeg, vr_desktop_mirror::kFovMaxDeg, "%.0f deg");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Horizontal field of view for the desktop window.\nUses the eye's already-rendered "
+                              "symmetric cover at zero extra GPU cost and automatically clamps to avoid black borders. Live.");
+        {
+            float smoothPct = g_config.desktop_mirror_smoothing * 100.0f;
+            if (vr_menu::SliderFloat("Rotation smoothing", &smoothPct, 0.0f, 100.0f, "%.0f%%"))
+            {
+                g_config.desktop_mirror_smoothing = std::clamp(
+                    smoothPct * 0.01f,
+                    vr_desktop_mirror::kSmoothingMin,
+                    vr_desktop_mirror::kSmoothingMax);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Smooths head rotation jitter on the monitor.\nSnaps immediately on stick turns or "
+                                  "scene transitions and stays inside the rendered eye cover so black borders never "
+                                  "appear. Live.");
+        }
+        changed |= ImGui::Checkbox("Level horizon (reduce head tilt)", &g_config.desktop_mirror_level_horizon);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Cancels head roll to keep the monitor horizon level within the eye's available margin, "
+                              "without black corners. Live.");
+        {
+            float effFov = 0.0f, maxFov = 0.0f;
+            if (VR_GetDesktopMirrorReadout(effFov, maxFov))
+                ImGui::TextDisabled("Active view: %.0f deg horizontal (cover limit %.0f deg)", effFov, maxFov);
+        }
+        ImGui::EndDisabled();
+        ImGui::Spacing();
         if(ImGui::Checkbox("Fit desktop window to my monitor",&g_config.fit_desktop_window)) {
             changed=true;
             if(D3D_FitActive()) PostMessageW(D3D_GameWindow(),kFitGameWindowMsg,0,0);

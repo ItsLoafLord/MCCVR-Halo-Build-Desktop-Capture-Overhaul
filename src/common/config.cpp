@@ -19,6 +19,7 @@
 #include "dlss_logic.h"
 #include "roomscale_recenter_logic.h"
 #include "aim_lead_logic.h"
+#include "vr_desktop_mirror_logic.h"
 #include "log.h"
 
 Config g_config;
@@ -517,6 +518,14 @@ static void Clamp()
     g_config.upscale_filter = std::clamp(g_config.upscale_filter, 0, 1);
     g_config.sharpness = std::clamp(g_config.sharpness, 0.0f, 1.0f);
     g_config.aa_mode = std::clamp(g_config.aa_mode, 0, 4);
+    g_config.desktop_mirror_eye = std::clamp(g_config.desktop_mirror_eye, 0, 1);
+    g_config.desktop_mirror_fov = std::isfinite(g_config.desktop_mirror_fov)
+        ? std::clamp(g_config.desktop_mirror_fov, vr_desktop_mirror::kFovMinDeg, vr_desktop_mirror::kFovMaxDeg)
+        : vr_desktop_mirror::kFovDefaultDeg;
+    g_config.desktop_mirror_smoothing = std::isfinite(g_config.desktop_mirror_smoothing)
+        ? std::clamp(g_config.desktop_mirror_smoothing, vr_desktop_mirror::kSmoothingMin,
+                     vr_desktop_mirror::kSmoothingMax)
+        : vr_desktop_mirror::kSmoothingDefault;
     g_config.hud_size = std::clamp(g_config.hud_size, 0.30f, 1.00f);
     g_config.hud_aspect = std::clamp(g_config.hud_aspect, kHudAspectMin, kHudAspectMax);
     g_config.hud_curvature = std::clamp(g_config.hud_curvature,
@@ -1971,6 +1980,26 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key, "desktop_mirror"))
         {
             g_config.desktop_mirror = atoi(val) != 0;
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_eye"))
+        {
+            g_config.desktop_mirror_eye = atoi(val);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_fov"))
+        {
+            ParseFloatSetting(key, val, g_config.desktop_mirror_fov);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_smoothing"))
+        {
+            ParseFloatSetting(key, val, g_config.desktop_mirror_smoothing);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_level_horizon"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
             continue;
         }
         if (!strcmp(key, "reclaimer_share_device"))
@@ -3677,9 +3706,27 @@ void ConfigSave()
     fprintf(f, "# changing this, the same as resolution_scale.\n");
     fprintf(f, "# (V5 default %d)\n", d.fit_desktop_window ? 1 : 0);
     fprintf(f, "fit_desktop_window = %d\n\n", g_config.fit_desktop_window ? 1 : 0);
-    fprintf(f, "# Halo 3 and ODST: show one eye of the headset's picture on the monitor. 0 = the monitor stays on\n");
-    fprintf(f, "# its last flat frame while in VR. (default %d)\n", d.desktop_mirror ? 1 : 0);
+    fprintf(f, "# Desktop Spectator View (all six Halo titles): show one eye of the headset's\n");
+    fprintf(f, "# picture on the monitor. 0 = the monitor stays on its last flat frame while\n");
+    fprintf(f, "# in VR. (default %d)\n", d.desktop_mirror ? 1 : 0);
     fprintf(f, "desktop_mirror = %d\n\n", g_config.desktop_mirror ? 1 : 0);
+    fprintf(f, "# Which eye the desktop spectator view mirrors: 0 = left eye, 1 = right eye.\n");
+    fprintf(f, "# (default %d)\n", d.desktop_mirror_eye);
+    fprintf(f, "desktop_mirror_eye = %d\n\n", g_config.desktop_mirror_eye);
+    fprintf(f, "# Horizontal field of view in degrees for the desktop spectator view (%.0f to %.0f,\n",
+            vr_desktop_mirror::kFovMinDeg, vr_desktop_mirror::kFovMaxDeg);
+    fprintf(f, "# automatically clamped to the eye's rendered frustum). (default %.1f)\n",
+            d.desktop_mirror_fov);
+    fprintf(f, "desktop_mirror_fov = %.2f\n\n", g_config.desktop_mirror_fov);
+    fprintf(f, "# Desktop spectator camera rotation smoothing strength (0.00 = off, 1.00 = max).\n");
+    fprintf(f, "# Uses only the eye's rendered margin so no black borders appear. (default %.2f)\n",
+            d.desktop_mirror_smoothing);
+    fprintf(f, "desktop_mirror_smoothing = %.3f\n\n", g_config.desktop_mirror_smoothing);
+    fprintf(f, "# Counter-rotate head roll in the desktop spectator view within available frustum\n");
+    fprintf(f, "# margin. 1 = level horizon, 0 = match head roll. (default %d)\n",
+            d.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
+            g_config.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "# Let the HEADSET set the frame rate, not your monitor. The VR frame\n");
     fprintf(f, "# is submitted inside MCC's desktop present, so MCC's V-Sync would\n");
     fprintf(f, "# pace your headset at your DESKTOP's refresh -- a 60 Hz desktop\n");
