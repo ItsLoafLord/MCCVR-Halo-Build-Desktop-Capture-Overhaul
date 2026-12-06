@@ -1,0 +1,114 @@
+name: Windows Release Build & Candidate Package
+
+on:
+  push:
+    branches:
+      - desktop-viewer-tier1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-package:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository (full history for package-candidate ancestor gate)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pinned third-party FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: out/deps
+          key: mccvr-deps-v1-openxr-5267613e-minhook-c3fcafdc-imgui-8936b58f-miniz-d10b03cc-dlss-a291cc7d
+
+      - name: Populate pinned FetchContent source dirs required by CMakePresets.json
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Ensure-PinnedRepo([string]$Dir, [string]$Url, [string]$Commit) {
+            if (Test-Path -LiteralPath (Join-Path $Dir '.git')) {
+              $head = (& git -C $Dir rev-parse HEAD 2>$null).Trim()
+              if ($head -eq $Commit) {
+                Write-Host "Reusing cached $Dir @ $Commit"
+                return
+              }
+              Remove-Item -LiteralPath $Dir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+            & git -C $Dir init
+            if ($LASTEXITCODE -ne 0) { throw "git init failed for $Dir" }
+            & git -C $Dir remote add origin $Url
+            if ($LASTEXITCODE -ne 0) { throw "git remote add failed for $Dir" }
+            & git -C $Dir fetch --depth 1 origin $Commit
+            if ($LASTEXITCODE -ne 0) {
+              & git -C $Dir fetch origin
+              if ($LASTEXITCODE -ne 0) { throw "git fetch failed for $Url" }
+            }
+            & git -C $Dir checkout --detach $Commit
+            if ($LASTEXITCODE -ne 0) { throw "git checkout $Commit failed for $Dir" }
+          }
+
+          Ensure-PinnedRepo 'out/deps/openxr-src' 'https://github.com/KhronosGroup/OpenXR-SDK.git' '5267613edf3d937e3d77556a106a65c2f82b25c6'
+          Ensure-PinnedRepo 'out/deps/minhook-src' 'https://github.com/TsudaKageyu/minhook.git' 'c3fcafdc10146beb5919319d0683e44e3c30d537'
+          Ensure-PinnedRepo 'out/deps/imgui-src' 'https://github.com/ocornut/imgui.git' '8936b58fe26e8c3da834b8f60b06511d537b4c63'
+
+      - name: Ensure MSVC 14.42.34433 toolset for cleared-injector parity
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (-not $vsPath) { throw 'Visual Studio 2022 installation not found.' }
+          Write-Host "VS 2022 path: $vsPath"
+          Write-Host 'Installed MSVC toolsets before:'
+          Get-ChildItem (Join-Path $vsPath 'VC\Tools\MSVC') | ForEach-Object { Write-Host "  $($_.Name)" }
+
+          $targetCl = Join-Path $vsPath 'VC\Tools\MSVC\14.42.34433\bin\Hostx64\x64\cl.exe'
+          if (-not (Test-Path -LiteralPath $targetCl)) {
+            $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+            if (-not (Test-Path -LiteralPath $setupExe)) {
+              $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            }
+            Write-Host "Installing Microsoft.VisualStudio.Component.VC.14.42.17.12.x86.x64 via $setupExe ..."
+            $proc = Start-Process -FilePath $setupExe -ArgumentList @(
+              'modify',
+              '--installPath', "`"$vsPath`"",
+              '--add', 'Microsoft.VisualStudio.Component.VC.14.42.17.12.x86.x64',
+              '--quiet', '--norestart', '--nocache'
+            ) -Wait -PassThru
+            Write-Host "VS installer exit code: $($proc.ExitCode)"
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "VS installer failed with exit code $($proc.ExitCode)"
+            }
+            Write-Host 'Installed MSVC toolsets after:'
+            Get-ChildItem (Join-Path $vsPath 'VC\Tools\MSVC') | ForEach-Object { Write-Host "  $($_.Name)" }
+          }
+
+      - name: Build, test, and package candidate (without -Install)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-candidate.ps1
+          if ($LASTEXITCODE -ne 0) {
+            throw "package-candidate.ps1 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload candidate ZIPs and SHA-256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: halomccvr-candidate-${{ github.sha }}
+          path: |
+            out/candidates/*.zip
+            out/candidates/*-SHA256.txt
+          if-no-files-found: error
+          retention-days: 14
