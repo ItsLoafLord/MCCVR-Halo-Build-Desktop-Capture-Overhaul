@@ -35,8 +35,14 @@ void ApplyVrTurn(const VrPadState& pad)
         Halo3ConsumeSnapTurn(false, x, snapLatched);
         return;
     }
-    if (UseSmoothVrTurn(g_config.turn_smooth,g_config.vehicle_smooth_turn,
-            g_config.vehicle_smooth_turn&&SharedVrTurnSeated()))
+    const bool seated = (g_config.vehicle_smooth_turn || g_config.turn_disable_on_foot) && SharedVrTurnSeated();
+    if (!VrTurnAllowed(g_config.turn_disable_on_foot, seated))
+    {
+        Halo3ConsumeSnapTurn(false, x, snapLatched);
+        return;
+    }
+    if (UseSmoothVrTurn(g_config.turn_smooth, g_config.vehicle_smooth_turn,
+            g_config.vehicle_smooth_turn && seated))
     {
         // Track the held/centred state across a runtime mode switch too.
         Halo3ConsumeSnapTurn(false, x, snapLatched);

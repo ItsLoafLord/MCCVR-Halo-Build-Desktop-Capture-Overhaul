@@ -607,5 +607,40 @@ int RunRoomscaleInputTests()
         check(admissionRefused[size_t(Refusal::Unspecified)].load()==0, "the report starts a new window");
         g_config.roomscale_movement=savedRoomscale;
     }
+    {
+        const bool savedRoomscale = g_config.roomscale_movement;
+        const bool savedBodyLock = g_config.horizontal_body_lock;
+        g_config.roomscale_movement = true;
+        g_config.horizontal_body_lock = true;
+        float body[3]{0, 0, 0};
+        float head[3]{0.42f, 1.55f, -0.37f};
+        float ref[3]{0.05f, 1.70f, 0.10f};
+        float q[4]{0, 0, 0, 1};
+        float forward[2]{0, 1};
+
+        testNow += 16;
+        Roomscale_Input(true, 0, 0);
+        Roomscale_Camera(testTitle, Roomscale_Refuse(roomscale_admission::Refusal::None),
+                         body, head, q, forward, ref, 0.328084f);
+        check(std::fabs(ref[0] - head[0]) < 1e-6f && std::fabs(ref[2] - head[2]) < 1e-6f,
+              "horizontal body lock pins reference X/Z to head when admitted");
+        check(std::fabs(ref[1] - 1.70f) < 1e-6f,
+              "horizontal body lock preserves vertical standing reference Y");
+        float moveX = 0, moveY = 0;
+        check(!Roomscale_Move(moveX, moveY) && moveX == 0 && moveY == 0,
+              "horizontal body lock suppresses synthetic roomscale stick movement");
+
+        // Refused frame (e.g. seated / menu): reference must remain untouched (normal 6DOF cockpit/menu lean).
+        float seatedHead[3]{0.80f, 1.40f, -0.90f};
+        float seatedRef[3]{0.10f, 1.70f, 0.20f};
+        testNow += 16;
+        Roomscale_Camera(testTitle, Roomscale_Refuse(roomscale_admission::Refusal::Seated),
+                         body, seatedHead, q, forward, seatedRef, 0.328084f);
+        check(std::fabs(seatedRef[0] - 0.10f) < 1e-6f && std::fabs(seatedRef[2] - 0.20f) < 1e-6f,
+              "horizontal body lock leaves refused/seated frames unlocked");
+
+        g_config.horizontal_body_lock = savedBodyLock;
+        g_config.roomscale_movement = savedRoomscale;
+    }
     return failures;
 }

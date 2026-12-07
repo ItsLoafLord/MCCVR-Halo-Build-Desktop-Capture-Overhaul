@@ -1484,6 +1484,8 @@ void ConfigLoad(const wchar_t* path)
         }
         if (weaponButtonKey) continue;
         if (!strcmp(key,"vehicle_smooth_turn")) {g_config.vehicle_smooth_turn=atoi(val)!=0;continue;}
+        if (!strcmp(key,"turn_disable_on_foot")) {g_config.turn_disable_on_foot=atoi(val)!=0;continue;}
+        if (!strcmp(key,"horizontal_body_lock")) {g_config.horizontal_body_lock=atoi(val)!=0;continue;}
         if (!strcmp(key,"ce_anniversary_disable_lens_flares")) {g_config.ce_anniversary_disable_lens_flares=atoi(val)!=0;continue;}
         if (!strcmp(key,"flashlight_mapping_version")) {flashlightMappingV2=atoi(val)>=2;continue;}
         if (!strcmp(key,"disable_flashlight_input")) {g_config.disable_flashlight_input=atoi(val)!=0;continue;}
@@ -2760,6 +2762,12 @@ void ConfigSave()
     fprintf(f, "# Temporarily use smooth VR turning in vehicles; keep the saved on-foot mode.\n");
     fprintf(f, "# Default off. Native vehicle steering retains its own controls and limits.\n");
     fprintf(f, "vehicle_smooth_turn = %d\n\n", g_config.vehicle_smooth_turn ? 1 : 0);
+    fprintf(f, "# Disable right-stick VR turning on foot (turn IRL with HMD movement instead).\n");
+    fprintf(f, "# Default off. Keeps vehicle turning and right-stick crouch/sprint/scope zoom active.\n");
+    fprintf(f, "turn_disable_on_foot = %d\n\n", g_config.turn_disable_on_foot ? 1 : 0);
+    fprintf(f, "# Lock horizontal (X/Z) head offset to the character body on foot.\n");
+    fprintf(f, "# Default off. Preserves head rotation, physical crouch/height, and 1:1 hand reach without roomscale steps.\n");
+    fprintf(f, "horizontal_body_lock = %d\n\n", g_config.horizontal_body_lock ? 1 : 0);
     fprintf(f, "# Physical horizontal movement drives native walking while on foot.\n");
     fprintf(f, "# Default on. Controller aiming is preserved; walking stays head-relative.\n");
     fprintf(f, "roomscale_movement = %d\n\n", g_config.roomscale_movement ? 1 : 0);

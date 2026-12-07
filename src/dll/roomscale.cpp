@@ -73,10 +73,14 @@ uint64_t RoomscaleNowUs() noexcept
 }
 #define ROOMSCALE_NOW_US RoomscaleNowUs
 #endif
+bool EffectiveRoomscaleFollow() noexcept
+{
+    return kEnableRoomscaleBodyFollow && g_config.roomscale_movement && !g_config.horizontal_body_lock;
+}
 roomscale_recenter::Settings RecenterSettings() noexcept
 {
     roomscale_recenter::Settings settings{};
-    if (!kEnableRoomscaleBodyFollow || !g_config.roomscale_movement) return settings;
+    if (!EffectiveRoomscaleFollow()) return settings;
     settings.jump=g_config.roomscale_recenter_jump;
     settings.jumpSeconds=g_config.roomscale_recenter_jump_s;
     settings.moveStart=g_config.roomscale_recenter_move_start;
@@ -112,7 +116,7 @@ void Roomscale_Input(bool allowed,float x,float y) noexcept
     const auto now=GetTickCount64();
     const auto previousAt=inputAt.load(std::memory_order_acquire);
     const bool expired=previousAt&&(now<previousAt||now-previousAt>100);
-    allowed=kEnableRoomscaleBodyFollow && allowed && g_config.roomscale_movement && VR_RoomscaleTrackingFresh();
+    allowed=EffectiveRoomscaleFollow() && allowed && VR_RoomscaleTrackingFresh();
     const bool manual=!std::isfinite(x)||!std::isfinite(y)||x*x+y*y>0.02f;
     const bool allowedChanged=inputAllowed.exchange(allowed,std::memory_order_acq_rel)!=allowed;
     const bool manualChanged=manualMove.exchange(manual,std::memory_order_acq_rel)!=manual;
@@ -137,7 +141,7 @@ void Roomscale_JumpInput(bool held) noexcept
 
 bool Roomscale_Move(float& x,float& y) noexcept
 {
-    if (!g_config.roomscale_movement || !VR_RoomscaleTrackingFresh() || !std::isfinite(x) || !std::isfinite(y) ||
+    if (!EffectiveRoomscaleFollow() || !VR_RoomscaleTrackingFresh() || !std::isfinite(x) || !std::isfinite(y) ||
         x*x+y*y>0.02f || manualMove.load(std::memory_order_acquire) ||
         !inputAllowed.load(std::memory_order_acquire)) return false;
     const auto now=GetTickCount64();
@@ -255,6 +259,30 @@ void Roomscale_Camera(GameTitle title,const roomscale_admission::Verdict& admiss
     runAt.store(runSampleAt,std::memory_order_relaxed);runTitle.store(static_cast<int>(title),std::memory_order_relaxed);
     runGeneration.store(generation,std::memory_order_relaxed);
     runVersion.fetch_add(1,std::memory_order_release);
+    if (g_config.horizontal_body_lock)
+    {
+        state = {};
+        original = {};
+        recenter.Reset();
+        if (allowed && tracking && head && reference &&
+            std::isfinite(head[0]) && std::isfinite(head[2]))
+        {
+            // Lock horizontal (X/Z) reference to the live HMD position while preserving Y (vertical height & physical crouch).
+            // All six engines compose both eyes and hands from (pose - reference), so eyes stay centered over the body
+            // collider and hands stay at exact 1:1 reach from the eyes.
+            reference[0] = head[0];
+            reference[2] = head[2];
+        }
+        version.fetch_add(1, std::memory_order_acq_rel);
+        command.store(0, std::memory_order_relaxed);
+        commandTitle.store(static_cast<int>(title), std::memory_order_relaxed);
+        commandGeneration.store(generation, std::memory_order_relaxed);
+        commandEpoch.store(epoch, std::memory_order_relaxed);
+        commandAt.store(0, std::memory_order_relaxed);
+        version.fetch_add(1, std::memory_order_release);
+        publishing.clear(std::memory_order_release);
+        return;
+    }
     const bool input = at && now>=at && now-at<=100 && inputAllowed.load(std::memory_order_acquire);
     const bool active=kEnableRoomscaleBodyFollow && allowed && g_config.roomscale_movement &&
         tracking && input && title==TitleAdapter_GetActiveTitle();
@@ -390,13 +418,19 @@ void Roomscale_Report() noexcept
 {
     static uint64_t last=0;
     static bool previous=false;
+    static bool previousBodyLock=false;
     static bool previousRun=false;
     const auto now=GetTickCount64();
-    const bool enabled=g_config.roomscale_movement;
+    const bool enabled=EffectiveRoomscaleFollow();
     if(previousRun!=g_config.physical_running) {
         previousRun=g_config.physical_running;
         LOG("Physical running %s: alternating tracked arms, native on-foot movement only; speed fraction=%.2f sensitivity=%.2f; tracking or ownership loss cancels movement",
             previousRun?"ON":"OFF",g_config.physical_running_speed,g_config.physical_running_sensitivity);
+    }
+    if(previousBodyLock!=g_config.horizontal_body_lock) {
+        previousBodyLock=g_config.horizontal_body_lock;
+        LOG("Horizontal body lock %s: on-foot horizontal head position locked to character body (head rotation, crouch height, and 1:1 hand reach preserved; synthetic roomscale walking paused)",
+            previousBodyLock?"ON":"OFF");
     }
     if (enabled!=previous)
     {

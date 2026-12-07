@@ -590,6 +590,7 @@ struct Config
 
     // M3 VR controller turning (right Sense stick).
     bool roomscale_movement = true; // physical horizontal steps drive native walking
+    bool horizontal_body_lock = false; // lock horizontal X/Z head offset over character body on foot (keeps rotation & vertical/crouch)
     // Roomscale A/B, live from F1: 1 = hysteresis (3 cm start / 1.5 cm stop, brake by release, owed distance
     // kept through interruptions), 0 = threshold (walks from 1.5 cm,
     // brakes by reversing), verbatim as it shipped in Alpha 0.6.0. (default 1)
@@ -718,6 +719,7 @@ struct Config
     int movement_direction = 0;
     bool turn_smooth = true;           // false = snap turn, true = smooth turn
     bool vehicle_smooth_turn = false; // temporary smooth VR turning while seated
+    bool turn_disable_on_foot = false; // disable right-stick VR turning on foot (IRL turn only; keeps vehicles & stick Y)
     float turn_snap_deg = 30.0f;       // degrees per snap
     float turn_smooth_deg_s = 120.0f;  // smooth turn speed, degrees/second
 

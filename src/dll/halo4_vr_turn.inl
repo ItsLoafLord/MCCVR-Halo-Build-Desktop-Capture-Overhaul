@@ -31,8 +31,15 @@ void Halo4ApplyVrTurn(const VrPadState& pad)
     static bool snapLatched = false;
     Halo4VehicleInputState seat{};
     // The camera hook's seat stamp: this input-side caller has no engine TLS of its own to read the seat with.
-    const bool seated=g_config.vehicle_smooth_turn&&Halo4ReadSeatStamp(seat)&&seat.seated;
-    if (UseSmoothVrTurn(g_config.turn_smooth,g_config.vehicle_smooth_turn,seated))
+    const bool seated = (g_config.vehicle_smooth_turn || g_config.turn_disable_on_foot) &&
+        Halo4ReadSeatStamp(seat) && seat.seated;
+    if (!VrTurnAllowed(g_config.turn_disable_on_foot, seated))
+    {
+        Halo3ConsumeSnapTurn(false, x, snapLatched);
+        return;
+    }
+    if (UseSmoothVrTurn(g_config.turn_smooth, g_config.vehicle_smooth_turn,
+            g_config.vehicle_smooth_turn && seated))
     {
         Halo3ConsumeSnapTurn(false, x, snapLatched);
         if (fabsf(x) > 0.15f)

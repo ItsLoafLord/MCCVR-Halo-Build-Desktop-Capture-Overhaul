@@ -204,6 +204,7 @@ bool DrawDiagramArea(ImDrawList* draw, const controls_diagram::Setup& setup, con
     gestures.smoothTurn = g_config.turn_smooth;
     gestures.snapDegrees = g_config.turn_snap_deg;
     gestures.vehicleSmoothTurn = g_config.vehicle_smooth_turn;
+    gestures.turnDisableOnFoot = g_config.turn_disable_on_foot;
     gestures.twoHanded = g_config.two_handed_aim;
     gestures.holsters = g_config.weapon_holsters;
     gestures.holsterLocation = g_config.weapon_holster_location;

@@ -1395,6 +1395,7 @@ namespace
         // So the first admission after a capture re-seats the reference on the
         // head: one step of the view onto the body, as a recentre makes.
         const bool roomscaleAllowed = g_config.roomscale_movement &&
+            !g_config.horizontal_body_lock &&
             Game_RoomscaleCameraAllowed(GameTitle::Halo2);
         if (roomscaleAllowed && g_referenceAwaitingFollow)
         {
@@ -1465,12 +1466,12 @@ namespace
                       static_cast<float>(s_turnFrequency.QuadPart)
                 : 0.0f;
             s_lastTurn = turnNow;
-            if (g_footView.Turn(turnOwnsStick && snapshot.turnPadValid, snapshot.turnX,
+            if (g_footView.Turn(turnOwnsStick && !g_config.turn_disable_on_foot && snapshot.turnPadValid, snapshot.turnX,
                     !g_config.turn_smooth, g_config.turn_snap_deg, g_config.turn_smooth_deg_s, dt))
                 g_snapTurns.fetch_add(1,std::memory_order_relaxed);
         }
         else if (g_snapTurn.Update(snapshot.generation,snapshot.preparedSerial,stockYaw,
-                turnOwnsStick,!g_config.turn_smooth,snapshot.turnPadValid,
+                turnOwnsStick && !g_config.turn_disable_on_foot, !g_config.turn_smooth, snapshot.turnPadValid,
                 snapshot.turnX,g_config.turn_snap_deg))
             g_snapTurns.fetch_add(1,std::memory_order_relaxed);
         HeadReference effectiveReference=g_reference;
@@ -1572,7 +1573,7 @@ namespace
             g_rejectedSamples.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        if (g_config.roomscale_movement||g_config.physical_running)
+        if (g_config.roomscale_movement||g_config.horizontal_body_lock||g_config.physical_running)
         {
             const HeadReference beforeRoomscale = g_reference;
             // The camera's own admission, which also admits physical running (0.7.0) with roomscale off; the

@@ -230,6 +230,7 @@ struct Gestures
     bool smoothTurn=true;          // turn_smooth: smooth, else snap turning
     float snapDegrees=30.0f;       // turn_snap_deg
     bool vehicleSmoothTurn=false;  // vehicle_smooth_turn: smooth turning while seated
+    bool turnDisableOnFoot=false;  // turn_disable_on_foot: disable right-stick turning on foot
     bool twoHanded=false;          // weapon gripping
     bool holsters=false;
     int holsterLocation=0;         // weapon_holster_location: shoulder, hip, over the shoulder, the player's own place
@@ -250,7 +251,8 @@ inline Labels BuiltIns(const Setup& setup,const Gestures& gestures)
     Labels labels{};
     const bool vehicle=setup.context==Context::Vehicle;
     detail::Add(labels,LeftStick,vehicle?"Drive":"Move");
-    if(gestures.smoothTurn||(vehicle&&gestures.vehicleSmoothTurn)) detail::Add(labels,RightStick,"Smooth turn");
+    if(!vehicle&&gestures.turnDisableOnFoot) detail::Add(labels,RightStick,"No stick turn (IRL only)");
+    else if(gestures.smoothTurn||(vehicle&&gestures.vehicleSmoothTurn)) detail::Add(labels,RightStick,"Smooth turn");
     else detail::Add(labels,RightStick,"Snap turn ("+std::to_string(static_cast<int>(gestures.snapDegrees+0.5f))+
         " degrees)");
     detail::Add(labels,LeftMenu,"Pause (Start)");

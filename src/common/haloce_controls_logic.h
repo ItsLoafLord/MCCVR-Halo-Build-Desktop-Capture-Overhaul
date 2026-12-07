@@ -54,6 +54,11 @@ struct ControlTurnState
         previousSeconds=nowSeconds;
         constexpr float radians=0.0174532925199433f;
         const float x=std::clamp(rig.turnX,-1.0f,1.0f);
+        if (!VrTurnAllowed(rig.turnDisableOnFoot,seated))
+        {
+            Halo3ConsumeSnapTurn(false,x,latched);
+            return 0;
+        }
         if (UseSmoothVrTurn(rig.turnSmooth,rig.vehicleSmoothTurn,seated))
         {
             Halo3ConsumeSnapTurn(false,x,latched);

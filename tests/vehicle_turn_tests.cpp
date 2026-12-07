@@ -106,11 +106,27 @@ int main()
     Check(!SharedVrTurnSeated(),"old ODST generation refused");--generation;
     title=GameTitle::HaloReach;reachSeated=false;Check(!SharedVrTurnSeated(),"unknown Reach snapshot retains saved mode");
     title=GameTitle::Halo2;Check(!SharedVrTurnSeated(),"H2 native vehicle turning needs no shared override");
+    for(bool h4:{false,true})
+    {
+        title=h4?GameTitle::Halo4:GameTitle::Halo3;
+        g_config=Config{};g_config.turn_disable_on_foot=true;g_config.turn_snap_deg=45;g_config.turn_smooth_deg_s=120;
+        for(bool smooth:{false,true})
+        {
+            g_config.turn_smooth=smooth;
+            Seated(h4,false);Step(h4,0);
+            Check(Step(h4,1)==0,"turn_disable_on_foot suppresses on-foot turning");
+            Seated(h4,true);Step(h4,0);
+            Check(Near(Step(h4,1),smooth?-.02094395f:-.785398163f),
+                "turn_disable_on_foot keeps vehicle turning active while seated");
+            Seated(h4,false);
+            Check(Step(h4,1)==0,"exiting vehicle with held stick restores no-turn without snap");
+        }
+    }
     const auto path=std::filesystem::temp_directory_path()/(L"mccvr-vehicle-turn-"+std::to_wstring(GetCurrentProcessId())+L".cfg");
-    {std::ofstream f(path);f<<"turn_smooth = 0\nvehicle_smooth_turn = 1\nturn_snap_deg = 45\nturn_smooth_deg_s = 150\n";}
-    ConfigLoad(path.c_str());Check(!g_config.turn_smooth&&g_config.vehicle_smooth_turn,"independent preferences load");
-    ConfigSave();ConfigLoad(path.c_str());Check(!g_config.turn_smooth&&g_config.vehicle_smooth_turn&&g_config.turn_snap_deg==45&&g_config.turn_smooth_deg_s==150,"both modes and rates survive save/load");
-    {std::ofstream f(path);f<<"turn_smooth = 0\n";}ConfigLoad(path.c_str());Check(!g_config.vehicle_smooth_turn,"old configs default override off");
+    {std::ofstream f(path);f<<"turn_smooth = 0\nvehicle_smooth_turn = 1\nturn_disable_on_foot = 1\nturn_snap_deg = 45\nturn_smooth_deg_s = 150\n";}
+    ConfigLoad(path.c_str());Check(!g_config.turn_smooth&&g_config.vehicle_smooth_turn&&g_config.turn_disable_on_foot,"independent preferences load");
+    ConfigSave();ConfigLoad(path.c_str());Check(!g_config.turn_smooth&&g_config.vehicle_smooth_turn&&g_config.turn_disable_on_foot&&g_config.turn_snap_deg==45&&g_config.turn_smooth_deg_s==150,"both modes and rates survive save/load");
+    {std::ofstream f(path);f<<"turn_smooth = 0\n";}ConfigLoad(path.c_str());Check(!g_config.vehicle_smooth_turn&&!g_config.turn_disable_on_foot,"old configs default override off");
     std::filesystem::remove(path);
     std::printf("PASS: %u vehicle turn production/config checks\n",checks);
 }

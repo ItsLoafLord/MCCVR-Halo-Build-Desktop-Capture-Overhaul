@@ -27,6 +27,7 @@ constexpr BoolField kBools[] = {
     {"flashlight_suppress_on_two_hand", &Config::flashlight_suppress_on_two_hand},
     {"turn_smooth", &Config::turn_smooth},
     {"vehicle_smooth_turn", &Config::vehicle_smooth_turn},
+    {"turn_disable_on_foot", &Config::turn_disable_on_foot},
     {"dpad_keep_moving", &Config::dpad_keep_moving},
     {"quest_thumbrest_dpad", &Config::quest_thumbrest_dpad},
     {"physical_running", &Config::physical_running},
@@ -62,6 +63,7 @@ constexpr BoolField kBools[] = {
     {"gun_barrel_aim", &Config::gun_barrel_aim},
     // Roomscale body movement and how the view is brought back over the character.
     {"roomscale_movement", &Config::roomscale_movement},
+    {"horizontal_body_lock", &Config::horizontal_body_lock},
     {"roomscale_recenter_jump", &Config::roomscale_recenter_jump},
     {"roomscale_recenter_move_start", &Config::roomscale_recenter_move_start},
     {"roomscale_recenter_moving", &Config::roomscale_recenter_moving},

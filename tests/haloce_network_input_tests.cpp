@@ -12,6 +12,8 @@ BOOL WINAPI Release(HMODULE) { return TRUE; }
 #include "../src/dll/haloce_network_input.cpp"
 #undef GetModuleHandleExW
 #undef FreeLibrary
+// Grenade throw aim override (game.cpp) is not linked here.
+bool Game_GetGrenadeThrowAimOverride(GameTitle, uint32_t, uint64_t, float[3]) noexcept { return false; }
 
 namespace {
 unsigned failures{},calls{},ownerReads{},removes{},unwinds{};

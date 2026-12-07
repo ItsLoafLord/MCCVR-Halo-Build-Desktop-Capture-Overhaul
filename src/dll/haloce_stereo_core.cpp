@@ -283,7 +283,7 @@ void FollowRoomscale(const Camera& source,const Tracking& tracking,Reference& fr
     float scale,bool positional,uint64_t revision) noexcept
 {
     if (!kCeExperimentalRoomscaleEnabled||
-        !(tracking.controllers.roomscaleEnabled||tracking.controllers.physicalRunningEnabled)||!Valid(source)||!Valid(frozen.orientation)||
+        !(tracking.controllers.roomscaleEnabled||tracking.controllers.horizontalBodyLock||tracking.controllers.physicalRunningEnabled)||!Valid(source)||!Valid(frozen.orientation)||
         !Valid(tracking.headOrientation)||!Finite(tracking.headPosition)||!Finite(frozen.position)||
         !std::isfinite(scale)||scale<=0||tracking.generation!=frozen.generation||
         tracking.spaceEpoch!=frozen.spaceEpoch||revision!=referenceRevision.load()||recenter.load()) return;

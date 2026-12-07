@@ -1527,6 +1527,9 @@ std::atomic<uint32_t> g_menuPressSerial{0};
         const bool boomAxisFree =
             haveStick || (TitleAdapter_GetActiveTitle() == GameTitle::HaloCE && Game_VrOwnsLookStick());
         Game_VehicleBoomStick(boomAxisFree && !VR_IsScopeActive() && Game_VehicleBoomTakesStick() ? pad.turnY : 0.0f);
+        const bool suppressOnFootTurnStick = g_config.turn_disable_on_foot &&
+            gameplayMode && inputMode == RuntimeMode::Gameplay &&
+            !menuOpen && !grenadeSeated && !forgeMonitor && Game_IsHeadTracking();
         if (haveStick)
         {
             state->Gamepad.sThumbRX = ToRawStick(rx);
@@ -1548,7 +1551,9 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             // Snap mode owns RX until the native body reaches its discrete
             // target. Smooth mode retains the accepted continuous native turn.
             float snapRx=0.0f;
-            if (Game_ComputeHalo2SnapStick(snapRx))
+            if (suppressOnFootTurnStick)
+                state->Gamepad.sThumbRX = 0;
+            else if (Game_ComputeHalo2SnapStick(snapRx))
                 state->Gamepad.sThumbRX=ToRawStick(snapRx);
             else if (fabsf(pad.turnX) > 0.15f)
                 state->Gamepad.sThumbRX = ToRawStick(pad.turnX);
@@ -1565,7 +1570,9 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             // the world away from the player's real horizon. Horizontal is
             // untouched: Halo 4 has no VR turn or aim loop yet, so the engine
             // must keep turning the body, the aim and the view together.
-            if (fabsf(pad.turnX) > 0.15f)
+            if (suppressOnFootTurnStick)
+                state->Gamepad.sThumbRX = 0;
+            else if (fabsf(pad.turnX) > 0.15f)
                 state->Gamepad.sThumbRX = ToRawStick(pad.turnX);
             float servoRy = 0.0f;
             state->Gamepad.sThumbRY =
@@ -1578,10 +1585,13 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             // open. Horizontal snap/smooth turning remains available.
             if (scopeActive)
                 state->Gamepad.sThumbRY = 0;
+            if (suppressOnFootTurnStick)
+                state->Gamepad.sThumbRX = 0;
             if (fabsf(pad.turnX) > 0.15f ||
                 (!scopeActive && fabsf(pad.turnY) > 0.15f))
             {
-                state->Gamepad.sThumbRX = ToRawStick(pad.turnX);
+                if (!suppressOnFootTurnStick)
+                    state->Gamepad.sThumbRX = ToRawStick(pad.turnX);
                 state->Gamepad.sThumbRY = scopeActive
                     ? 0 : ToRawStick(pad.turnY);
             }

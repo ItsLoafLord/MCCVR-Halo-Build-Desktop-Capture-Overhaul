@@ -50171,7 +50171,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
 
                 // Derive orientation without translating the native body sample.
                 Halo4CameraBasis roomscaleBasis = stock;
-                if ((g_config.roomscale_movement || g_config.physical_running) &&
+                if ((g_config.roomscale_movement || g_config.horizontal_body_lock || g_config.physical_running) &&
                     Halo4ApplyHeadPose(roomscaleBasis, headInput))
                 {
                     Roomscale_Camera(GameTitle::Halo4, Game_RoomscaleCameraVerdict(GameTitle::Halo4),
@@ -55569,7 +55569,8 @@ bool Game_ComputeHalo2SnapStick(float& outRx)
     const auto reset=[&]() { Halo4ResetPitchServo(servo); serial=changedAt=0; held=0; };
     if (!Game_Halo2OwnsLookPitch() || Halo2Observer6Dof_VehicleControlActive())
     { reset(); generation=0; return false; }
-    if (Menu_IsOpen() || VR_IsPausePresentation() || VR_IsCutsceneTheaterActive())
+    if (Menu_IsOpen() || VR_IsPausePresentation() || VR_IsCutsceneTheaterActive() ||
+        g_config.turn_disable_on_foot)
     { reset(); return true; }
     Halo2ObserverPosePublication publication{};
     if (!Halo2Observer6Dof_ReadPublishedPose(publication) || !publication.serial ||
@@ -64734,8 +64735,8 @@ roomscale_admission::Verdict Game_RoomscaleCameraVerdict(GameTitle title)
 {
     roomscale_admission::Presentation p{};
     p.titleActive = title == TitleAdapter_GetActiveTitle();
-    p.enabled = (g_config.roomscale_movement || g_config.physical_running) && g_enabled.load() &&
-        g_positional.load() && g_vrAim.load() && VR_IsStereoEnabled();
+    p.enabled = (g_config.roomscale_movement || g_config.horizontal_body_lock || g_config.physical_running) &&
+        g_enabled.load() && g_positional.load() && g_vrAim.load() && VR_IsStereoEnabled();
     p.menu = Menu_IsOpen() || VR_IsPausePresentation() || VR_IsPausePresentationTarget();
     p.theatre = VR_IsCutsceneTheaterActive();
     p.mode = TitleAdapter_GetRuntimeMode();

@@ -1503,6 +1503,12 @@ namespace
         }
         if (SectionHeader("Roomscale##section", ImGuiTreeNodeFlags_None))
         {
+        changed |= ImGui::Checkbox("Horizontal body lock (lock view over body)", &g_config.horizontal_body_lock);
+        ImGui::TextDisabled("Locks horizontal (X/Z) position to your character body on foot so you can't drift off\n"
+                            "your hitbox or clip walls (Forefront-style). Keeps full head rotation, vertical height /\n"
+                            "physical crouch, and 1:1 hand reach. Pauses synthetic roomscale walking while active.");
+        SettingGap();
+        ImGui::BeginDisabled(g_config.horizontal_body_lock);
         changed |= ImGui::Checkbox("Roomscale body movement", &g_config.roomscale_movement);
         ImGui::TextDisabled("Physical steps move your character while on foot. Walking follows your head.\n"
             "Controller aiming is preserved. Enable head tracking and positional tracking.\n"
@@ -1547,6 +1553,7 @@ namespace
                 "held. It need not finish: once you stand still, your legs walk to you as before.");
             }
         }
+        ImGui::EndDisabled();
         }
         if (SectionHeader("Controller vibration##section", ImGuiTreeNodeFlags_None))
         {
@@ -1566,6 +1573,10 @@ namespace
         }
         if (SectionHeader("VR turning (right controller stick)##section", ImGuiTreeNodeFlags_None))
         {
+        changed |= ImGui::Checkbox("Disable stick turning on foot (IRL turning only)", &g_config.turn_disable_on_foot);
+        ImGui::TextDisabled("Stops the right stick from turning your view on foot so you can turn IRL with HMD movement.\n"
+                            "Right-stick up/down (crouch/sprint, scope zoom), menus, and vehicle turning stay active.");
+        SettingGap();
         if (ImGui::RadioButton("Snap turn", !g_config.turn_smooth))
         {
             g_config.turn_smooth = false;
@@ -1590,6 +1601,8 @@ namespace
             SettingGap();
             changed |= vr_menu::SliderFloat("Snap increment (deg)", &g_config.turn_snap_deg, 5.0f, 90.0f, "%.0f");
         }
+        if (g_config.turn_disable_on_foot)
+            ImGui::TextDisabled("On-foot turning is disabled above; these turn mode/speed settings still apply in vehicles.");
 
         ImGui::Spacing();
         }

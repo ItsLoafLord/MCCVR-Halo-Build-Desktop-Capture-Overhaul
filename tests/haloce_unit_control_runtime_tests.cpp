@@ -19,6 +19,7 @@ BOOL WINAPI ReleaseModule(HMODULE) { ++releases;return TRUE; }
 #undef FreeLibrary
 // The vehicle camera note's post (game.cpp) is not linked here.
 void Game_HaloCEHudNotePost() {}
+bool Game_GetGrenadeThrowAimOverride(GameTitle, uint32_t, uint64_t, float[3]) noexcept { return false; }
 
 namespace
 {

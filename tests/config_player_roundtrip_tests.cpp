@@ -97,6 +97,8 @@ int main()
     g_config.grenade_throw_aim_lock_ms = 360;
     g_config.grenade_throw_swing_cone_deg = 60.0f;
     g_config.grenade_throw_pitch_bias_deg = -7.5f;
+    g_config.turn_disable_on_foot = true;
+    g_config.horizontal_body_lock = true;
     ConfigSave();
 
     g_unknownKeys.clear();
@@ -157,6 +159,8 @@ int main()
           "grenade_throw_swing_cone_deg is remembered");
     Check(g_config.grenade_throw_pitch_bias_deg > -7.6f && g_config.grenade_throw_pitch_bias_deg < -7.4f,
           "grenade_throw_pitch_bias_deg is remembered");
+    Check(g_config.turn_disable_on_foot, "turn_disable_on_foot is remembered");
+    Check(g_config.horizontal_body_lock, "horizontal_body_lock is remembered");
 
     // A pre-version-1 file keeps each saved adjustment relative to the old -0.063 m default,
     // including explicit title overrides; nothing is written on load; later edits survive.

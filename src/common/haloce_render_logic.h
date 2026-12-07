@@ -128,6 +128,8 @@ struct ControllerRig
     float turnX{},moveX{},moveY{};
     bool turnSmooth{true},controlsPresentationBlocked{true};
     bool vehicleSmoothTurn{};
+    bool turnDisableOnFoot{};
+    bool horizontalBodyLock{};
     bool gunBarrelAim{};
     // Shots from the muzzle (shots_from_muzzle, and the barrel aim off): the barrel shot keeps the muzzle
     // origin but flies through the converged point. Its own flag, because gunBarrelAim also moves CE's
