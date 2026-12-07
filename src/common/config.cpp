@@ -2080,6 +2080,16 @@ void ConfigLoad(const wchar_t* path)
             g_config.reclaimer_fit_to_display = atoi(val) != 0;
             continue;
         }
+        if (!strcmp(key, "match_openxr_resolution"))
+        {
+            g_config.match_openxr_resolution = atoi(val) != 0;
+            continue;
+        }
+        if (!strcmp(key, "openxr_resolution_trim"))
+        {
+            ParseFloatSetting(key, val, g_config.openxr_resolution_trim);
+            continue;
+        }
         if (!strcmp(key, "config_version"))
         {
             char* end = nullptr;
@@ -2326,10 +2336,6 @@ void ConfigLoad(const wchar_t* path)
             continue; // retired runtime tag-index picker; accept old configs quietly
         else if (!strcmp(key, "game_brightness"))
             ParseFloatSetting(key, val, g_config.game_brightness);
-        else if (!strcmp(key, "match_openxr_resolution"))
-            g_config.match_openxr_resolution = atoi(val) != 0;
-        else if (!strcmp(key, "openxr_resolution_trim"))
-            ParseFloatSetting(key, val, g_config.openxr_resolution_trim);
         else if (!strcmp(key, "resolution_scale"))
             g_config.resolution_scale = (float)atof(val);
         else if (!strcmp(key, "fit_desktop_window"))
