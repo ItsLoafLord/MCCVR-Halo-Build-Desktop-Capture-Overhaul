@@ -263,6 +263,7 @@ cbuffer ViewerConstants : register(b0)
     float4 blurParams;
     float4 historyRow0;
     float4 historyRow1;
+    float4 sourceUv;
     float4 historyRow2;
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
@@ -313,6 +314,7 @@ float4 SampleCurrentViewer(float2 uv)
 }
 float4 SampleViewer(float2 uv)
 {
+    uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
     float4 color = SampleCurrentViewer(uv);
     [branch]

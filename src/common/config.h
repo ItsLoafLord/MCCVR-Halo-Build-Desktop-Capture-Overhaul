@@ -1605,6 +1605,7 @@ struct Config
     float desktop_mirror_vertical_framing_percent = 0.0f; // Positive looks higher within the rendered eye.
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
+    bool desktop_mirror_match_eye = false;
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
     int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)
     bool desktop_mirror_motion_blur = false;   // Viewer-only camera and composed-frame motion blur

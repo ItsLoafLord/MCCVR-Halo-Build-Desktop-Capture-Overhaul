@@ -529,16 +529,16 @@ void TestAimFrameContainment()
     TargetViewport viewport{};
     Check(ComputeTargetViewport(1920, 1080, 1920, 1080, true, viewport),
           "Aim Frame has a valid 16:9 target");
-    ContainAimFrame(4.0f / 3.0f, viewport);
+    ContainViewerContent(4.0f / 3.0f, viewport);
     Check(viewport.letterboxed && Near(viewport.left, 240.0f) &&
               Near(viewport.width, 1440.0f) && Near(viewport.height, 1080.0f),
           "A 4:3 zoom frame fits in 16:9 without cropping scope art");
     Check(ComputeTargetViewport(1920, 1080, 2560, 1440, false, viewport),
           "Aim Frame has a valid scaled window target");
-    ContainAimFrame(0.0f, viewport);
+    ContainViewerContent(0.0f, viewport);
     Check(!viewport.letterboxed && Near(viewport.width, 2560.0f),
           "An ordinary frame keeps the full viewport");
-    ContainAimFrame(2.0f, viewport);
+    ContainViewerContent(2.0f, viewport);
     Check(viewport.letterboxed && Near(viewport.top, 80.0f) &&
               Near(viewport.width, 2560.0f) && Near(viewport.height, 1280.0f),
           "A wide zoom frame gets top and bottom bars");
@@ -765,6 +765,29 @@ void TestExhaustiveNoBlackBorders()
 
 int main()
 {
+    {
+        using namespace vr_desktop_mirror;
+        ViewerParams p{};
+        p.submittedEye = SubmittedCrop(487, 435, 2009, 2253, 2496, 2688,
+            -40*kDegToRad, 54*kDegToRad, -55*kDegToRad, 44*kDegToRad);
+        RotationSmootherState state{};
+        ShaderConstants c{};
+        FrustumResult f{};
+        p.motionBlur = true;
+        Check(StepDesktopViewer(state, 1000000000, 1, {}, 54*kDegToRad, 55*kDegToRad,
+                                1920, 1080, p, c, f), "Submitted eye frame accepted");
+        for (float u : {0.0f, 0.5f, 1.0f})
+            for (float v : {0.0f, 0.5f, 1.0f})
+            {
+                float eyeU, eyeV;
+                Check(ProjectDesktopUv(c, u, v, eyeU, eyeV) &&
+                      Near(eyeU, (487+2009*u)/2496) && Near(eyeV, (435+2253*v)/2688),
+                      "Submitted eye preserves off-center source coordinates");
+            }
+        Check(StepDesktopViewer(state, 1013888889, 1, {}, 54*kDegToRad, 55*kDegToRad,
+                                2560, 1440, p, c, f, 1000000000) && c.historyRow2[3] > 0,
+              "Submitted eye retains composed motion blur");
+    }
     TestCropViewport();
     TestResolveOutputResolution();
     TestComputeTargetViewport();

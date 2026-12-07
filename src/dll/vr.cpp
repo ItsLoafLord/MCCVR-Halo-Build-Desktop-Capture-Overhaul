@@ -18736,7 +18736,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         bool spectatorTier1Ready = false;
         vr_desktop_mirror::ShaderConstants spectatorConstants{};
         long spectatorMainWinW = 0, spectatorMainWinH = 0;
-        float spectatorAimFrameAspect = 0.0f;
+        float spectatorContentAspect = 0.0f;
 
         if (fs.shouldRender)
         {
@@ -21336,12 +21336,29 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 viewerParams.motionBlurStrength = g_config.desktop_mirror_motion_blur_strength;
                             }
 
+                            if (g_config.desktop_mirror_match_eye && !desktopMirrorAimFrame)
+                            {
+                                const auto& view = projectionViews[desktopMirrorEye];
+                                const auto& rect = view.subImage.imageRect;
+                                viewerParams.submittedEye = vr_desktop_mirror::SubmittedCrop(
+                                    rect.offset.x, rect.offset.y, rect.extent.width, rect.extent.height,
+                                    g_stereoW, g_stereoH, view.fov.angleLeft, view.fov.angleRight,
+                                    view.fov.angleDown, view.fov.angleUp);
+                                if (viewerParams.submittedEye.aspect > 0.0f)
+                                {
+                                    viewerParams.verticalFramingPercent = 0;
+                                    viewerParams.smoothing = 0;
+                                    viewerParams.levelHorizon = false;
+                                }
+                            }
+                            const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
                             const uint32_t titleGen = TitleAdapter_GetGeneration(mirrorTitle);
                             const uint64_t modeBits = static_cast<uint64_t>(TitleAdapter_GetRuntimeMode());
                             const uint64_t contextEpoch =
                                 (static_cast<uint64_t>(mirrorTitle) << 56) |
                                 (static_cast<uint64_t>(titleGen) << 24) |
                                 (modeBits << 8) |
+                                (viewerParams.submittedEye.aspect > 0.0f ? 4ull : 0ull) |
                                 (desktopMirrorAimFrame ? 2ull : 0ull) |
                                 (monoFrame ? 1ull : 0ull);
 
@@ -21364,7 +21381,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     winW, winH, bd.Width, bd.Height,
                                     g_config.desktop_mirror_aspect_16_9, mainVp))
                             {
-                                vr_desktop_mirror::ContainAimFrame(aimFrameAspect, mainVp);
+                                vr_desktop_mirror::ContainViewerContent(contentAspect, mainVp);
                                 const D3D11_VIEWPORT mainD3dVp{
                                     mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
                                 desktopMirrorDrawn =
@@ -21384,10 +21401,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
                             if (wantSpec.dedicatedWindow)
                             {
+                                spectatorContentAspect = contentAspect;
                                 if (desktopMirrorAimFrame)
                                 {
                                     spectatorTier1Ready = true;
-                                    spectatorAimFrameAspect = aimFrameAspect;
                                 }
                                 else if (vr_desktop_mirror::StepDesktopViewer(
                                         g_spectatorWindowSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
@@ -21444,6 +21461,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     mirrorDraws, mirrorFrames, static_cast<unsigned long long>(desktopMirrorSourceSerial),
                                     static_cast<long long>(desktopMirrorSourceTime), mirrorRepeated,
                                     static_cast<double>(longestMirrorSourceGap) * 1e-6);
+                                if (viewerParams.submittedEye.aspect > 0.0f)
+                                {
+                                    const auto& rect = projectionViews[desktopMirrorEye].subImage.imageRect;
+                                    LOG("desktop mirror: matched submitted eye %d rect %d,%d %dx%d in %ux%u",
+                                        desktopMirrorEye, rect.offset.x, rect.offset.y, rect.extent.width,
+                                        rect.extent.height, g_stereoW, g_stereoH);
+                                }
                                 LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, blur enabled %d, strength %.2f",
                                     cameraBlurFrames, historyBlendFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
@@ -21850,7 +21874,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         ResetPreparedFrame();
         PresentSpectatorWindowFrame(sc, spectatorTier1Ready, spectatorConstants,
-                                     spectatorMainWinW, spectatorMainWinH, spectatorAimFrameAspect);
+                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect);
         spectatorPresented = true;
         if (XR_FAILED(r))
         {

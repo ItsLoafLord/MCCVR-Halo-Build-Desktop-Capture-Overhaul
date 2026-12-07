@@ -151,9 +151,9 @@ inline bool ComputeTargetViewport(long windowWidth, long windowHeight, uint32_t 
         out.width > 0.0f && out.height > 0.0f;
 }
 
-// Fit a composed zoom frame in the viewer's display-space rectangle. Its
+// Fit the content in the viewer's display-space rectangle. Its
 // drawing surface can have a different aspect from the physical window.
-inline void ContainAimFrame(float aspect, TargetViewport& viewport) noexcept
+inline void ContainViewerContent(float aspect, TargetViewport& viewport) noexcept
 {
     if (!std::isfinite(aspect) || aspect <= 0.0f ||
         viewport.frustumWidth <= 0 || viewport.frustumHeight <= 0)
@@ -416,6 +416,27 @@ inline Quat StripRoll(const Quat& q) noexcept
     return Normalize(Mul(n, FromAxisAngle({0.0f, 0.0f, 1.0f}, -roll * weight)));
 }
 
+struct SubmittedEyeCrop
+{
+    float scaleX = 1.0f, scaleY = 1.0f;
+    float offsetX = 0.0f, offsetY = 0.0f;
+    float aspect = 0.0f;
+    float horizontalFovDeg = 0.0f, verticalFovDeg = 0.0f;
+};
+
+inline SubmittedEyeCrop SubmittedCrop(int x, int y, int w, int h, int textureW, int textureH,
+                                      float left, float right, float down, float up) noexcept
+{
+    if (w <= 0 || h <= 0 || w > textureW || h > textureH || x < 0 || y < 0 ||
+        x > textureW - w || y > textureH - h || !(right > left && up > down))
+        return {};
+    const float aspect = (std::tan(right) - std::tan(left)) / (std::tan(up) - std::tan(down));
+    if (!std::isfinite(aspect) || aspect <= 0.0f)
+        return {};
+    return {float(w) / textureW, float(h) / textureH, float(x) / textureW, float(y) / textureH,
+            aspect, (right - left) * kRadToDeg, (up - down) * kRadToDeg};
+}
+
 struct ViewerParams
 {
     int eye = 0;
@@ -425,6 +446,7 @@ struct ViewerParams
     bool motionBlur = false;
     float motionBlurStrength = kMotionBlurDefault;
     float verticalFramingPercent = 0.0f;
+    SubmittedEyeCrop submittedEye{};
 };
 
 inline float ClampVerticalFramingPercent(float percent) noexcept
@@ -618,9 +640,10 @@ struct alignas(16) ShaderConstants
     float blurParams[4] = {0.0f, kMotionBlurMaxHalfUv, 0.0f, 0.0f}; // {enabled, maxHalfUv, halfAngleRad, 0}
     float historyRow0[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanX
     float historyRow1[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanY
+    float sourceUv[4] = {1, 1, 0, 0}; // scale.xy, offset.xy within the captured eye
     float historyRow2[4]{}; // xyz = rotation row, w = exposure weight
 };
-static_assert(sizeof(ShaderConstants) == 176, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 192, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
@@ -656,6 +679,20 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     if (!ComputeDesktopFrustum(coverHalfXRad, coverHalfYRad, windowWidth, windowHeight,
                                params.horizontalFovDeg, params.smoothing, params.levelHorizon, outFrustum))
         return false;
+
+    const auto& crop = params.submittedEye;
+    if (crop.aspect > 0.0f)
+    {
+        // The input UV now addresses the complete eye texture before reprojection.
+        outFrustum.outTanX = outFrustum.coverTanX;
+        outFrustum.outTanY = outFrustum.coverTanY;
+        outFrustum.effectiveHorizontalFovDeg = crop.horizontalFovDeg;
+        outFrustum.effectiveVerticalFovDeg = crop.verticalFovDeg;
+        outConstants.sourceUv[0] = crop.scaleX;
+        outConstants.sourceUv[1] = crop.scaleY;
+        outConstants.sourceUv[2] = crop.offsetX;
+        outConstants.sourceUv[3] = crop.offsetY;
+    }
 
     const auto writeRotRows = [&](const Mat3& m, float row0[4], float row1[4], float row2[4]) {
         row0[0] = m.m[0]; row0[1] = m.m[1]; row0[2] = m.m[2]; row0[3] = 0.0f;
@@ -854,6 +891,8 @@ inline bool ProjectDesktopUvRows(const float r0[4], const float r1[4], const flo
 
 inline bool ProjectDesktopUv(const ShaderConstants& c, float u, float v, float& eyeU, float& eyeV) noexcept
 {
+    u = u * c.sourceUv[0] + c.sourceUv[2];
+    v = v * c.sourceUv[1] + c.sourceUv[3];
     return ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v - c.rotRow0[3], eyeU, eyeV);
 }
 
@@ -864,7 +903,8 @@ inline bool ProjectDesktopBlurHalfDeltaUv(const ShaderConstants& c, float u, flo
     dv = 0.0f;
     if (!(c.blurParams[0] > 0.5f))
         return true;
-    v -= c.rotRow0[3];
+    u = u * c.sourceUv[0] + c.sourceUv[2];
+    v = v * c.sourceUv[1] + c.sourceUv[3] - c.rotRow0[3];
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     if (!ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v, u0, v0) ||
         !ProjectDesktopUvRows(c.blurRow0, c.blurRow1, c.blurRow2, c.frustum, u, v, u1, v1))

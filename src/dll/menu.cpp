@@ -4022,6 +4022,10 @@ namespace
             changed |= ImGui::RadioButton("Right eye", &g_config.desktop_mirror_eye, 1);
             eyeTip();
         }
+        changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Fit the complete submitted eye in the recording. Head rotation follows the eye directly. Viewer motion blur remains available.");
+        ImGui::BeginDisabled(g_config.desktop_mirror_match_eye);
         changed |= vr_menu::SliderFloat("Desktop FOV", &g_config.desktop_mirror_fov,
             vr_desktop_mirror::kFovMinDeg, vr_desktop_mirror::kFovMaxDeg, "%.0f deg");
         if (ImGui::IsItemHovered())
@@ -4051,6 +4055,7 @@ namespace
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Cancels head roll to keep the monitor horizon level within the eye's available margin, "
                               "without black corners. Live.");
+        ImGui::EndDisabled();
         changed |= ImGui::Checkbox("16:9 recording framing", &g_config.desktop_mirror_aspect_16_9);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Frames the monitor mirror at exact 16:9 (adds black bars on non-16:9 windows) without "

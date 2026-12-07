@@ -2050,6 +2050,11 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
             continue;
         }
+        if (!strcmp(key, "desktop_mirror_match_eye"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_mirror_match_eye);
+            continue;
+        }
         if (!strcmp(key, "desktop_mirror_aspect_16_9"))
         {
             ParseBoolSetting(key, val, g_config.desktop_mirror_aspect_16_9);
@@ -3815,6 +3820,7 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "desktop_mirror_match_eye = %d\n\n", g_config.desktop_mirror_match_eye ? 1 : 0);
     fprintf(f, "# Force exact 16:9 framing for desktop viewer recording (adds black bars on non-16:9\n");
     fprintf(f, "# windows without changing headset rendering). 1 = on, 0 = match window. (default %d)\n",
             d.desktop_mirror_aspect_16_9 ? 1 : 0);

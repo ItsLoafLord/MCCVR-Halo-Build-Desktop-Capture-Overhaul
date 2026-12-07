@@ -495,7 +495,7 @@ bool CaptureMainBackbufferForSpectator(IDXGISwapChain* mainSc, long mainWinW, lo
 
 void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
                                  const vr_desktop_mirror::ShaderConstants& tier1Constants,
-                                 long mainWinW, long mainWinH, float aimFrameAspect = 0.0f) noexcept
+                                 long mainWinW, long mainWinH, float contentAspect = 0.0f) noexcept
 {
     PollSpectatorWindowLifecycle();
     const auto want = vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
@@ -523,7 +523,7 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
         if (vr_desktop_mirror::ComputeTargetViewport(specDesc.Width, specDesc.Height,
                 specDesc.Width, specDesc.Height, false, fit))
         {
-            vr_desktop_mirror::ContainAimFrame(aimFrameAspect, fit);
+            vr_desktop_mirror::ContainViewerContent(contentAspect, fit);
             const D3D11_VIEWPORT vp{fit.left, fit.top, fit.width, fit.height, 0.0f, 1.0f};
             drew = DrawDesktopViewer(
                 g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
