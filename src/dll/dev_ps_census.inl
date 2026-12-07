@@ -32,6 +32,7 @@ struct Shader
     uint32_t number = 0;    // 0 until its first small draw
     uint32_t draws = 0;     // small draws in the current second
     bool bound = false;     // bound at least once
+    uint8_t halo3HudSources = 0;
     std::vector<uint8_t> bytecode;
 };
 
@@ -54,7 +55,13 @@ std::vector<CopySeen> g_copySeen;                   // the distinct copies alrea
 std::atomic<uint32_t> g_blankCount{0};
 std::atomic<uintptr_t> g_blankShaders[8];
 
-bool On() { return g_config.dev_ps_census != 0 && TitleAdapter_GetActiveTitle() == GameTitle::Halo4; }
+bool On()
+{
+    if (!g_config.dev_ps_census)
+        return false;
+    const GameTitle title = TitleAdapter_GetActiveTitle();
+    return title == GameTitle::Halo3 || title == GameTitle::Halo4;
+}
 
 void WriteDisassembly(uint32_t number, uint64_t hash, const std::vector<uint8_t>& bytecode)
 {
@@ -80,7 +87,7 @@ void WriteDisassembly(uint32_t number, uint64_t hash, const std::vector<uint8_t>
 }
 
 void DescribeDraw(ID3D11DeviceContext* context, uint32_t number, uint64_t hash, size_t bytes, UINT count,
-                  bool indexed)
+                  bool indexed, hud_visibility::DrawSource source)
 {
     ID3D11RenderTargetView* rtv = nullptr;
     ID3D11DepthStencilView* dsv = nullptr;
@@ -120,10 +127,12 @@ void DescribeDraw(ID3D11DeviceContext* context, uint32_t number, uint64_t hash, 
     D3D11_VIEWPORT vp{};
     context->RSGetViewports(&viewports, &vp);
     const D3D11_RENDER_TARGET_BLEND_DESC& rt = bd.RenderTarget[0];
-    LOG("PS CENSUS (dev) #%u hash %016llX (%zu bytes): first small draw (%s %u), eye %d, %s depth view; target %s; "
+    const char* drawSource = source == hud_visibility::DrawSource::Widget ? "Halo 3 HUD widget" :
+        source == hud_visibility::DrawSource::MotionTracker ? "Halo 3 radar contacts" : "small draw";
+    LOG("PS CENSUS (dev) #%u hash %016llX (%zu bytes): first %s (%s %u), eye %d, %s depth view; target %s; "
         "viewport %.0f,%.0f %.0fx%.0f; blend %d colour %d,%d op %d alpha %d,%d op %d mask %X factor "
         "%.2f,%.2f,%.2f,%.2f; depth test %d write %d stencil %d",
-        number, static_cast<unsigned long long>(hash), bytes, indexed ? "indexed" : "plain", count,
+        number, static_cast<unsigned long long>(hash), bytes, drawSource, indexed ? "indexed" : "plain", count,
         VR_DevRasterEye(), dsv ? "with a" : "no", target, vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height,
         rt.BlendEnable ? 1 : 0, static_cast<int>(rt.SrcBlend), static_cast<int>(rt.DestBlend),
         static_cast<int>(rt.BlendOp), static_cast<int>(rt.SrcBlendAlpha), static_cast<int>(rt.DestBlendAlpha),
@@ -530,6 +539,8 @@ bool OnBind(ID3D11PixelShader* shader)
         ++g_firstBinds;
     }
     ReleaseSRWLockExclusive(&g_lock);
+    if (TitleAdapter_GetActiveTitle() != GameTitle::Halo4)
+        return false;
     const uint32_t blanked = g_blankCount.load(std::memory_order_relaxed);
     for (uint32_t i = 0; i < blanked && i < 8; ++i)
         if (g_blankShaders[i].load(std::memory_order_relaxed) == key)
@@ -539,7 +550,11 @@ bool OnBind(ID3D11PixelShader* shader)
 
 void OnDraw(ID3D11DeviceContext* context, UINT count, bool indexed)
 {
-    if (count > 6 || !On())
+    if (!On())
+        return;
+    const bool halo3 = TitleAdapter_GetActiveTitle() == GameTitle::Halo3;
+    const auto source = halo3 ? hud_visibility::devDrawSource : hud_visibility::DrawSource::None;
+    if (halo3 ? (source == hud_visibility::DrawSource::None || VR_DevRasterEye() < 0) : count > 6)
         return;
     ID3D11PixelShader* shader = nullptr;
     UINT instances = 0;
@@ -556,6 +571,9 @@ void OnDraw(ID3D11DeviceContext* context, UINT count, bool indexed)
     Shader& entry = g_shaders[key];
     ++entry.draws;
     hash = entry.hash;
+    const uint8_t sourceBit = halo3 ? static_cast<uint8_t>(1u << static_cast<unsigned>(source)) : 0;
+    const bool firstSource = sourceBit && !(entry.halo3HudSources & sourceBit);
+    entry.halo3HudSources |= sourceBit;
     if (!entry.number)
     {
         entry.number = g_nextNumber++;
@@ -563,11 +581,17 @@ void OnDraw(ID3D11DeviceContext* context, UINT count, bool indexed)
         bytes = entry.bytecode.size();
         WriteDisassembly(entry.number, entry.hash, entry.bytecode);
     }
+    else if (firstSource)
+    {
+        describe = entry.number;
+        bytes = entry.bytecode.size();
+    }
     RollSecond(GetTickCount64(), line);
     ReleaseSRWLockExclusive(&g_lock);
     if (describe)
-        DescribeDraw(context, describe, hash, bytes, count, indexed);
-    InspectFlash(context, hash, count, indexed);
+        DescribeDraw(context, describe, hash, bytes, count, indexed, source);
+    if (!halo3)
+        InspectFlash(context, hash, count, indexed);
     if (!line.empty())
         LOG("%.900s", line.c_str());
 }

@@ -133,6 +133,10 @@ __declspec(noinline) void __fastcall Halo3TrackerBlipDrawDetour(void* state)
 {
     auto& lane = g_halo3TrackerHudHeight;
     lane.callbacks.fetch_add(1, std::memory_order_acq_rel);
+#if HALOMCCVR_DEV_DIAGNOSTICS
+    const auto previousDrawSource = hud_visibility::devDrawSource;
+    hud_visibility::devDrawSource = hud_visibility::DrawSource::MotionTracker;
+#endif
     __try
     {
         float saved = 0.0f, ours = 0.0f;
@@ -150,6 +154,9 @@ __declspec(noinline) void __fastcall Halo3TrackerBlipDrawDetour(void* state)
     }
     __finally
     {
+#if HALOMCCVR_DEV_DIAGNOSTICS
+        hud_visibility::devDrawSource = previousDrawSource;
+#endif
         lane.callbacks.fetch_sub(1, std::memory_order_acq_rel);
     }
 }

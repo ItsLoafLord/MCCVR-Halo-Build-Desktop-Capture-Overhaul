@@ -1286,7 +1286,8 @@ struct Config
     // small draw (a full-screen pass or a HUD quad) is logged with its target, blend state and textures, its
     // disassembly is written beside the log, and once a second the log says which of them drew and which copies
     // touched the game's scene colour or an eye's image. Read at startup (it creates three more hooks); the pad's
-    // `set dev_ps_census` pauses and resumes it. (default 0)
+    // `set dev_ps_census` pauses and resumes it. Halo 3 logs native widget and radar-contact draws separately.
+    // (default 0)
     int dev_ps_census = 0;
 
     // Halo Reach, SEATED, direct drive (reach_direct_drive = 3): the same trace-and-reaim aim in vehicles.

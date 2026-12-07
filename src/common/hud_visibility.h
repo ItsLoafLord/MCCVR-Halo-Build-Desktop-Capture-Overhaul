@@ -7,4 +7,8 @@ namespace hud_visibility
 {
 inline thread_local unsigned depth=0;
 inline bool Hidden() noexcept { return depth!=0; }
+#if HALOMCCVR_DEV_DIAGNOSTICS
+enum class DrawSource : unsigned char { None, Widget, MotionTracker };
+inline thread_local DrawSource devDrawSource = DrawSource::None;
+#endif
 }
