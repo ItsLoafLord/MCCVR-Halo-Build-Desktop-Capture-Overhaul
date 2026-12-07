@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include "../src/common/weapon_muzzle.h"
 #include "../src/common/contact_melee_motion.h"
+#include "../src/common/visual_weapon_recoil_logic.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +31,10 @@ static void VR_PublishWeaponReticleRay(GameTitle title,uint8_t slot,
         "reticle receives title-local valid tracking/world transform");
     if(receipt.unit==owner&&receipt.weapon==(slot?secondary:primary)) ++reticlePublications;
 }
+// Visual recoil is not exercised here: report "no recoil" so the muzzle path
+// behaves exactly as before.
+static bool VR_GetVisualRecoil(int,visual_weapon_recoil::VisualRecoilOffset& out) noexcept
+{out={};return false;}
 static uint32_t tlsIndex=0;
 static uint32_t* g_engineTlsIndex=&tlsIndex;
 static alignas(8) uint8_t tlsBytes[0x600]{},users[0x2430]{};
