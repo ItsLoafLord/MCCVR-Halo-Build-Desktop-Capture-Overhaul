@@ -3094,7 +3094,6 @@ namespace
     // FP prepare/palette/render sequence is synchronous on one render thread.
     struct FpStereoPaletteCache
     {
-        bool valid = false;
         uint16_t tag = 0;
         int player = -1;
         int slot = -1;
@@ -3147,9 +3146,12 @@ namespace
         Halo4FloatingTransform anatomicalPrimaryCarrier{}, anatomicalSupportCarrier{};
         BoneMatrix anatomicalTorsoRoot{};
         BoneMatrix centerRoot{};
-        FpStereoPaletteCache palettes[4]{};
+        size_t paletteCount = 0;
     };
     thread_local FpStereoSolveScope g_fpStereoSolveScope;
+    // Resetting the scope drops the occupied prefix. Keep the matrix storage
+    // separate so a reset never clears old palettes that cannot be read again.
+    thread_local FpStereoPaletteCache g_fpStereoPalettes[4];
     std::atomic<uint64_t> g_legacyAnatomicalApplications[2]{}, g_legacyAnatomicalRefusals[2]{};
     bool LegacyRouteLeftHandedPalette(GameTitle title, uint16_t tag, const int32_t* boneMap,
         const BoneMatrix& root, const FpInterpolationContext& context,
@@ -8198,7 +8200,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         bool controllerArmsWereSolved=false;
 
         auto cacheMatches = [&](const FpStereoPaletteCache& cache) {
-            return cache.valid && cache.tag == tag &&
+            return cache.tag == tag &&
                 cache.player == context.player && cache.slot == context.slot &&
                 cache.count == context.count && cache.wrist == context.wrist &&
                 cache.elbow == context.elbow &&
@@ -8216,8 +8218,9 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         };
         if (g_fpStereoSolveScope.armed)
         {
-            for (const auto& cache : g_fpStereoSolveScope.palettes)
+            for (size_t i = 0; i < g_fpStereoSolveScope.paletteCount; ++i)
             {
+                const auto& cache = g_fpStereoPalettes[i];
                 if (!cacheMatches(cache))
                     continue;
                 bool reused = false;
@@ -8254,40 +8257,39 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         auto cacheSolvedPalette = [&](const BoneMatrix* solved) {
             if (!g_fpStereoSolveScope.armed || !solved)
                 return;
-            for (auto& cache : g_fpStereoSolveScope.palettes)
+            if (g_fpStereoSolveScope.paletteCount == std::size(g_fpStereoPalettes))
             {
-                if (cache.valid)
-                    continue;
-                cache.valid = true;
-                cache.tag = tag;
-                cache.player = context.player;
-                cache.slot = context.slot;
-                cache.count = context.count;
-                cache.wrist = context.wrist;
-                cache.elbow = context.elbow;
-                cache.shoulder = context.shoulder;
-                cache.wristDescendants = context.wristDescendants;
-                cache.heldObjectStart = context.heldObjectStart;
-                cache.heldSources = context.heldSources;
-                cache.lWrist = context.lWrist;
-                cache.lElbow = context.lElbow;
-                cache.lShoulder = context.lShoulder;
-                cache.lWristDescendants = context.lWristDescendants;
-                cache.armIk = armIkActive;
-                cache.armsSolved = controllerArmsWereSolved;
-                cache.supportGripAttached = supportGripAttached;
-                memcpy(cache.collisionCorrection,g_fpPaletteCollisionCorrection,
-                       sizeof(cache.collisionCorrection));
-                cache.root = root;
-                memcpy(cache.original, unmodified, paletteBytes);
-                memcpy(cache.solved, solved, paletteBytes);
                 if (kEnableRetiredHalo3Diagnostics && perfEyeBucket >= 0)
-                    g_perfFpPaletteCacheStores[perfEyeBucket].fetch_add(
+                    g_perfFpPaletteCacheFull[perfEyeBucket].fetch_add(
                         1, std::memory_order_relaxed);
                 return;
             }
+            auto& cache = g_fpStereoPalettes[g_fpStereoSolveScope.paletteCount];
+            cache.tag = tag;
+            cache.player = context.player;
+            cache.slot = context.slot;
+            cache.count = context.count;
+            cache.wrist = context.wrist;
+            cache.elbow = context.elbow;
+            cache.shoulder = context.shoulder;
+            cache.wristDescendants = context.wristDescendants;
+            cache.heldObjectStart = context.heldObjectStart;
+            cache.heldSources = context.heldSources;
+            cache.lWrist = context.lWrist;
+            cache.lElbow = context.lElbow;
+            cache.lShoulder = context.lShoulder;
+            cache.lWristDescendants = context.lWristDescendants;
+            cache.armIk = armIkActive;
+            cache.armsSolved = controllerArmsWereSolved;
+            cache.supportGripAttached = supportGripAttached;
+            memcpy(cache.collisionCorrection,g_fpPaletteCollisionCorrection,
+                   sizeof(cache.collisionCorrection));
+            cache.root = root;
+            memcpy(cache.original, unmodified, paletteBytes);
+            memcpy(cache.solved, solved, paletteBytes);
+            ++g_fpStereoSolveScope.paletteCount;
             if (kEnableRetiredHalo3Diagnostics && perfEyeBucket >= 0)
-                g_perfFpPaletteCacheFull[perfEyeBucket].fetch_add(
+                g_perfFpPaletteCacheStores[perfEyeBucket].fetch_add(
                     1, std::memory_order_relaxed);
         };
 
