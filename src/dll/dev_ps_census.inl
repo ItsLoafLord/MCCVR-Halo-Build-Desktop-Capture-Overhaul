@@ -553,7 +553,7 @@ void OnDraw(ID3D11DeviceContext* context, UINT count, bool indexed)
     if (!On())
         return;
     const bool halo3 = TitleAdapter_GetActiveTitle() == GameTitle::Halo3;
-    const auto source = halo3 ? hud_visibility::devDrawSource : hud_visibility::DrawSource::None;
+    const auto source = halo3 ? hud_visibility::drawSource : hud_visibility::DrawSource::None;
     if (halo3 ? (source == hud_visibility::DrawSource::None || VR_DevRasterEye() < 0) : count > 6)
         return;
     ID3D11PixelShader* shader = nullptr;

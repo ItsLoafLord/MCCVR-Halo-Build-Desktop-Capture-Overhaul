@@ -3401,17 +3401,13 @@ namespace
             Game_MoveStickIsLocomotion();
         if(hideHud) ++hud_visibility::depth;
         t_halo3ClassGateAsk = g_halo3LiftedClassGate;
-#if HALOMCCVR_DEV_DIAGNOSTICS
-        const auto previousDrawSource = hud_visibility::devDrawSource;
-        hud_visibility::devDrawSource = hud_visibility::DrawSource::Widget;
-#endif
+        const auto previousDrawSource = hud_visibility::drawSource;
+        hud_visibility::drawSource = hud_visibility::DrawSource::Widget;
         __try { g_realHudDrawWidget(userIndex, descriptor, widgetIndex,
                             useAlternatePath, drawState); }
         __finally
         {
-#if HALOMCCVR_DEV_DIAGNOSTICS
-            hud_visibility::devDrawSource = previousDrawSource;
-#endif
+            hud_visibility::drawSource = previousDrawSource;
             if(hideHud) --hud_visibility::depth;
             t_halo3ClassGateAsk = false;
         }

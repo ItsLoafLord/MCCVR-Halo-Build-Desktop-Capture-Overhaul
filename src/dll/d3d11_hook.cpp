@@ -450,6 +450,67 @@ static void EndHalo2HudDraw(
 static void HostUiNoteDraw(const void* caller, ID3D11DeviceContext* context, UINT elements);
 #endif
 
+// Report the actual output merger and viewport used by each native HUD source
+// on a packaged build. This trace never redirects or repeats a draw.
+static void TraceDesktopHudDraw(ID3D11DeviceContext* context, UINT elements, bool indexed)
+{
+    const auto source = hud_visibility::drawSource;
+    if (source == hud_visibility::DrawSource::None)
+        return;
+
+    static const bool enabled = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"HALOMCCVR_TRACE_DESKTOP_HUD", value, 2) == 1 &&
+            value[0] == L'1';
+    }();
+    if (!enabled || !g_config.desktop_mirror || !VR_IsEyeRasterActive(context) ||
+        TitleAdapter_GetActiveTitle() != GameTitle::Halo3)
+        return;
+
+    // Bound the trace to the first several draws of each kind per process.
+    static std::atomic<unsigned> sampled[2][2]{};
+    auto& samples = sampled[source == hud_visibility::DrawSource::MotionTracker][indexed];
+    if (samples.load(std::memory_order_relaxed) >= 8 ||
+        samples.fetch_add(1, std::memory_order_relaxed) >= 8)
+        return;
+
+    ID3D11RenderTargetView* target = nullptr;
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(1, &target, &depth);
+    ID3D11BlendState* blend = nullptr;
+    float factor[4]{};
+    UINT mask = 0;
+    context->OMGetBlendState(&blend, factor, &mask);
+    ID3D11PixelShader* shader = nullptr;
+    UINT classInstances = 0;
+    context->PSGetShader(&shader, nullptr, &classInstances);
+    D3D11_RENDER_TARGET_BLEND_DESC targetBlend{};
+    targetBlend.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (blend)
+    {
+        D3D11_BLEND_DESC desc{};
+        blend->GetDesc(&desc);
+        targetBlend = desc.RenderTarget[0];
+    }
+    D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    UINT viewportCount = static_cast<UINT>(std::size(viewports));
+    context->RSGetViewports(&viewportCount, viewports);
+    LOG("desktop HUD trace: %s %s elements=%u ps=%p target=%p depth=%p "
+        "viewport=%u %.0f,%.0f %.0fx%.0f blend=%u color=%u/%u op=%u alpha=%u/%u op=%u write=%02x",
+        source == hud_visibility::DrawSource::MotionTracker ? "radar contacts" : "widget",
+        indexed ? "indexed" : "direct", elements, static_cast<void*>(shader),
+        static_cast<void*>(target), static_cast<void*>(depth),
+        viewportCount, viewports[0].TopLeftX, viewports[0].TopLeftY, viewports[0].Width, viewports[0].Height,
+        static_cast<unsigned>(targetBlend.BlendEnable), static_cast<unsigned>(targetBlend.SrcBlend),
+        static_cast<unsigned>(targetBlend.DestBlend), static_cast<unsigned>(targetBlend.BlendOp),
+        static_cast<unsigned>(targetBlend.SrcBlendAlpha), static_cast<unsigned>(targetBlend.DestBlendAlpha),
+        static_cast<unsigned>(targetBlend.BlendOpAlpha), static_cast<unsigned>(targetBlend.RenderTargetWriteMask));
+    if (shader) shader->Release();
+    if (blend) blend->Release();
+    if (depth) depth->Release();
+    if (target) target->Release();
+}
+
 // Exact shader identities keep this hook out of world/weapon/menu draws.
 // Stage 3F removes Stage 3E's disproven native-CHUD TLS conjunction and
 // mutates the actual context that reaches Draw/DrawIndexed. Every changed
@@ -478,6 +539,7 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
 #if HALOMCCVR_DEV_DIAGNOSTICS
     dev_ps_census::OnDraw(context, indexCount, true);
 #endif
+    TraceDesktopHudDraw(context, indexCount, true);
     {
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
@@ -509,6 +571,7 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
 #if HALOMCCVR_DEV_DIAGNOSTICS
     dev_ps_census::OnDraw(context, vertexCount, false);
 #endif
+    TraceDesktopHudDraw(context, vertexCount, false);
     {
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
