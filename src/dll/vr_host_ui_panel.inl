@@ -12,6 +12,8 @@ std::vector<ID3D11Texture2D*> g_hostUiImages;
 std::vector<ID3D11RenderTargetView*> g_hostUiRtvs;
 uint32_t g_hostUiImageW = 0, g_hostUiImageH = 0;
 uint32_t g_hostUiImageMisses = 0;
+uint32_t g_hostUiAcquiredIndex = 0;
+uint64_t g_hostUiAcquiredMs = 0;
 // When the panel's image last received a picture (GetTickCount64), for a frame of the host's that drew none.
 uint64_t g_hostUiShownMs = 0;
 // A frame of the host's with no picture of its own may show the last one for this long.
@@ -26,6 +28,14 @@ uint32_t g_hostUiHeldFramesDev = 0; // frames that showed the last picture again
 #endif
 ID3D11PixelShader* g_hostUiPs = nullptr;
 ID3D11Buffer* g_hostUiCb = nullptr;
+
+void ResetHostUiPanelChain()
+{
+    DestroyChain(g_hostUiChain, g_hostUiImages, g_hostUiRtvs);
+    g_hostUiShownMs = 0;
+    g_hostUiAcquiredMs = 0;
+    g_hostUiImageW = g_hostUiImageH = 0;
+}
 
 bool EnsureHostUiPanelPipeline()
 {
@@ -105,6 +115,26 @@ bool DrawHostUiPanel(ID3D11Texture2D* picture, const D3D11_TEXTURE2D_DESC& pictu
     return true;
 }
 
+void SetHostUiPanelQuad(XrCompositionLayerQuad& quad)
+{
+    // Colour already multiplied by alpha: the source-alpha flag alone.
+    quad = MakeQuad(g_hostUiChain, static_cast<int32_t>(g_hostUiImageW), static_cast<int32_t>(g_hostUiImageH),
+                    g_config.host_ui_panel_width_m, g_config.host_ui_panel_distance_m, 0.0f,
+                    XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, true);
+}
+
+bool HoldHostUiPanel(XrCompositionLayerQuad& quad, uint64_t now)
+{
+    if (g_hostUiChain == XR_NULL_HANDLE || !g_hostUiShownMs || now < g_hostUiShownMs ||
+        now - g_hostUiShownMs > kHostUiPanelHoldMs || !D3D_HostUiPanelUsable())
+        return false;
+#if HALOMCCVR_DEV_DIAGNOSTICS
+    ++g_hostUiHeldFramesDev;
+#endif
+    SetHostUiPanelQuad(quad);
+    return true;
+}
+
 // True: `quad` is this frame's panel, ready to be queued. The present's thread, inside the frame's layer list.
 bool PrepareHostUiPanel(XrCompositionLayerQuad& quad)
 {
@@ -116,17 +146,7 @@ bool PrepareHostUiPanel(XrCompositionLayerQuad& quad)
         // The host presented a frame without drawing its UI, between frames that did (Project Reclaimer 0.10's pause
         // menu, 1 or 2 frames every few seconds): the panel's image keeps the last picture for that frame instead of
         // vanishing from it, which showed as a flicker and dropped the menu pointer for a moment.
-        const uint64_t now = GetTickCount64();
-        if (g_hostUiChain == XR_NULL_HANDLE || !g_hostUiShownMs || now < g_hostUiShownMs ||
-            now - g_hostUiShownMs > kHostUiPanelHoldMs || !D3D_HostUiPanelUsable())
-            return false;
-#if HALOMCCVR_DEV_DIAGNOSTICS
-        ++g_hostUiHeldFramesDev;
-#endif
-        quad = MakeQuad(g_hostUiChain, static_cast<int32_t>(g_hostUiImageW), static_cast<int32_t>(g_hostUiImageH),
-                        g_config.host_ui_panel_width_m, g_config.host_ui_panel_distance_m, 0.0f,
-                        XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, true);
-        return true;
+        return HoldHostUiPanel(quad, GetTickCount64());
     }
     ID3D11Device* pictureDevice = nullptr;
     picture.texture->GetDevice(&pictureDevice);
@@ -144,9 +164,7 @@ bool PrepareHostUiPanel(XrCompositionLayerQuad& quad)
     reclaimer_host::PanelImageSize(pictureDesc.Width, pictureDesc.Height, width, height);
     if (g_hostUiChain == XR_NULL_HANDLE || g_hostUiImageW != width || g_hostUiImageH != height)
     {
-        DestroyChain(g_hostUiChain, g_hostUiImages, g_hostUiRtvs);
-        g_hostUiShownMs = 0;
-        g_hostUiImageW = g_hostUiImageH = 0;
+        ResetHostUiPanelChain();
         if (!CreateChain(width, height, g_hostUiChain, g_hostUiImages, g_hostUiRtvs, "host UI panel"))
         {
             D3D_HostUiPanelGiveUp("the headset's runtime made no image for it");
@@ -157,12 +175,12 @@ bool PrepareHostUiPanel(XrCompositionLayerQuad& quad)
     }
     if (!g_hostUiShownMs)
         g_hostUiFewerDraws.Reset();
-    if (g_hostUiFewerDraws.Hold(picture.draws))
+    auto nextDraws = g_hostUiFewerDraws;
+    if (nextDraws.Hold(picture.draws))
     {
+        g_hostUiFewerDraws = nextDraws;
         ++g_hostUiFewerDrawsHeld;
-        quad = MakeQuad(g_hostUiChain, static_cast<int32_t>(width), static_cast<int32_t>(height),
-                        g_config.host_ui_panel_width_m, g_config.host_ui_panel_distance_m, 0.0f,
-                        XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, true);
+        SetHostUiPanelQuad(quad);
         return true;
     }
     const uint64_t reportNow = GetTickCount64();
@@ -173,39 +191,48 @@ bool PrepareHostUiPanel(XrCompositionLayerQuad& quad)
         g_hostUiFewerDrawsHeld = 0;
         g_hostUiFewerDrawsReportMs = reportNow;
     }
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wait.timeout = 100000000;   // 100 ms in ns: a panel is not worth a stalled frame
+    wait.timeout = 0; // The optional panel never asks the runtime to wait for an image.
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    const XrResult acquired = xrAcquireSwapchainImage(g_hostUiChain, &acquire, &index);
-    const XrResult waited = XR_SUCCEEDED(acquired) ? xrWaitSwapchainImage(g_hostUiChain, &wait) : acquired;
+    XrResult waited = XR_SUCCESS;
+    if (!g_hostUiAcquiredMs)
+    {
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        waited = xrAcquireSwapchainImage(g_hostUiChain, &acquire, &g_hostUiAcquiredIndex);
+        if (waited == XR_SUCCESS)
+            g_hostUiAcquiredMs = reportNow;
+    }
+    if (waited == XR_SUCCESS)
+        waited = xrWaitSwapchainImage(g_hostUiChain, &wait);
+    // A timeout leaves the image acquired. Retry the same index next frame.
+    // The compositor can still use this chain's last released image.
+    if (waited == XR_TIMEOUT_EXPIRED && g_hostUiAcquiredMs &&
+        reportNow - g_hostUiAcquiredMs < kHostUiPanelHoldMs)
+        return HoldHostUiPanel(quad, reportNow);
     if (waited != XR_SUCCESS)
     {
-        // An image that did not come stays acquired, so this set of images is done: a new one next frame, and
-        // after three the panel is given up.
-        DestroyChain(g_hostUiChain, g_hostUiImages, g_hostUiRtvs);
-        g_hostUiShownMs = 0;
-        g_hostUiImageW = g_hostUiImageH = 0;
+        ResetHostUiPanelChain();
         if (++g_hostUiImageMisses >= 3)
             D3D_HostUiPanelGiveUp("its image did not become ready three times");
         return false;
     }
+    const uint32_t index = g_hostUiAcquiredIndex;
     const bool drawn = index < g_hostUiImages.size() &&
         DrawHostUiPanel(picture.texture, pictureDesc, GetRtv(g_hostUiImages, g_hostUiRtvs, index, true), width,
                         height, picture.opaque);
     const XrResult released = xrReleaseSwapchainImage(g_hostUiChain, &release);
-    if (!drawn || XR_FAILED(released))
+    g_hostUiAcquiredMs = 0;
+    if (!drawn || released != XR_SUCCESS)
     {
+        ResetHostUiPanelChain();
         D3D_HostUiPanelGiveUp(drawn ? "its image could not be released"
                                     : "the picture could not be drawn into its image");
         return false;
     }
+    g_hostUiImageMisses = 0;
+    g_hostUiFewerDraws = nextDraws;
     g_hostUiShownMs = GetTickCount64();
-    // Colour already multiplied by alpha: the source-alpha flag alone.
-    quad = MakeQuad(g_hostUiChain, static_cast<int32_t>(width), static_cast<int32_t>(height),
-                    g_config.host_ui_panel_width_m, g_config.host_ui_panel_distance_m, 0.0f,
-                    XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, true);
+    SetHostUiPanelQuad(quad);
     static bool logged = false;
     if (!logged)
     {
