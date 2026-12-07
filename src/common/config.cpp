@@ -20,6 +20,7 @@
 #include "roomscale_recenter_logic.h"
 #include "aim_lead_logic.h"
 #include "vr_desktop_mirror_logic.h"
+#include "grenade_throw_gesture_logic.h"
 #include "log.h"
 
 Config g_config;
@@ -689,6 +690,19 @@ static void Clamp()
     g_config.gesture_melee_smoothing_ms = std::clamp(g_config.gesture_melee_smoothing_ms, 0.0f, 200.0f);
     g_config.gesture_melee_max_speed = std::clamp(g_config.gesture_melee_max_speed, 10.0f, 100.0f);
     g_config.gesture_melee_max_reach = std::clamp(g_config.gesture_melee_max_reach, 1.0f, 3.0f);
+    g_config.grenade_throw_trigger_mode = std::clamp(g_config.grenade_throw_trigger_mode, 0, 1);
+    g_config.grenade_throw_aim_mode = std::clamp(g_config.grenade_throw_aim_mode, 0, 2);
+    g_config.grenade_throw_speed = std::isfinite(g_config.grenade_throw_speed)
+        ? std::clamp(g_config.grenade_throw_speed, grenade_throw::kMinSpeedMps, grenade_throw::kMaxSpeedMps)
+        : grenade_throw::kDefaultSpeedMps;
+    g_config.grenade_throw_aim_lock_ms = std::clamp(
+        g_config.grenade_throw_aim_lock_ms, grenade_throw::kMinAimLockMs, grenade_throw::kMaxAimLockMs);
+    g_config.grenade_throw_swing_cone_deg = std::isfinite(g_config.grenade_throw_swing_cone_deg)
+        ? std::clamp(g_config.grenade_throw_swing_cone_deg, grenade_throw::kMinSwingConeDeg, grenade_throw::kMaxSwingConeDeg)
+        : grenade_throw::kDefaultSwingConeDeg;
+    g_config.grenade_throw_pitch_bias_deg = std::isfinite(g_config.grenade_throw_pitch_bias_deg)
+        ? std::clamp(g_config.grenade_throw_pitch_bias_deg, grenade_throw::kMinPitchBiasDeg, grenade_throw::kMaxPitchBiasDeg)
+        : grenade_throw::kDefaultPitchBiasDeg;
     g_config.right_shoulder_drop = std::clamp(g_config.right_shoulder_drop, 0.0f, 0.3f);
     g_config.shoulder_back_m = std::clamp(g_config.shoulder_back_m, -0.3f, 0.3f);
     g_config.gun_pitch_deg = std::clamp(g_config.gun_pitch_deg, -180.0f, 180.0f);
@@ -1310,6 +1324,13 @@ void ConfigLoad(const wchar_t* path)
         if(!strcmp(key,"gesture_melee_smoothing_ms")) {ParseFloatSetting(key,val,g_config.gesture_melee_smoothing_ms);continue;}
         if(!strcmp(key,"gesture_melee_max_speed")) {ParseFloatSetting(key,val,g_config.gesture_melee_max_speed);continue;}
         if(!strcmp(key,"gesture_melee_max_reach")) {ParseFloatSetting(key,val,g_config.gesture_melee_max_reach);continue;}
+        if(!strcmp(key,"grenade_throw_gesture")) {ParseBoolSetting(key,val,g_config.grenade_throw_gesture);continue;}
+        if(!strcmp(key,"grenade_throw_trigger_mode")) {g_config.grenade_throw_trigger_mode=atoi(val);continue;}
+        if(!strcmp(key,"grenade_throw_aim_mode")) {g_config.grenade_throw_aim_mode=atoi(val);continue;}
+        if(!strcmp(key,"grenade_throw_speed")) {ParseFloatSetting(key,val,g_config.grenade_throw_speed);continue;}
+        if(!strcmp(key,"grenade_throw_aim_lock_ms")) {g_config.grenade_throw_aim_lock_ms=atoi(val);continue;}
+        if(!strcmp(key,"grenade_throw_swing_cone_deg")) {ParseFloatSetting(key,val,g_config.grenade_throw_swing_cone_deg);continue;}
+        if(!strcmp(key,"grenade_throw_pitch_bias_deg")) {ParseFloatSetting(key,val,g_config.grenade_throw_pitch_bias_deg);continue;}
         if(!strcmp(key,"input_preset")) {strncpy_s(g_config.input_preset,val,_TRUNCATE);loadedInputPreset=true;continue;}
         if(!strcmp(key,"trigger_air_equipment")) {g_config.trigger_air_equipment=atoi(val)!=0;continue;}
         if(!strcmp(key,"grip_contextual_trigger")) {g_config.grip_contextual_trigger=atoi(val)!=0;continue;}
@@ -4238,6 +4259,27 @@ void ConfigSave()
             d.physical_melee_swing_speed);
     fprintf(f, "physical_melee_swing_speed = %.2f\n\n",
             g_config.physical_melee_swing_speed);
+    fprintf(f, "# Physical grenade throw gesture (F1 > Controls). Holds vanilla throw arc & speed.\n");
+    fprintf(f, "# (default %d)\n", d.grenade_throw_gesture ? 1 : 0);
+    fprintf(f, "grenade_throw_gesture = %d\n", g_config.grenade_throw_gesture ? 1 : 0);
+    fprintf(f, "# Trigger mode: 0 = throw on trigger release, 1 = throw immediately on reaching speed threshold (default %d).\n",
+            d.grenade_throw_trigger_mode);
+    fprintf(f, "grenade_throw_trigger_mode = %d\n", g_config.grenade_throw_trigger_mode);
+    fprintf(f, "# Aim mode: 0 = HMD Aim, 1 = Swing Direction, 2 = Weapon Aim (default %d).\n",
+            d.grenade_throw_aim_mode);
+    fprintf(f, "grenade_throw_aim_mode = %d\n", g_config.grenade_throw_aim_mode);
+    fprintf(f, "# Minimum off-hand speed in m/s relative to HMD (default %.2f, range %.1f to %.1f).\n",
+            d.grenade_throw_speed, grenade_throw::kMinSpeedMps, grenade_throw::kMaxSpeedMps);
+    fprintf(f, "grenade_throw_speed = %.2f\n", g_config.grenade_throw_speed);
+    fprintf(f, "# Aim override lock window in ms for HMD/Swing aim modes (default %d, range %d to %d).\n",
+            d.grenade_throw_aim_lock_ms, grenade_throw::kMinAimLockMs, grenade_throw::kMaxAimLockMs);
+    fprintf(f, "grenade_throw_aim_lock_ms = %d\n", g_config.grenade_throw_aim_lock_ms);
+    fprintf(f, "# Swing Direction cone clamp around HMD forward in degrees (default %.0f, range %.0f to %.0f),\n"
+               "# and optional pitch bias in degrees (default %.1f, range %.0f to %+.0f).\n",
+            d.grenade_throw_swing_cone_deg, grenade_throw::kMinSwingConeDeg, grenade_throw::kMaxSwingConeDeg,
+            d.grenade_throw_pitch_bias_deg, grenade_throw::kMinPitchBiasDeg, grenade_throw::kMaxPitchBiasDeg);
+    fprintf(f, "grenade_throw_swing_cone_deg = %.1f\ngrenade_throw_pitch_bias_deg = %.1f\n\n",
+            g_config.grenade_throw_swing_cone_deg, g_config.grenade_throw_pitch_bias_deg);
     fprintf(f, "# Lower the right (weapon) shoulder so the arm doesn't clip your face\n");
     fprintf(f, "# (0 = authored, higher = lower; ~world units).\n");
     fprintf(f, "# (default %.3f, range 0 to 0.3)\n", d.right_shoulder_drop);

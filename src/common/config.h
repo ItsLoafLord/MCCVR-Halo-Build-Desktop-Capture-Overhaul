@@ -1913,6 +1913,16 @@ struct Config
     bool gesture_melee_log = false;
     float physical_melee_swing_speed = kPhysicalMeleeSpeedDefault;
 
+    // Optional physical grenade throw gesture (Hold-Swing-Release or Velocity-Threshold).
+    // Preserves vanilla grenade arc/physics; operates in shared input and aim layers only.
+    bool grenade_throw_gesture = false;
+    int grenade_throw_trigger_mode = 0;        // 0 = on trigger release, 1 = on velocity threshold
+    int grenade_throw_aim_mode = 0;            // 0 = HMD Aim, 1 = Swing Direction, 2 = Weapon Aim
+    float grenade_throw_speed = 2.0f;          // m/s (0.8..5.0)
+    int grenade_throw_aim_lock_ms = 280;       // ms (100..500)
+    float grenade_throw_swing_cone_deg = 45.0f;// deg (15..90)
+    float grenade_throw_pitch_bias_deg = 0.0f; // deg (-15..+15)
+
     // Lower the RIGHT (weapon) shoulder so Master Chief's arm doesn't clip up
     // into your face — drops the shoulder anchor along your view-down axis.
     // 0 = the game's authored (high) shoulder; higher = lower shoulder. Tune

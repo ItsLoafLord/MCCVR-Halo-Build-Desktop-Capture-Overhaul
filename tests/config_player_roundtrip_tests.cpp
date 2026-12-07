@@ -90,6 +90,13 @@ int main()
     g_config.desktop_mirror_smoothing = 0.45f;
     g_config.desktop_mirror_level_horizon = true;
     g_config.two_hand_one_hand_range_m = 0.30f;
+    g_config.grenade_throw_gesture = true;
+    g_config.grenade_throw_trigger_mode = 1;
+    g_config.grenade_throw_aim_mode = 1;
+    g_config.grenade_throw_speed = 3.25f;
+    g_config.grenade_throw_aim_lock_ms = 360;
+    g_config.grenade_throw_swing_cone_deg = 60.0f;
+    g_config.grenade_throw_pitch_bias_deg = -7.5f;
     ConfigSave();
 
     g_unknownKeys.clear();
@@ -140,6 +147,16 @@ int main()
     Check(g_config.desktop_mirror_level_horizon, "desktop_mirror_level_horizon is remembered");
     Check(g_config.two_hand_one_hand_range_m > 0.29f && g_config.two_hand_one_hand_range_m < 0.31f,
           "two_hand_one_hand_range_m is remembered");
+    Check(g_config.grenade_throw_gesture, "grenade_throw_gesture is remembered");
+    Check(g_config.grenade_throw_trigger_mode == 1, "grenade_throw_trigger_mode is remembered");
+    Check(g_config.grenade_throw_aim_mode == 1, "grenade_throw_aim_mode is remembered");
+    Check(g_config.grenade_throw_speed > 3.24f && g_config.grenade_throw_speed < 3.26f,
+          "grenade_throw_speed is remembered");
+    Check(g_config.grenade_throw_aim_lock_ms == 360, "grenade_throw_aim_lock_ms is remembered");
+    Check(g_config.grenade_throw_swing_cone_deg > 59.9f && g_config.grenade_throw_swing_cone_deg < 60.1f,
+          "grenade_throw_swing_cone_deg is remembered");
+    Check(g_config.grenade_throw_pitch_bias_deg > -7.6f && g_config.grenade_throw_pitch_bias_deg < -7.4f,
+          "grenade_throw_pitch_bias_deg is remembered");
 
     // A pre-version-1 file keeps each saved adjustment relative to the old -0.063 m default,
     // including explicit title overrides; nothing is written on load; later edits survive.

@@ -3,9 +3,11 @@
 #include "haloce_stereo_core.h"
 #include "haloce_native_bindings.h"
 #include "haloce_unit_control.h"
+#include "game.h"
 #include "title_adapter.h"
 #include "hook_quiescence.h"
 #include "../common/haloce_network_input_logic.h"
+#include "../common/haloce_unit_control_logic.h"
 #include "../common/minhook_lifecycle.h"
 #include "../common/log.h"
 #include <windows.h>
@@ -131,6 +133,17 @@ bool Adapt(const void* source,PlayerAction* output) noexcept
     if (!BuildControllerMatrix(frame.camera,frame.tracking,frame.reference,
         frame.tracking.controllers.primaryAim,frame.unitsPerMeter,frame.positional,aim)) return false;
     PlayerAction before{},candidate{};Vec3 direction=aim.forward;
+    if (player.onFoot)
+    {
+        float throwDir[3]{};
+        Vec3 throwWorld{};
+        if (Game_GetGrenadeThrowAimOverride(
+                GameTitle::HaloCE, frame.tracking.generation, GetTickCount64(), throwDir) &&
+            TrackingDirectionToWorld(frame, throwDir, throwWorld))
+        {
+            direction = throwWorld;
+        }
+    }
     Vec3 basis[3]{{1,0,0},{0,1,0},{0,0,1}};
     Vec3 worldDirection=direction;   // dev line only (reassigned once the seat's direction is chosen)
     // SEAT CONVERGENCE, upstream of replication (seat_converge_logic.h): the action's one direction is what the host

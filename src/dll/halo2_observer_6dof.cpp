@@ -72,6 +72,7 @@
 #include "vr.h"
 #include "sight_layer.h"
 #include "../common/session_read_logic.h"
+#include "../common/grenade_throw_gesture_logic.h"
 
 #ifndef HALOMCCVR_HALO2_OBSERVER_6DOF
 #define HALOMCCVR_HALO2_OBSERVER_6DOF 0
@@ -4307,6 +4308,24 @@ namespace
             !Halo2ObserverControllerSnapshotUsable(publication, generation))
         {
             return false;
+        }
+        float grenadeThrowDir[3]{};
+        if (allowConverged &&
+            Game_GetGrenadeThrowAimOverride(
+                GameTitle::Halo2, generation, GetTickCount64(), grenadeThrowDir))
+        {
+            float throwQuat[4]{};
+            Halo2CameraBasis throwCarrier{};
+            if (grenade_throw::QuatFromForward(grenadeThrowDir, throwQuat) &&
+                Halo2BuildStableControllerCarrier(
+                    Halo2ControllerReference(publication), publication.referenceOrientation,
+                    publication.referencePosition, throwQuat,
+                    publication.snapshot.headPosition, Game_GetWorldScale(),
+                    0.0f, 0.0f, 0.0f, throwCarrier))
+            {
+                std::memcpy(direction, throwCarrier.forward, sizeof(throwCarrier.forward));
+                return true;
+            }
         }
         const bool independentPrimary =
             Halo2SupportCarrierMustDetach(publication);

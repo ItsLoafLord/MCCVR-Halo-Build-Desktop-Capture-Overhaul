@@ -14,6 +14,34 @@ template<class T> inline T ReadUnitControl(const UnitControlPacket& packet,size_
 template<class T> inline void WriteUnitControl(UnitControlPacket& packet,size_t offset,const T& value) noexcept
 { std::memcpy(packet.data()+offset,&value,sizeof(value)); }
 
+inline bool TrackingDirectionToWorld(const RenderContext& context,
+    const float trackingDir[3], Vec3& outWorld) noexcept
+{
+    if (!trackingDir || !context.tracking.serial || !context.tracking.generation ||
+        !context.referenceRevision ||
+        context.tracking.generation != context.reference.generation ||
+        context.tracking.spaceEpoch != context.reference.spaceEpoch ||
+        !context.tracking.spaceEpoch || !context.rendererEpoch ||
+        !Valid(context.reference.orientation) ||
+        context.tracking.controllers.controlsPresentationBlocked)
+        return false;
+    Vec3 local{trackingDir[0], trackingDir[1], trackingDir[2]};
+    const float len = std::sqrt(Dot(local, local));
+    if (!Finite(local) || !std::isfinite(len) || len < 0.001f)
+        return false;
+    local = local * (1.0f / len);
+    Camera frame{};
+    Quat inverse{};
+    if (!BuildTrackingFrame(context.camera, context.reference, frame, inverse))
+        return false;
+    Vec3 world = ToNative(frame, Rotate(inverse, local));
+    const float wlen = std::sqrt(Dot(world, world));
+    if (!Finite(world) || !std::isfinite(wlen) || wlen < 0.001f)
+        return false;
+    outWorld = world * (1.0f / wlen);
+    return true;
+}
+
 // `aimOverride` (optional): the aiming direction to write instead of the controller's own forward --
 // trace-and-reaim's converged aim (src/dll/sight_layer.h), which passes through the point the eye-anchored
 // intent ray hits as seen from CE's engine eye. It is written only if finite and unit length.

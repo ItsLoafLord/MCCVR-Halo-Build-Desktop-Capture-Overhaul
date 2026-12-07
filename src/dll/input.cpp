@@ -34,6 +34,7 @@
 #include "halo2_observer_6dof.h"
 #include "seat_exit_witness.h"
 #include "../common/zoom_pull_audit_logic.h"
+#include "../common/grenade_throw_gesture_logic.h"
 
 // M3 VR input. MCC reads gamepads through XInputGetState; hooking it lets the
 // mod present the Sense controllers as a gamepad the game already understands
@@ -88,11 +89,27 @@ namespace
     {
         return vr_mapping::HoldsTogether(g_config.vr_mod_bindings[vr_mapping::Pause],vr_mapping::Y,vr_mapping::B);
     }
+    grenade_throw::StateMachine g_grenadeThrow;
+    std::mutex g_grenadeThrowLock;
+    std::atomic<uint64_t> g_grenadeThrowMeleeVetoUntilMs{0};
+    void SuspendGrenadeThrowGesture()
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_grenadeThrowLock);
+            g_grenadeThrow.Reset();
+        }
+        g_grenadeThrowMeleeVetoUntilMs.store(0, std::memory_order_release);
+        VR_SetGrenadeThrowState(false, 0);
+        Game_ClearGrenadeThrowAimOverride();
+    }
     void SuspendActionMapper()
     {
-        std::lock_guard<std::mutex> lock(g_vrActionMapperLock);
-        g_vrActionMapper.ready=false;
-        g_zoomInputDown.store(false,std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(g_vrActionMapperLock);
+            g_vrActionMapper.ready=false;
+            g_zoomInputDown.store(false,std::memory_order_relaxed);
+        }
+        SuspendGrenadeThrowGesture();
     }
     // The actions a game has none of (vr_mapping::PollOptions::absent).
     uint32_t AbsentActions(GameTitle title) noexcept
@@ -711,6 +728,7 @@ std::atomic<uint32_t> g_menuPressSerial{0};
 
         if(pad.exclusiveInput&&!Menu_IsOpen())
         {
+            SuspendGrenadeThrowGesture();
             Game_VehicleBoomStick(0.0f);
 #if HALOMCCVR_DEV_DIAGNOSTICS
             g_witness.route = seat_witness::RouteExclusive;
@@ -1007,6 +1025,91 @@ std::atomic<uint32_t> g_menuPressSerial{0};
                     zoom_pull_audit::Audit::Unanswered(report)?" - ZOOM PRESSED, NOT ANSWERED":"");
         }
         if(scopeAvailable) semanticActions.actions&=~(1u<<vr_mapping::Zoom);
+        const bool grenadeSeated = inSeat || inputMode == RuntimeMode::Vehicle ||
+            inputMode == RuntimeMode::Turret || !crouchOnFoot;
+        const bool odstClaimedSupportTrig = (odstClaimed & vr_mapping::Bit(vr_mapping::SupportTrigger)) != 0;
+        VrGrenadeThrowMotion grenadeMotion{};
+        const bool hasGrenadeMotion = g_config.grenade_throw_gesture &&
+            VR_GetGrenadeThrowMotion(grenadeMotion);
+        const bool grenadeBypass = !g_config.grenade_throw_gesture ||
+            !gameplayMode || inputMode != RuntimeMode::Gameplay ||
+            menuOpen || pad.exclusiveInput || pad.dualWield ||
+            grenadeSeated || forgeMonitor ||
+            !VR_SessionFocused() || !Game_IsHeadTracking() || !VR_IsStereoEnabled() ||
+            pad.weaponConsumeSupport ||
+            (!semanticMode && odstClaimedSupportTrig) ||
+            !hasGrenadeMotion;
+        const bool grenadeInputDown = semanticMode
+            ? semanticActions.Has(vr_mapping::Grenade)
+            : (!odstClaimedSupportTrig && (triggerDown || semanticActions.Has(vr_mapping::Grenade)));
+        grenade_throw::StepOutput grenadeOut{};
+        {
+            grenade_throw::StepInput stepIn{};
+            stepIn.nowMs = inputNow;
+            stepIn.bypass = grenadeBypass;
+            stepIn.grenadePressed = grenadeInputDown;
+            stepIn.hmdForwardValid = grenadeMotion.hmdForwardValid;
+            std::memcpy(stepIn.hmdForward, grenadeMotion.hmdForward, sizeof(stepIn.hmdForward));
+            stepIn.motionValid = grenadeMotion.valid;
+            stepIn.latestSampleTimeNs = grenadeMotion.latestTimeNs;
+            stepIn.ring = hasGrenadeMotion ? &grenadeMotion.ring : nullptr;
+            stepIn.settings.enabled = g_config.grenade_throw_gesture;
+            stepIn.settings.triggerMode =
+                (g_config.grenade_throw_trigger_mode == static_cast<int>(grenade_throw::TriggerMode::OnVelocityThreshold))
+                ? grenade_throw::TriggerMode::OnVelocityThreshold
+                : grenade_throw::TriggerMode::OnRelease;
+            if (g_config.grenade_throw_aim_mode == static_cast<int>(grenade_throw::AimMode::SwingDirection))
+                stepIn.settings.aimMode = grenade_throw::AimMode::SwingDirection;
+            else if (g_config.grenade_throw_aim_mode == static_cast<int>(grenade_throw::AimMode::WeaponAim))
+                stepIn.settings.aimMode = grenade_throw::AimMode::WeaponAim;
+            else
+                stepIn.settings.aimMode = grenade_throw::AimMode::HmdAim;
+            stepIn.settings.speedThresholdMps = g_config.grenade_throw_speed;
+            stepIn.settings.aimLockMs = static_cast<uint64_t>(g_config.grenade_throw_aim_lock_ms > 0 ? g_config.grenade_throw_aim_lock_ms : 0);
+            stepIn.settings.swingConeDeg = g_config.grenade_throw_swing_cone_deg;
+            stepIn.settings.pitchBiasDeg = g_config.grenade_throw_pitch_bias_deg;
+            std::lock_guard<std::mutex> lock(g_grenadeThrowLock);
+            grenadeOut = g_grenadeThrow.Step(stepIn);
+        }
+        uint64_t grenadeMeleeVetoUntil = g_grenadeThrowMeleeVetoUntilMs.load(std::memory_order_acquire);
+        if (grenadeBypass)
+            grenadeMeleeVetoUntil = 0;
+        else if (grenadeOut.releaseHaptic)
+        {
+            const uint64_t targetVeto = inputNow + grenade_throw::kMeleeVetoMs;
+            grenadeMeleeVetoUntil = (grenadeMeleeVetoUntil > targetVeto) ? grenadeMeleeVetoUntil : targetVeto;
+        }
+        else if (grenadeMeleeVetoUntil != 0 && inputNow >= grenadeMeleeVetoUntil)
+            grenadeMeleeVetoUntil = 0;
+        g_grenadeThrowMeleeVetoUntilMs.store(grenadeMeleeVetoUntil, std::memory_order_release);
+        VR_SetGrenadeThrowState(grenadeOut.suspendTwoHand, grenadeMeleeVetoUntil);
+        if (grenadeOut.primeHaptic)
+            VR_PulseContactHaptics(true, 0.22f);
+        if (grenadeOut.releaseHaptic)
+            VR_PulseContactHaptics(true, 0.45f);
+        if (grenadeOut.aimOverrideActive)
+            Game_SetGrenadeThrowAimOverride(
+                currentTitle, TitleAdapter_GetGeneration(currentTitle),
+                grenadeOut.aimDirection, grenadeOut.aimLockUntilMs);
+        else
+            Game_ClearGrenadeThrowAimOverride();
+        if (grenadeOut.suppressGrenade)
+        {
+            const uint32_t oldActions = semanticActions.actions;
+            semanticActions.actions &= ~(1u << vr_mapping::Grenade);
+            if (semanticMode && grenadeOut.injectGrenade)
+                semanticActions.actions |= (1u << vr_mapping::Grenade);
+            if (semanticActions.actions != oldActions)
+            {
+                uint32_t rebuilt = 0;
+                for (unsigned a = 0; a < vr_mapping::Count; ++a)
+                    if (semanticActions.actions & (1u << a))
+                        rebuilt |= mappingTransports[a];
+                semanticActions.transports = rebuilt;
+            }
+        }
+        const bool legacyGrenadeSuppress = !semanticMode && grenadeOut.suppressGrenade && !grenadeOut.injectGrenade;
+        const bool legacyGrenadeInject = !semanticMode && grenadeOut.injectGrenade;
         // Direct routing withholds native transports, except Halo 2's context
         // actions, whose real button is their only complete transport (tap
         // reload / hold pick up or board). See vr_action_passthrough.h.
@@ -1199,8 +1302,10 @@ std::atomic<uint32_t> g_menuPressSerial{0};
         }
 #endif
 
-        const BYTE tl = semanticMode?((semanticButtons&(1u<<16))?255:0):
-            odstHolds(vr_mapping::SupportTrigger)?0:(BYTE)(leftTrigger*255.0f);
+        const BYTE tl = semanticMode ? ((semanticButtons & (1u << 16)) ? 255 : 0) :
+            (legacyGrenadeInject ? BYTE(255) :
+            (legacyGrenadeSuppress || odstHolds(vr_mapping::SupportTrigger)) ? BYTE(0) :
+            (BYTE)(leftTrigger * 255.0f));
         const BYTE tr = semanticMode?((semanticButtons&(1u<<17))?255:0):
             odstHolds(vr_mapping::PrimaryTrigger)?0:(BYTE)(pad.trigR*255.0f);
         if (tl > state->Gamepad.bLeftTrigger) state->Gamepad.bLeftTrigger = tl;

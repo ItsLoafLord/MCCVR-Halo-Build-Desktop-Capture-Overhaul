@@ -532,6 +532,13 @@ bool Game_PhysicalMeleePulseActive(uint64_t nowMs);
 // Returns zero outside gameplay, without a fresh verified binding, or when
 // true contact takes priority because both melee modes are selected.
 uint32_t Game_GestureMeleeInput(uint64_t nowMs);
+// Temporary aim-direction override during physical grenade throws (OpenXR tracking-space unit vector).
+// Applies strictly to engine aim inputs without modifying VR_GetAimPose / visible weapon orientation.
+void Game_SetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
+    const float trackingDir[3], uint64_t untilMs) noexcept;
+void Game_ClearGrenadeThrowAimOverride() noexcept;
+bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
+    uint64_t nowMs, float outTrackingDir[3]) noexcept;
 // 3CR/3CX fold-in: the live Halo 4 CUI canvas values the visible-pass hide
 // last recorded - the positive base half-height (baseY) and the hide shift
 // 4*|baseX|. Returns false until a hide has run (callers then keep the

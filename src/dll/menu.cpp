@@ -43,6 +43,7 @@
 #include "../common/reclaimer_host_logic.h"
 #include "../common/weapon_interaction_logic.h"
 #include "../common/vr_action_passthrough.h"
+#include "../common/grenade_throw_gesture_logic.h"
 #include "../common/controls_diagram_logic.h"
 #include "../common/credits_file.h"
 #include "launcher_credits.generated.h"
@@ -3437,6 +3438,57 @@ namespace
                                 "An off-hand chop barely extends, so its travel counts instead. 0 turns that off.");
             }
         }
+        }
+        if (SectionHeader("Grenade throw gesture##section", ImGuiTreeNodeFlags_None))
+        {
+            changed |= ImGui::Checkbox("Physical grenade throw gesture", &g_config.grenade_throw_gesture);
+            ImGui::TextDisabled("Hold the mapped grenade trigger on your off-hand to prime a throw (zero physics\n"
+                                "or arc edits; safe for multiplayer, co-op, customs, and Reclaimer). Passes straight\n"
+                                "through while dual-wielding, in vehicles, in menus, or during contextual chords.");
+            if (g_config.grenade_throw_gesture)
+            {
+                SettingGap();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Trigger mode");
+                SettingGap();
+                if (ImGui::RadioButton("On trigger release##grenade", &g_config.grenade_throw_trigger_mode,
+                        static_cast<int>(grenade_throw::TriggerMode::OnRelease)))
+                    changed = true;
+                ImGui::SameLine();
+                if (ImGui::RadioButton("On velocity threshold##grenade", &g_config.grenade_throw_trigger_mode,
+                        static_cast<int>(grenade_throw::TriggerMode::OnVelocityThreshold)))
+                    changed = true;
+                ImGui::TextDisabled(
+                    g_config.grenade_throw_trigger_mode == static_cast<int>(grenade_throw::TriggerMode::OnVelocityThreshold)
+                    ? "Throws as soon as off-hand swing speed reaches threshold (release trigger before re-arming)."
+                    : "Hold trigger, swing off-hand, and release to throw. Releasing slowly cancels the throw.");
+                SettingGap();
+                const char* aimModes[] = {"HMD Aim", "Swing Direction", "Weapon Aim"};
+                int aimIdx = std::clamp(g_config.grenade_throw_aim_mode, 0, 2);
+                if (ImGui::Combo("Throw aim mode##grenade", &aimIdx, aimModes, 3))
+                {
+                    g_config.grenade_throw_aim_mode = aimIdx;
+                    changed = true;
+                }
+                SettingGap();
+                changed |= vr_menu::SliderFloat("Swing speed threshold##grenade", &g_config.grenade_throw_speed,
+                    grenade_throw::kMinSpeedMps, grenade_throw::kMaxSpeedMps, "%.2f m/s");
+                if (g_config.grenade_throw_aim_mode != static_cast<int>(grenade_throw::AimMode::WeaponAim))
+                {
+                    SettingGap();
+                    changed |= vr_menu::SliderInt("Throw aim lock window##grenade", &g_config.grenade_throw_aim_lock_ms,
+                        grenade_throw::kMinAimLockMs, grenade_throw::kMaxAimLockMs, "%d ms");
+                }
+                if (g_config.grenade_throw_aim_mode == static_cast<int>(grenade_throw::AimMode::SwingDirection))
+                {
+                    SettingGap();
+                    changed |= vr_menu::SliderFloat("Swing cone clamp##grenade", &g_config.grenade_throw_swing_cone_deg,
+                        grenade_throw::kMinSwingConeDeg, grenade_throw::kMaxSwingConeDeg, "%.0f deg");
+                    SettingGap();
+                    changed |= vr_menu::SliderFloat("Swing pitch bias##grenade", &g_config.grenade_throw_pitch_bias_deg,
+                        grenade_throw::kMinPitchBiasDeg, grenade_throw::kMaxPitchBiasDeg, "%+.1f deg");
+                }
+            }
         }
         }
 

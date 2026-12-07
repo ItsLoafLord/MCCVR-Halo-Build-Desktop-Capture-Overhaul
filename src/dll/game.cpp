@@ -55192,6 +55192,97 @@ bool Game_PhysicalMeleePulseActive(uint64_t) { return false; }
 static std::atomic<uint64_t> g_gestureMeleeAimHoldUntilMs{0};
 static std::atomic<float> g_gestureMeleeAimSwing[3]{};
 
+namespace
+{
+    struct GrenadeThrowAimOverrideState
+    {
+        std::atomic<uint32_t> seq{0};
+        std::atomic<bool> hint{false};
+        uint8_t title = 0;
+        uint32_t generation = 0;
+        uint64_t untilMs = 0;
+        float dir[3]{};
+        bool active = false;
+    };
+    GrenadeThrowAimOverrideState g_grenadeThrowAimOverride{};
+}
+
+void Game_SetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
+    const float trackingDir[3], uint64_t untilMs) noexcept
+{
+    if (!trackingDir)
+        return;
+    const float lenSq = trackingDir[0] * trackingDir[0] +
+                        trackingDir[1] * trackingDir[1] +
+                        trackingDir[2] * trackingDir[2];
+    if (!std::isfinite(lenSq) || lenSq <= 1.0e-10f)
+        return;
+    const float inv = 1.0f / std::sqrt(lenSq);
+    const float ux = trackingDir[0] * inv;
+    const float uy = trackingDir[1] * inv;
+    const float uz = trackingDir[2] * inv;
+    if (!std::isfinite(ux) || !std::isfinite(uy) || !std::isfinite(uz))
+        return;
+
+    const uint32_t s = g_grenadeThrowAimOverride.seq.load(std::memory_order_relaxed);
+    g_grenadeThrowAimOverride.seq.store(s + 1, std::memory_order_release);
+    g_grenadeThrowAimOverride.title = static_cast<uint8_t>(title);
+    g_grenadeThrowAimOverride.generation = generation;
+    g_grenadeThrowAimOverride.untilMs = untilMs;
+    g_grenadeThrowAimOverride.dir[0] = ux;
+    g_grenadeThrowAimOverride.dir[1] = uy;
+    g_grenadeThrowAimOverride.dir[2] = uz;
+    g_grenadeThrowAimOverride.active = true;
+    g_grenadeThrowAimOverride.seq.store(s + 2, std::memory_order_release);
+    g_grenadeThrowAimOverride.hint.store(true, std::memory_order_release);
+}
+
+void Game_ClearGrenadeThrowAimOverride() noexcept
+{
+    if (!g_grenadeThrowAimOverride.hint.load(std::memory_order_acquire))
+        return;
+    const uint32_t s = g_grenadeThrowAimOverride.seq.load(std::memory_order_relaxed);
+    g_grenadeThrowAimOverride.seq.store(s + 1, std::memory_order_release);
+    g_grenadeThrowAimOverride.active = false;
+    g_grenadeThrowAimOverride.untilMs = 0;
+    g_grenadeThrowAimOverride.seq.store(s + 2, std::memory_order_release);
+    g_grenadeThrowAimOverride.hint.store(false, std::memory_order_release);
+}
+
+bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
+    uint64_t nowMs, float outTrackingDir[3]) noexcept
+{
+    if (!outTrackingDir || !g_grenadeThrowAimOverride.hint.load(std::memory_order_acquire))
+        return false;
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        const uint32_t s0 = g_grenadeThrowAimOverride.seq.load(std::memory_order_acquire);
+        if (s0 & 1u)
+            continue;
+        const bool active = g_grenadeThrowAimOverride.active;
+        const uint8_t storedTitle = g_grenadeThrowAimOverride.title;
+        const uint32_t storedGen = g_grenadeThrowAimOverride.generation;
+        const uint64_t untilMs = g_grenadeThrowAimOverride.untilMs;
+        const float x = g_grenadeThrowAimOverride.dir[0];
+        const float y = g_grenadeThrowAimOverride.dir[1];
+        const float z = g_grenadeThrowAimOverride.dir[2];
+        const uint32_t s1 = g_grenadeThrowAimOverride.seq.load(std::memory_order_acquire);
+        if (s0 != s1)
+            continue;
+        if (!active || storedTitle != static_cast<uint8_t>(title) ||
+            storedGen != generation || nowMs >= untilMs)
+            return false;
+        const float lenSq = x * x + y * y + z * z;
+        if (!std::isfinite(lenSq) || std::fabs(lenSq - 1.0f) > 0.02f)
+            return false;
+        outTrackingDir[0] = x;
+        outTrackingDir[1] = y;
+        outTrackingDir[2] = z;
+        return true;
+    }
+    return false;
+}
+
 uint32_t Game_GestureMeleeInput(uint64_t nowMs)
 {
     const GameTitle title = TitleAdapter_GetActiveTitle();
@@ -60280,6 +60371,17 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
                 static_cast<uint64_t>(g_config.gesture_melee_aim_ramp_ms)))
             g_gestureMeleeAimHoldUntilMs.store(0, std::memory_order_release);
     }
+    float grenadeThrowDir[3]{};
+    const GameTitle activeAimTitle = TitleAdapter_GetActiveTitle();
+    const bool grenadeThrowAim = Game_GetGrenadeThrowAimOverride(
+        activeAimTitle, TitleAdapter_GetGeneration(activeAimTitle),
+        GetTickCount64(), grenadeThrowDir);
+    if (grenadeThrowAim)
+    {
+        f3[0] = grenadeThrowDir[0];
+        f3[1] = grenadeThrowDir[1];
+        f3[2] = grenadeThrowDir[2];
+    }
     // The controller's own direction: the seated intent ray and the on-foot sight ray below run along it.
     const float fx = f3[0], fy = f3[1], fz = f3[2];
 
@@ -60296,7 +60398,7 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     // the seat re-origin below, which is the correction for that case.
     const float d = Clamp(g_config.crosshair_distance_m, 2.0f, 50.0f);
     const AimServoParallaxRay parallaxRay = AimServoParallaxRayFromHead(
-        p, f3, hp, d);
+        grenadeThrowAim ? hp : p, f3, hp, d);
     const float tx = parallaxRay.x;
     const float ty = parallaxRay.y;
     const float tz = parallaxRay.z;
@@ -60505,7 +60607,7 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     float seatSolvePoint[3]{};
     // The free-camera frame publishes no intent ray and bends nothing: the ray's eye is the engine camera's
     // position, which a death or free camera moves as the servo turns it, and with no unit there is no shot.
-    if (aimFrame.traceReaim)
+    if (aimFrame.traceReaim && !grenadeThrowAim)
     {
         const GameTitle sightTitle = TitleAdapter_GetActiveTitle();
         float sightHead[3]{}, sightEye[3]{};

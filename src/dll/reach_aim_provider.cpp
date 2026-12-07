@@ -19,6 +19,7 @@
 #include "../common/reach_aim_basis.h"   // Reach <-> core units and angles (unit-tested)
 #include "game.h"   // Game_ComputeAimStick (StickLoop) + the Game_ReachDirectDrive* WriteState seam
 #include "sight_layer.h"   // the dev converge-off witness (Sight_NoteConvergeState)
+#include "title_adapter.h"
 #include "../common/config.h"
 #include "../common/log.h"
 
@@ -178,8 +179,12 @@ bool ReachAimProvider_ProduceStick(float& outRx, float& outRy) {
     provider.state = &state;
 
     // 2. This poll's trace-and-reaim sample and the caps snapshot the whole solve will see.
+    float unusedThrowDir[3]{};
+    const bool grenadeThrowAim = Game_GetGrenadeThrowAimOverride(
+        GameTitle::HaloReach, TitleAdapter_GetGeneration(GameTitle::HaloReach),
+        GetTickCount64(), unusedThrowDir);
     provider.sight_ok = Game_ReachSightSample(provider.sight);   // true only with a fresh trace result
-    provider.trace_ok = provider.sight_ok && provider.sight.traceSampleMs != 0;
+    provider.trace_ok = !grenadeThrowAim && provider.sight_ok && provider.sight.traceSampleMs != 0;
     provider.seated = Game_ReachDirectDriveSeated();
     provider.snapshot = provider.compute_caps();
     // A range smoothed on foot describes nothing in a seat, and the other way round.

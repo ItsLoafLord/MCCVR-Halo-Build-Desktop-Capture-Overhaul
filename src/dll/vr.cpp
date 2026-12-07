@@ -1185,6 +1185,14 @@ namespace
         XrVector3f position{};
     };
     ControllerPoseVelocityHistory g_controllerPoseVelocityHistory[2]{};
+    ControllerPoseVelocityHistory g_headPoseVelocityHistory{};
+    grenade_throw::VelocityRingBuffer g_grenadeThrowVelocityRing{};
+    uint64_t g_grenadeThrowMotionAtMs = 0;
+    bool g_grenadeThrowMotionValid = false;
+    bool g_grenadeThrowHmdForwardValid = false;
+    float g_grenadeThrowHmdForward[3]{0.0f, 0.0f, -1.0f};
+    std::atomic<bool> g_grenadeThrowSuspendTwoHand{false};
+    std::atomic<uint64_t> g_grenadeThrowMeleeVetoUntilMs{0};
     // Render-thread-only filtered copy for the compositor crosshair. Keeping it
     // separate is intentional: weapon steering and bullets stay on raw aim.
     XrPosef g_reticleAimPose{{0, 0, 0, 1}, {0, 0, 0}};
@@ -8510,6 +8518,18 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     g_thumbrestDpadSampleMs.store(0, std::memory_order_release);
                     g_weaponHapticAdmission.Invalidate();
                     StopControllerHaptics();
+                    g_headPoseVelocityHistory = {};
+                    g_grenadeThrowSuspendTwoHand.store(false, std::memory_order_release);
+                    g_grenadeThrowMeleeVetoUntilMs.store(0, std::memory_order_release);
+                    if (g_headCsInit)
+                    {
+                        EnterCriticalSection(&g_headCs);
+                        g_grenadeThrowVelocityRing.Clear();
+                        g_grenadeThrowMotionValid = false;
+                        g_grenadeThrowMotionAtMs = 0;
+                        g_grenadeThrowHmdForwardValid = false;
+                        LeaveCriticalSection(&g_headCs);
+                    }
                 }
                 if (sc.state == XR_SESSION_STATE_READY)
                 {
@@ -14432,7 +14452,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
     void UpdatePersistentSupportGrip(SupportGripAdmission& admission,
         bool rightValid, const XrPosef& rpose, bool leftValid,
         const XrPosef& lpose, bool gripHeld, bool rising, bool grabAllowed,
-        bool rolesChanged, bool weaponGesture)
+        bool rolesChanged, bool weaponGesture, bool grenadeSuspend)
     {
         support_grip::DurableWriterState& writer = g_persistentSupportGrip.writer;
         support_grip::PendingAcquisitionIntent& pending =
@@ -14485,12 +14505,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // (F02 title/generation/mode, F11 interaction gesture, F16 roles).
         const bool forcedTeardown =
             rolesChanged || weaponGesture || identityLost;
-        const support_grip::GestureInheritStep gestureInherit =
-            support_grip::StepGestureInherit(
+        const support_grip::GestureInheritStep gestureInherit = grenadeSuspend
+            ? support_grip::GestureInheritStep{}
+            : support_grip::StepGestureInherit(
                 g_persistentSupportGrip.inheritAfterGesture, switchInherit,
                 writer.engaged, weaponGesture, rolesChanged || identityLost,
                 !toggleMode, gripHeld, rising, evidenceCoherent);
-        g_persistentSupportGrip.inheritAfterGesture = gestureInherit.pending;
+        g_persistentSupportGrip.inheritAfterGesture = grenadeSuspend ? false : gestureInherit.pending;
         if (writer.engaged && forcedTeardown && !gestureInherit.keepsHold)
             admission.Arm();
         // A role/gesture/lifecycle teardown (or a lifecycle replacement) is a
@@ -14500,7 +14521,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             g_persistentSupportGrip.awaitZoneReentry = false;
         writer.requiresRelease = admission.requiresRelease;
 
-        if (!trackingValid && !forcedTeardown && !explicitRelease)
+        if (!trackingValid && !forcedTeardown && !explicitRelease && !grenadeSuspend)
         {
             // B2 step 1, F11-analog: a pose outage suspends the relationship
             // instead of erasing it. Nothing binds and nothing is abandoned, so
@@ -14550,7 +14571,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     g_persistentSupportGrip.awaitZoneReentry, gripHeld, inZone);
             g_persistentSupportGrip.awaitZoneReentry =
                 zoneReentry.awaitZoneReentry;
-            const bool acquisitionEdge = gestureInherit.resume || (toggleMode
+            const bool acquisitionEdge = (!grenadeSuspend && gestureInherit.resume) || (toggleMode
                 ? (rising && inZone && !writer.engaged)
                 : zoneReentry.holdAcquisitionEdge);
             // F08: an acquisition intent may begin only from a provable
@@ -14581,7 +14602,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             // gesture invalidation ends the intent. A pose outage never reaches
             // this code, so it neither cancels nor advances the intent.
             inputs.lifecycleValid = lifecycleValid && configured &&
-                grabAllowed && !weaponGesture;
+                grabAllowed && !weaponGesture && !grenadeSuspend;
             inputs.holdMode = !toggleMode;
             inputs.gripHeld = gripHeld;
             inputs.title = activeTitle;
@@ -14592,11 +14613,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             // The pending intent IS the acquisition request: spatial admission
             // already succeeded for it, and the fresh-owner proof gates it, so
             // a bind can never come from stale prior-owner evidence.
-            const bool request = trackingValid &&
+            const bool request = trackingValid && !grenadeSuspend &&
                 support_grip::PendingAcquisitionRequest(pending, activeTitle,
                     activeGeneration, evidence, evidenceRevision);
             const bool hardGate = configured && grabAllowed && !weaponGesture &&
-                !rolesChanged && lifecycleValid && !identityLost;
+                !grenadeSuspend && !rolesChanged && lifecycleValid && !identityLost;
             action = support_grip::DurableWriterStep(writer,
                 hardGate && trackingValid, request, evidence, evidenceOwner,
                 activeGeneration, switchInherit);
@@ -14630,9 +14651,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // independently invalidates title/generation changes. An inherited
         // switch is not a break at all and leaves both layers alone.
         if (action == support_grip::DurableWriterAction::Invalidated ||
-            identityLost)
+            identityLost || (engagedBefore && !writer.engaged && grenadeSuspend))
         {
             const bool productReleasePending =
+                !grenadeSuspend &&
                 !CurrentResolvedVirtualStockAimSettings()
                     .settings.virtualStockEnabled &&
                 TwoHandTransitionContinuityEnabled() && !writer.engaged &&
@@ -14664,7 +14686,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             auto reason = support_diagnostics::Event::Released;
             if (explicitRelease) reason = support_diagnostics::Event::ReleasedExplicit;
             else if (rolesChanged) reason = support_diagnostics::Event::ReleasedHandedness;
-            else if (weaponGesture) reason = support_diagnostics::Event::ReleasedGesture;
+            else if (weaponGesture || grenadeSuspend) reason = support_diagnostics::Event::ReleasedGesture;
             else if (identityLost) reason = support_diagnostics::Event::ReleasedLifecycle;
             else if (!configured) reason = support_diagnostics::Event::ReleasedDisabled;
             else if (!grabAllowed) reason = support_diagnostics::Event::ReleasedAdmission;
@@ -14736,7 +14758,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 
     void UpdateTwoHandLatch(bool rightValid, const XrPosef& rpose,
                             bool leftValid, const XrPosef& lpose, float gripL,
-                            bool rolesChanged, bool weaponGesture, bool seated)
+                            bool rolesChanged, bool weaponGesture, bool seated,
+                            bool grenadeSuspend = false)
     {
         // Track the physical grip edge even while tracking/handedness resets
         // invalidate the poses. A held grip is not a new grab on recovery.
@@ -14760,7 +14783,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             // The durable writer replaces the latch decision.
             UpdatePersistentSupportGrip(admission, rightValid, rpose, leftValid,
                 lpose, gripHeld, rising, grabAllowed, rolesChanged,
-                weaponGesture);
+                weaponGesture, grenadeSuspend);
             return;
         }
         // The feature is off or this title is not wired yet: retire any durable
@@ -14768,7 +14791,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // wired title) cannot revive a relationship the player never
         // re-acquired. The base path below then owns the frame unchanged.
         RetirePersistentSupportGripState();
-        if (!grabAllowed || !g_config.two_handed_aim || !rightValid || !leftValid || weaponGesture)
+        if (!grabAllowed || !g_config.two_handed_aim || !rightValid || !leftValid || weaponGesture || grenadeSuspend)
         {
             g_twoHandLatched.store(false);
             g_twoHandActive.store(false);
@@ -14807,7 +14830,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
     // so the aim lands on the primary controller with no release blend.
     void UpdateViewGatedTwoHandLatch(bool rightValid, const XrPosef& rpose,
                             bool leftValid, const XrPosef& lpose, float gripL,
-                            bool rolesChanged, bool weaponGesture)
+                            bool rolesChanged, bool weaponGesture,
+                            bool grenadeSuspend = false)
     {
         static fp_view::Gate viewGate;
         static SeatedSupportGate blockEdge;
@@ -14899,7 +14923,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         const bool latchedBefore =
             g_twoHandLatched.load(std::memory_order_acquire);
         UpdateTwoHandLatch(rightValid, rpose, leftValid, lpose, gripL,
-            rolesChanged, weaponGesture, block.blocksSupport);
+            rolesChanged, weaponGesture, block.blocksSupport, grenadeSuspend);
         const bool latchedAfter =
             g_twoHandLatched.load(std::memory_order_acquire);
         if (SeatedSupportGate::DropPresentationHistory(
@@ -15147,10 +15171,17 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         g_weaponInteraction.Cancel();
         g_dualReloadShake.Reset();g_dualReloadChannel.Cancel();g_dualReloadPulse=0;
         g_weaponGestureReadyMs.store(0,std::memory_order_release);
+        g_headPoseVelocityHistory = {};
+        g_grenadeThrowSuspendTwoHand.store(false, std::memory_order_release);
+        g_grenadeThrowMeleeVetoUntilMs.store(0, std::memory_order_release);
         EnterCriticalSection(&g_headCs);
         g_padState.weaponSampleMs=0;
         g_padState.weaponButtons=0;
         g_padState.weaponConsumePrimary=g_padState.weaponConsumeSupport=false;
+        g_grenadeThrowVelocityRing.Clear();
+        g_grenadeThrowMotionValid = false;
+        g_grenadeThrowMotionAtMs = 0;
+        g_grenadeThrowHmdForwardValid = false;
         LeaveCriticalSection(&g_headCs);
     }
 
@@ -15473,6 +15504,61 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             selectedLeftVelocity,selectedLeftVelocityValid,
             leftUsedPoseDerived);
 
+        XrVector3f selectedHeadVelocity{};
+        bool selectedHeadVelocityValid = false;
+        float grenadeHmdForward[3]{0.0f, 0.0f, -1.0f};
+        bool grenadeHmdForwardValid = false;
+        if (g_config.grenade_throw_gesture &&
+            g_viewSpace != XR_NULL_HANDLE && g_localSpace != XR_NULL_HANDLE)
+        {
+            XrSpaceVelocity headVel{XR_TYPE_SPACE_VELOCITY};
+            XrSpaceLocation headLoc{XR_TYPE_SPACE_LOCATION, &headVel};
+            constexpr XrSpaceLocationFlags headRequired =
+                XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+            const bool headPoseOk =
+                XR_SUCCEEDED(xrLocateSpace(g_viewSpace, g_localSpace, time, &headLoc)) &&
+                (headLoc.locationFlags & headRequired) == headRequired &&
+                NormalizeTrackedPose(headLoc.pose);
+            float derivedHead[3]{};
+            const float curHead[3]{headLoc.pose.position.x, headLoc.pose.position.y, headLoc.pose.position.z};
+            const float prevHead[3]{g_headPoseVelocityHistory.position.x,
+                                    g_headPoseVelocityHistory.position.y,
+                                    g_headPoseVelocityHistory.position.z};
+            const bool derivedHeadValid = headPoseOk && g_headPoseVelocityHistory.valid &&
+                time > g_headPoseVelocityHistory.sampleTime &&
+                Halo4DeriveControllerPoseVelocity(
+                    prevHead, curHead, time - g_headPoseVelocityHistory.sampleTime, derivedHead);
+            if (headPoseOk)
+            {
+                g_headPoseVelocityHistory.valid = true;
+                g_headPoseVelocityHistory.sampleTime = time;
+                g_headPoseVelocityHistory.position = headLoc.pose.position;
+                const float hq[4]{headLoc.pose.orientation.x, headLoc.pose.orientation.y,
+                                  headLoc.pose.orientation.z, headLoc.pose.orientation.w};
+                grenadeHmdForwardValid = grenade_throw::ForwardFromQuat(hq, grenadeHmdForward);
+            }
+            else
+            {
+                g_headPoseVelocityHistory = {};
+            }
+            const bool nativeHeadValid = headPoseOk &&
+                (headVel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0 &&
+                std::isfinite(headVel.linearVelocity.x) &&
+                std::isfinite(headVel.linearVelocity.y) &&
+                std::isfinite(headVel.linearVelocity.z);
+            const float nativeHead[3]{headVel.linearVelocity.x, headVel.linearVelocity.y, headVel.linearVelocity.z};
+            float chosenHead[3]{};
+            bool headUsedDerived = false;
+            selectedHeadVelocityValid = Halo4SelectControllerLinearVelocity(
+                nativeHeadValid, nativeHead, derivedHeadValid, derivedHead, chosenHead, headUsedDerived);
+            if (selectedHeadVelocityValid)
+                selectedHeadVelocity = {chosenHead[0], chosenHead[1], chosenHead[2]};
+        }
+        else
+        {
+            g_headPoseVelocityHistory = {};
+        }
+
         // Swing melee reads the hands as they really moved; smoothing would blunt the leading edge of a strike.
         const float gestureHandLeft[3]{leftLocation.pose.position.x,leftLocation.pose.position.y,leftLocation.pose.position.z};
         const float gestureHandRight[3]{location.pose.position.x,location.pose.position.y,location.pose.position.z};
@@ -15563,6 +15649,35 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             g_leftAimLinearVelocity = selectedLeftVelocity;
         g_leftAimLinearVelocityAtMs = g_leftAimLinearVelocityValid
             ? GetTickCount64() : 0;
+        if (!g_config.grenade_throw_gesture || handChanged || g_sessionState != XR_SESSION_STATE_FOCUSED)
+        {
+            g_grenadeThrowVelocityRing.Clear();
+            g_grenadeThrowMotionValid = false;
+            g_grenadeThrowMotionAtMs = 0;
+            g_grenadeThrowHmdForwardValid = false;
+        }
+        else
+        {
+            g_grenadeThrowHmdForwardValid = grenadeHmdForwardValid;
+            if (grenadeHmdForwardValid)
+                std::memcpy(g_grenadeThrowHmdForward, grenadeHmdForward, sizeof(g_grenadeThrowHmdForward));
+            if (selectedLeftVelocityValid && selectedHeadVelocityValid && time > 0)
+            {
+                const float relVel[3]{
+                    selectedLeftVelocity.x - selectedHeadVelocity.x,
+                    selectedLeftVelocity.y - selectedHeadVelocity.y,
+                    selectedLeftVelocity.z - selectedHeadVelocity.z
+                };
+                (void)g_grenadeThrowVelocityRing.Push(static_cast<uint64_t>(time), relVel);
+                g_grenadeThrowMotionValid = (g_grenadeThrowVelocityRing.LatestTimeNs() != 0);
+                g_grenadeThrowMotionAtMs = g_grenadeThrowMotionValid ? GetTickCount64() : 0;
+            }
+            else
+            {
+                g_grenadeThrowMotionValid = false;
+                g_grenadeThrowMotionAtMs = 0;
+            }
+        }
         const auto recordMeleeSpeed=[](int hand,bool valid,const XrVector3f& velocity)
         {
             const float speed=std::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
@@ -15776,6 +15891,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 }
                 LeaveCriticalSection(&g_headCs);
             }
+            const uint64_t grenadeMeleeVetoUntil =
+                g_grenadeThrowMeleeVetoUntilMs.load(std::memory_order_acquire);
+            const bool grenadeMeleeVeto =
+                g_grenadeThrowSuspendTwoHand.load(std::memory_order_acquire) ||
+                (grenadeMeleeVetoUntil != 0 && swingNow < grenadeMeleeVetoUntil);
             for(int hand=0;hand<2;++hand)
             {
                 // The pad's grips are by role here; these hands are physical.
@@ -15784,7 +15904,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 // Each hand's own jobs. The off hand is also bracing the gun, or simply not punching.
                 const bool standDown=gestureRecent||(primary?g_weaponInteraction.PrimaryNearHolster():
                     !g_config.gesture_melee_off_hand||g_weaponInteraction.SupportNearPouch()||
-                    g_weaponInteraction.HoldingMagazine()||g_twoHandLatched.load(std::memory_order_acquire));
+                    g_weaponInteraction.HoldingMagazine()||g_twoHandLatched.load(std::memory_order_acquire)||
+                    grenadeMeleeVeto);
                 gesture_melee::Swing swing{};
                 if(g_gestureMeleeDetector[hand].Step(headValid&&!handChanged&&gestureHandValid[hand],
                     g_config.gesture_melee_smoothed_hands?smoothedHands[hand]:hand==0?gestureHandLeft:gestureHandRight,
@@ -16012,7 +16133,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // Diagnostic-only pre-latch weapon probe (no gameplay effect).
         ProbeCaptureWeaponPreLatch();
         UpdateViewGatedTwoHandLatch(valid, location.pose, leftValid, leftLocation.pose,
-                           rawSupportGrip, handChanged, weapon_interaction::BlocksSupportGrab(weaponGesture));
+                           rawSupportGrip, handChanged, weapon_interaction::BlocksSupportGrab(weaponGesture),
+                           g_grenadeThrowSuspendTwoHand.load(std::memory_order_acquire));
         {
             static hud_reveal::Gesture reveal;
             const GameTitle title=TitleAdapter_GetActiveTitle();
@@ -26216,6 +26338,36 @@ bool VR_GetControllerLinearVelocity(bool left, float outVelocity[3])
     }
     LeaveCriticalSection(&g_headCs);
     return ok;
+}
+
+bool VR_GetGrenadeThrowMotion(VrGrenadeThrowMotion& out)
+{
+    out = {};
+    if (!g_headCsInit)
+        return false;
+    EnterCriticalSection(&g_headCs);
+    const uint64_t nowMs = GetTickCount64();
+    const bool fresh = g_grenadeThrowMotionValid &&
+        g_grenadeThrowMotionAtMs != 0 &&
+        nowMs >= g_grenadeThrowMotionAtMs &&
+        nowMs - g_grenadeThrowMotionAtMs <= 120;
+    if (fresh)
+    {
+        out.valid = true;
+        out.latestTimeNs = g_grenadeThrowVelocityRing.LatestTimeNs();
+        out.hmdForwardValid = g_grenadeThrowHmdForwardValid;
+        if (g_grenadeThrowHmdForwardValid)
+            std::memcpy(out.hmdForward, g_grenadeThrowHmdForward, sizeof(out.hmdForward));
+        out.ring = g_grenadeThrowVelocityRing;
+    }
+    LeaveCriticalSection(&g_headCs);
+    return out.valid;
+}
+
+void VR_SetGrenadeThrowState(bool suspendTwoHand, uint64_t meleeVetoUntilMs) noexcept
+{
+    g_grenadeThrowSuspendTwoHand.store(suspendTwoHand, std::memory_order_release);
+    g_grenadeThrowMeleeVetoUntilMs.store(meleeVetoUntilMs, std::memory_order_release);
 }
 
 bool VR_GetEyeViewOffset(int eye, float outPosition[3], float outQuat[4])

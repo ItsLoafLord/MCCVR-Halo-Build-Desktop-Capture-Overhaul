@@ -9,6 +9,7 @@
 // shared pure owner identity (title + title generation + unit + weapon).
 #include "../common/support_grip_logic.h"
 #include "../common/controller_finger_input.h"
+#include "../common/grenade_throw_gesture_logic.h"
 
 struct IDXGISwapChain;
 struct Halo2CameraRectangle;
@@ -848,6 +849,17 @@ bool VR_GetPhysicalMeleeSpeed(bool left,float& speed);
 // Swings detected so far by a physical hand (0 left, 1 right): gesture_melee_logic.h, stepped once per frame.
 uint32_t VR_GestureMeleeSwings(int hand);
 bool VR_GestureMeleeSwingDirection(int hand, float outDirection[3]); // of that hand's latest swing
+// HMD-relative off-hand velocity ring buffer and HMD forward vector for grenade throw gestures.
+struct VrGrenadeThrowMotion
+{
+    bool valid = false;
+    uint64_t latestTimeNs = 0;
+    bool hmdForwardValid = false;
+    float hmdForward[3]{0.0f, 0.0f, -1.0f};
+    grenade_throw::VelocityRingBuffer ring{};
+};
+bool VR_GetGrenadeThrowMotion(VrGrenadeThrowMotion& out);
+void VR_SetGrenadeThrowState(bool suspendTwoHand, uint64_t meleeVetoUntilMs) noexcept;
 // Called only from Halo's already-validated class-2 CHUD path. The active
 // weapon reticle is redirected into the controller-ray quad texture instead
 // of being drawn at the center of either VR eye.

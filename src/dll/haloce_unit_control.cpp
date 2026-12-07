@@ -266,12 +266,18 @@ void UnitControlBody(uint32_t unit,const UnitControlPacket* source,int32_t clien
         if (before.detach&&carrierAvailable)
             effective.tracking.controllers.primaryAim=
                 context.tracking.controllers.independentPrimaryAim;
+        float throwDir[3]{};
+        Vec3 throwWorld{};
+        const bool useGrenadeThrow = Game_GetGrenadeThrowAimOverride(
+            GameTitle::HaloCE, effective.tracking.generation, GetTickCount64(), throwDir) &&
+            TrackingDirectionToWorld(effective, throwDir, throwWorld);
         // Trace-and-reaim bends the carrier this packet actually consumes (`effective`):
         // the converged override wins over the controller forward in BuildTrackedUnitControl,
         // so bending the undetached primaryAim would write a detached support carrier back in.
         if (carrierAvailable&&CopyPacket(source,packet)&&
-            ((converged=ConvergedAim(effective,convergedStorage)),true)&&
-            BuildTrackedUnitControl(effective,packet,candidate,aim,converged)&&
+            (useGrenadeThrow || ((converged=ConvergedAim(effective,convergedStorage)),true))&&
+            BuildTrackedUnitControl(effective,packet,candidate,aim,
+                useGrenadeThrow ? &throwWorld : converged)&&
             Owner(unit,latest,latestContext))
         {
             const CeSupportInvocation after=CeEvaluateSupportInvocation(supportWired,
