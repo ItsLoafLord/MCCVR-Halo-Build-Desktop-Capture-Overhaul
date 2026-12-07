@@ -89,6 +89,10 @@ int main()
     g_config.desktop_mirror_fov = 72.5f;
     g_config.desktop_mirror_smoothing = 0.45f;
     g_config.desktop_mirror_level_horizon = true;
+    g_config.desktop_mirror_aspect_16_9 = true;
+    g_config.desktop_mirror_resolution = 2;
+    g_config.desktop_mirror_motion_blur = true;
+    g_config.desktop_mirror_motion_blur_strength = 0.72f;
     g_config.two_hand_one_hand_range_m = 0.30f;
     g_config.grenade_throw_gesture = true;
     g_config.grenade_throw_trigger_mode = 1;
@@ -147,6 +151,11 @@ int main()
     Check(g_config.desktop_mirror_smoothing > 0.44f && g_config.desktop_mirror_smoothing < 0.46f,
           "desktop_mirror_smoothing is remembered");
     Check(g_config.desktop_mirror_level_horizon, "desktop_mirror_level_horizon is remembered");
+    Check(g_config.desktop_mirror_aspect_16_9, "desktop_mirror_aspect_16_9 is remembered");
+    Check(g_config.desktop_mirror_resolution == 2, "desktop_mirror_resolution is remembered");
+    Check(g_config.desktop_mirror_motion_blur, "desktop_mirror_motion_blur is remembered");
+    Check(g_config.desktop_mirror_motion_blur_strength > 0.71f && g_config.desktop_mirror_motion_blur_strength < 0.73f,
+          "desktop_mirror_motion_blur_strength is remembered");
     Check(g_config.two_hand_one_hand_range_m > 0.29f && g_config.two_hand_one_hand_range_m < 0.31f,
           "two_hand_one_hand_range_m is remembered");
     Check(g_config.grenade_throw_gesture, "grenade_throw_gesture is remembered");

@@ -13,6 +13,8 @@ ID3D11Buffer* g_desktopViewerCb{};
 vr_desktop_mirror::RotationSmootherState g_desktopMirrorSmoother{};
 std::atomic<float> g_desktopMirrorLastEffectiveHfov{0.0f};
 std::atomic<float> g_desktopMirrorLastMaxHfov{0.0f};
+std::atomic<uint32_t> g_desktopMirrorSpectatorW{0};
+std::atomic<uint32_t> g_desktopMirrorSpectatorH{0};
 
 template<class Shader>
 struct DesktopViewerShaderBinding
@@ -178,7 +180,9 @@ bool CaptureDesktopViewerEyeSlice(ID3D11Texture2D* stereoArray, uint32_t eyeSlic
 
 bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* eyeSrv, DXGI_FORMAT eyeSrvFormat,
                        ID3D11Texture2D* backbuffer, const D3D11_TEXTURE2D_DESC& backbufferDesc,
-                       const vr_desktop_mirror::ShaderConstants& constants)
+                       const vr_desktop_mirror::ShaderConstants& constants,
+                       const D3D11_VIEWPORT* customViewport = nullptr,
+                       bool clearBlackOutsideViewport = false)
 {
     if (!g_device || !g_context || !eyeTexture || !eyeSrv || !backbuffer || backbuffer == eyeTexture ||
         !backbufferDesc.Width || !backbufferDesc.Height ||
@@ -191,6 +195,13 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
         !std::isfinite(constants.frustum[2]) || !(constants.frustum[2] > 0.0f) ||
         !std::isfinite(constants.frustum[3]) || !(constants.frustum[3] > 0.0f) ||
         !EnsureBlitPipeline())
+        return false;
+    if (customViewport &&
+        (!std::isfinite(customViewport->TopLeftX) || !std::isfinite(customViewport->TopLeftY) ||
+         !std::isfinite(customViewport->Width) || !std::isfinite(customViewport->Height) ||
+         !(customViewport->Width > 0.0f) || !(customViewport->Height > 0.0f) ||
+         customViewport->Width > 32767.0f || customViewport->Height > 32767.0f ||
+         customViewport->TopLeftX < -32768.0f || customViewport->TopLeftY < -32768.0f))
         return false;
 
     const DXGI_FORMAT rtvFormat = ResolveDesktopMirrorRtvFormat(backbufferDesc.Format);
@@ -211,6 +222,10 @@ cbuffer ViewerConstants : register(b0)
     float4 rotRow1;
     float4 rotRow2;
     float4 frustum;
+    float4 blurRow0;
+    float4 blurRow1;
+    float4 blurRow2;
+    float4 blurParams;
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 float DecodeSrgbComponent(float x)
@@ -223,22 +238,50 @@ float EncodeSrgbComponent(float x)
     float s = max(x, 0.0);
     return s <= 0.0031308 ? 12.92 * s : 1.055 * pow(s, 1.0 / 2.4) - 0.055;
 }
-float2 ProjectUv(float2 uv)
+float2 ProjectUvMat(float3 r0, float3 r1, float3 r2, float2 uv)
 {
     float3 d = float3((2.0 * uv.x - 1.0) * frustum.x, (1.0 - 2.0 * uv.y) * frustum.y, -1.0);
-    float3 r = float3(dot(rotRow0.xyz, d), dot(rotRow1.xyz, d), dot(rotRow2.xyz, d));
+    float3 r = float3(dot(r0, d), dot(r1, d), dot(r2, d));
     float invNegZ = 1.0 / max(-r.z, 1e-5);
     return float2(0.5 + (r.x * invNegZ) * frustum.z, 0.5 - (r.y * invNegZ) * frustum.w);
 }
-float4 copy(Varying i) : SV_Target { return image.Sample(imageSampler, ProjectUv(i.uv)); }
+float4 SampleViewer(float2 uv)
+{
+    float2 uv0 = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
+    if (blurParams.x <= 0.5)
+        return image.SampleLevel(imageSampler, uv0, 0.0);
+    float2 uvEnd = ProjectUvMat(blurRow0.xyz, blurRow1.xyz, blurRow2.xyz, uv);
+    float2 halfDelta = uvEnd - uv0;
+    float len = length(halfDelta);
+    if (len <= 0.00025)
+        return image.SampleLevel(imageSampler, uv0, 0.0);
+    float maxHalf = max(blurParams.y, 1e-4);
+    if (len > maxHalf)
+        halfDelta *= (maxHalf / len);
+
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    [unroll]
+    for (int k = -6; k <= 6; ++k)
+    {
+        float t = (float)k / 6.0;
+        float2 suv = uv0 + halfDelta * t;
+        bool inBounds = (k == 0) || (suv.x >= 0.001 && suv.x <= 0.999 && suv.y >= 0.001 && suv.y <= 0.999);
+        float w = inBounds ? (1.0 - 0.35 * abs(t)) : 0.0;
+        sum += image.SampleLevel(imageSampler, suv, 0.0) * w;
+        wSum += w;
+    }
+    return sum / max(wSum, 1e-5);
+}
+float4 copy(Varying i) : SV_Target { return SampleViewer(i.uv); }
 float4 decode(Varying i) : SV_Target
 {
-    float4 c = copy(i);
+    float4 c = SampleViewer(i.uv);
     return float4(DecodeSrgbComponent(c.r), DecodeSrgbComponent(c.g), DecodeSrgbComponent(c.b), c.a);
 }
 float4 encode(Varying i) : SV_Target
 {
-    float4 c = copy(i);
+    float4 c = SampleViewer(i.uv);
     return float4(EncodeSrgbComponent(c.r), EncodeSrgbComponent(c.g), EncodeSrgbComponent(c.b), c.a);
 }
 )";
@@ -306,12 +349,18 @@ float4 encode(Varying i) : SV_Target
     ID3D11Buffer* savedPsCb0 = nullptr;
     g_context->PSGetConstantBuffers(0, 1, &savedPsCb0);
 
-    const D3D11_VIEWPORT viewport{
-        0.0f, 0.0f,
-        static_cast<float>(backbufferDesc.Width),
-        static_cast<float>(backbufferDesc.Height),
-        0.0f, 1.0f};
+    const D3D11_VIEWPORT viewport = customViewport
+        ? D3D11_VIEWPORT{customViewport->TopLeftX, customViewport->TopLeftY,
+                         customViewport->Width, customViewport->Height, 0.0f, 1.0f}
+        : D3D11_VIEWPORT{0.0f, 0.0f,
+                         static_cast<float>(backbufferDesc.Width),
+                         static_cast<float>(backbufferDesc.Height), 0.0f, 1.0f};
     g_context->OMSetRenderTargets(1, &targetRtv, nullptr);
+    if (clearBlackOutsideViewport)
+    {
+        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        g_context->ClearRenderTargetView(targetRtv, black);
+    }
     g_context->RSSetViewports(1, &viewport);
     g_context->RSSetState(g_blitRasterizer);
     g_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);

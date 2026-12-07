@@ -1595,6 +1595,10 @@ struct Config
     float desktop_mirror_fov = 90.0f;          // Horizontal FOV in degrees (50..120, clamped to eye cover)
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
+    bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
+    int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)
+    bool desktop_mirror_motion_blur = false;   // Viewer-only rotational shutter motion blur (never affects HMD)
+    float desktop_mirror_motion_blur_strength = 0.5f; // Viewer motion blur strength (0..1)
 
     // The VR frame is submitted inside MCC's desktop Present, so MCC's own
     // V-Sync would pace the HEADSET at the DESKTOP monitor's refresh -- a 60 Hz

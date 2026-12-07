@@ -158,3 +158,7 @@ HWND D3D_GameWindow();
 // own passes. Render thread only.
 void D3D_SetEyeSamplerBias(float bias);
 void D3D_ReportSamplerCache(); // worker-only fallback diagnostics
+
+struct IDXGISwapChain;
+void D3D_SetSpectatorSwapchain(IDXGISwapChain* sc);
+void D3D_SetCreatingSpectatorSwapchain(bool creating);

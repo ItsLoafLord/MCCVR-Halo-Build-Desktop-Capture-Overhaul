@@ -527,6 +527,15 @@ static void Clamp()
         ? std::clamp(g_config.desktop_mirror_smoothing, vr_desktop_mirror::kSmoothingMin,
                      vr_desktop_mirror::kSmoothingMax)
         : vr_desktop_mirror::kSmoothingDefault;
+    g_config.desktop_mirror_resolution = std::clamp(
+        g_config.desktop_mirror_resolution,
+        vr_desktop_mirror::kResolutionMin,
+        vr_desktop_mirror::kResolutionMax);
+    g_config.desktop_mirror_motion_blur_strength = std::isfinite(g_config.desktop_mirror_motion_blur_strength)
+        ? std::clamp(g_config.desktop_mirror_motion_blur_strength,
+                     vr_desktop_mirror::kMotionBlurMin,
+                     vr_desktop_mirror::kMotionBlurMax)
+        : vr_desktop_mirror::kMotionBlurDefault;
     g_config.hud_size = std::clamp(g_config.hud_size, 0.30f, 1.00f);
     g_config.hud_aspect = std::clamp(g_config.hud_aspect, kHudAspectMin, kHudAspectMax);
     g_config.hud_curvature = std::clamp(g_config.hud_curvature,
@@ -2023,6 +2032,26 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key, "desktop_mirror_level_horizon"))
         {
             ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_aspect_16_9"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_mirror_aspect_16_9);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_resolution"))
+        {
+            g_config.desktop_mirror_resolution = atoi(val);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_motion_blur"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_mirror_motion_blur);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_motion_blur_strength"))
+        {
+            ParseFloatSetting(key, val, g_config.desktop_mirror_motion_blur_strength);
             continue;
         }
         if (!strcmp(key, "reclaimer_share_device"))
@@ -3756,6 +3785,23 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "# Force exact 16:9 framing for desktop viewer recording (adds black bars on non-16:9\n");
+    fprintf(f, "# windows without changing headset rendering). 1 = on, 0 = match window. (default %d)\n",
+            d.desktop_mirror_aspect_16_9 ? 1 : 0);
+    fprintf(f, "desktop_mirror_aspect_16_9 = %d\n\n",
+            g_config.desktop_mirror_aspect_16_9 ? 1 : 0);
+    fprintf(f, "# Independent 16:9 desktop spectator window resolution (never affects headset resolution\n");
+    fprintf(f, "# or frame pacing): 0 = match MCC window, 1 = 1080p (1920x1080), 2 = 2K (2560x1440),\n");
+    fprintf(f, "# 3 = 4K (3840x2160). (default %d)\n", d.desktop_mirror_resolution);
+    fprintf(f, "desktop_mirror_resolution = %d\n\n", g_config.desktop_mirror_resolution);
+    fprintf(f, "# Viewer-only rotational shutter motion blur (never affects the headset). 1 = on, 0 = off.\n");
+    fprintf(f, "# (default %d)\n", d.desktop_mirror_motion_blur ? 1 : 0);
+    fprintf(f, "desktop_mirror_motion_blur = %d\n\n",
+            g_config.desktop_mirror_motion_blur ? 1 : 0);
+    fprintf(f, "# Desktop spectator viewer motion blur strength (0.00 = min, 1.00 = max). (default %.2f)\n",
+            d.desktop_mirror_motion_blur_strength);
+    fprintf(f, "desktop_mirror_motion_blur_strength = %.3f\n\n",
+            g_config.desktop_mirror_motion_blur_strength);
     fprintf(f, "# Let the HEADSET set the frame rate, not your monitor. The VR frame\n");
     fprintf(f, "# is submitted inside MCC's desktop present, so MCC's V-Sync would\n");
     fprintf(f, "# pace your headset at your DESKTOP's refresh -- a 60 Hz desktop\n");

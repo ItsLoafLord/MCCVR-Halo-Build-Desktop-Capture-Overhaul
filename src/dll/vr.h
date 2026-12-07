@@ -1430,3 +1430,5 @@ void VR_ReportDualWieldReloadInput(GameTitle title);
 
 // Current desktop spectator horizontal FOV and eye cover ceiling in degrees (false when inactive).
 bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg);
+// Independent dedicated 16:9 spectator window output resolution in pixels (false when matched to MCC window).
+bool VR_GetDesktopSpectatorOutputSize(unsigned& width, unsigned& height);

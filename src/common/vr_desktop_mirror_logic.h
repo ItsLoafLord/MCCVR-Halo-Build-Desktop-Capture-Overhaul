@@ -35,12 +35,35 @@ enum class EyeSelection : int
     Right = 1,
 };
 
+enum class OutputResolution : int
+{
+    MatchWindow = 0,
+    Res1080p = 1,
+    Res1440p = 2,
+    Res2160p = 3,
+};
+
+struct OutputDimensions
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool dedicatedWindow = false;
+};
+
+inline constexpr int kResolutionMin = 0;
+inline constexpr int kResolutionMax = 3;
+inline constexpr int kResolutionDefault = 0;
+inline constexpr float kAspect16By9 = 16.0f / 9.0f;
+
 inline constexpr float kFovMinDeg = 50.0f;
 inline constexpr float kFovMaxDeg = 120.0f;
 inline constexpr float kFovDefaultDeg = 90.0f;
 inline constexpr float kSmoothingMin = 0.0f;
 inline constexpr float kSmoothingMax = 1.0f;
 inline constexpr float kSmoothingDefault = 0.0f;
+inline constexpr float kMotionBlurMin = 0.0f;
+inline constexpr float kMotionBlurMax = 1.0f;
+inline constexpr float kMotionBlurDefault = 0.5f;
 inline constexpr float kCoverSafetyScale = 0.995f;
 inline constexpr float kPi = 3.14159265358979323846f;
 inline constexpr float kDegToRad = kPi / 180.0f;
@@ -49,6 +72,122 @@ inline constexpr float kSnapAngleRad = 25.0f * kDegToRad;
 inline constexpr float kMaxDtSec = 0.1f;
 inline constexpr float kMinTauSec = 0.04f;
 inline constexpr float kMaxTauSec = 0.80f;
+inline constexpr float kMotionBlurVelTauSec = 0.025f;
+inline constexpr float kMotionBlurDeadbandRadPerSec = 0.03f;
+inline constexpr float kMotionBlurRampSpanRadPerSec = 0.05f;
+inline constexpr float kMotionBlurMaxShutterSec = 0.036f;
+inline constexpr float kMotionBlurMaxHalfAngleRad = 4.5f * kDegToRad;
+inline constexpr float kMotionBlurMaxHalfUv = 0.08f;
+
+inline OutputDimensions ResolveOutputResolution(int preset) noexcept
+{
+    switch (preset)
+    {
+    case static_cast<int>(OutputResolution::Res1080p):
+        return {1920u, 1080u, true};
+    case static_cast<int>(OutputResolution::Res1440p):
+        return {2560u, 1440u, true};
+    case static_cast<int>(OutputResolution::Res2160p):
+        return {3840u, 2160u, true};
+    default:
+        return {0u, 0u, false};
+    }
+}
+
+struct TargetViewport
+{
+    float left = 0.0f;
+    float top = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    long frustumWidth = 0;
+    long frustumHeight = 0;
+    bool letterboxed = false;
+};
+
+inline bool ComputeTargetViewport(long windowWidth, long windowHeight, uint32_t backbufferWidth,
+                                  uint32_t backbufferHeight, bool force16By9, TargetViewport& out) noexcept
+{
+    out = {};
+    if (windowWidth <= 0 || windowHeight <= 0 || !backbufferWidth || !backbufferHeight ||
+        backbufferWidth > 16384u || backbufferHeight > 16384u)
+        return false;
+    const double bbW = static_cast<double>(backbufferWidth);
+    const double bbH = static_cast<double>(backbufferHeight);
+    if (!force16By9)
+    {
+        out.left = 0.0f;
+        out.top = 0.0f;
+        out.width = static_cast<float>(bbW);
+        out.height = static_cast<float>(bbH);
+        out.frustumWidth = windowWidth;
+        out.frustumHeight = windowHeight;
+        out.letterboxed = false;
+        return true;
+    }
+
+    const double winAspect = static_cast<double>(windowWidth) / static_cast<double>(windowHeight);
+    constexpr double kTargetAspect = 16.0 / 9.0;
+    double fracX = 1.0;
+    double fracY = 1.0;
+    if (std::fabs(winAspect - kTargetAspect) > 0.002)
+    {
+        if (winAspect > kTargetAspect)
+            fracX = kTargetAspect / winAspect;
+        else
+            fracY = winAspect / kTargetAspect;
+    }
+    out.width = static_cast<float>(bbW * fracX);
+    out.height = static_cast<float>(bbH * fracY);
+    out.left = static_cast<float>((bbW - out.width) * 0.5);
+    out.top = static_cast<float>((bbH - out.height) * 0.5);
+    out.frustumWidth = 1600;
+    out.frustumHeight = 900;
+    out.letterboxed = (fracX < 0.999) || (fracY < 0.999);
+    return std::isfinite(out.width) && std::isfinite(out.height) &&
+        out.width > 0.0f && out.height > 0.0f;
+}
+
+inline bool ComputeContainViewport(uint32_t srcWidth, uint32_t srcHeight, uint32_t dstWidth,
+                                   uint32_t dstHeight, TargetViewport& out) noexcept
+{
+    out = {};
+    if (!srcWidth || !srcHeight || !dstWidth || !dstHeight ||
+        srcWidth > 16384u || srcHeight > 16384u || dstWidth > 16384u || dstHeight > 16384u)
+        return false;
+    const double srcAspect = static_cast<double>(srcWidth) / static_cast<double>(srcHeight);
+    const double dstAspect = static_cast<double>(dstWidth) / static_cast<double>(dstHeight);
+    const double dW = static_cast<double>(dstWidth);
+    const double dH = static_cast<double>(dstHeight);
+    if (std::fabs(srcAspect - dstAspect) <= 0.002)
+    {
+        out.left = 0.0f;
+        out.top = 0.0f;
+        out.width = static_cast<float>(dW);
+        out.height = static_cast<float>(dH);
+        out.frustumWidth = static_cast<long>(dstWidth);
+        out.frustumHeight = static_cast<long>(dstHeight);
+        out.letterboxed = false;
+        return true;
+    }
+    if (srcAspect > dstAspect)
+    {
+        out.width = static_cast<float>(dW);
+        out.height = static_cast<float>(dW / srcAspect);
+    }
+    else
+    {
+        out.height = static_cast<float>(dH);
+        out.width = static_cast<float>(dH * srcAspect);
+    }
+    out.left = static_cast<float>((dW - out.width) * 0.5);
+    out.top = static_cast<float>((dH - out.height) * 0.5);
+    out.frustumWidth = static_cast<long>(srcWidth);
+    out.frustumHeight = static_cast<long>(srcHeight);
+    out.letterboxed = true;
+    return std::isfinite(out.width) && std::isfinite(out.height) &&
+        out.width > 0.0f && out.height > 0.0f;
+}
 
 struct Quat
 {
@@ -262,6 +401,8 @@ struct ViewerParams
     float horizontalFovDeg = kFovDefaultDeg;
     float smoothing = kSmoothingDefault;
     bool levelHorizon = false;
+    bool motionBlur = false;
+    float motionBlurStrength = kMotionBlurDefault;
 };
 
 struct FrustumResult
@@ -417,21 +558,31 @@ struct alignas(16) ShaderConstants
     float rotRow1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float rotRow2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float frustum[4] = {1.0f, 1.0f, 0.5f, 0.5f}; // {outTanX, outTanY, 0.5/coverTanX, 0.5/coverTanY}
+    float blurRow0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float blurRow1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float blurRow2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float blurParams[4] = {0.0f, kMotionBlurMaxHalfUv, 0.0f, 0.0f}; // {enabled, maxHalfUv, halfAngleRad, 0}
 };
-static_assert(sizeof(ShaderConstants) == 64, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 128, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
     bool valid = false;
+    bool prevViewValid = false;
     int64_t lastTimeNs = 0;
     int lastEye = -1;
     uint64_t lastContextEpoch = 0;
     Quat smoothed{};
+    Quat prevViewOrientation{};
+    Vec3 filteredAngularVel{};
 
     void Reset() noexcept
     {
         valid = false;
+        prevViewValid = false;
         lastTimeNs = 0;
+        prevViewOrientation = {};
+        filteredAngularVel = {};
     }
 };
 
@@ -445,30 +596,30 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
                                params.horizontalFovDeg, params.smoothing, params.levelHorizon, outFrustum))
         return false;
 
-    const auto writeConstants = [&](const Quat& qRel) {
+    const auto writeRotRows = [&](const Mat3& m, float row0[4], float row1[4], float row2[4]) {
+        row0[0] = m.m[0]; row0[1] = m.m[1]; row0[2] = m.m[2]; row0[3] = 0.0f;
+        row1[0] = m.m[3]; row1[1] = m.m[4]; row1[2] = m.m[5]; row1[3] = 0.0f;
+        row2[0] = m.m[6]; row2[1] = m.m[7]; row2[2] = m.m[8]; row2[3] = 0.0f;
+    };
+
+    const auto writeBaseConstants = [&](const Quat& qRel) {
         const Mat3 m = ToMat3(qRel);
-        outConstants.rotRow0[0] = m.m[0];
-        outConstants.rotRow0[1] = m.m[1];
-        outConstants.rotRow0[2] = m.m[2];
-        outConstants.rotRow0[3] = 0.0f;
-        outConstants.rotRow1[0] = m.m[3];
-        outConstants.rotRow1[1] = m.m[4];
-        outConstants.rotRow1[2] = m.m[5];
-        outConstants.rotRow1[3] = 0.0f;
-        outConstants.rotRow2[0] = m.m[6];
-        outConstants.rotRow2[1] = m.m[7];
-        outConstants.rotRow2[2] = m.m[8];
-        outConstants.rotRow2[3] = 0.0f;
+        writeRotRows(m, outConstants.rotRow0, outConstants.rotRow1, outConstants.rotRow2);
+        writeRotRows(m, outConstants.blurRow0, outConstants.blurRow1, outConstants.blurRow2);
         outConstants.frustum[0] = outFrustum.outTanX;
         outConstants.frustum[1] = outFrustum.outTanY;
         outConstants.frustum[2] = 0.5f / outFrustum.coverTanX;
         outConstants.frustum[3] = 0.5f / outFrustum.coverTanY;
+        outConstants.blurParams[0] = 0.0f;
+        outConstants.blurParams[1] = kMotionBlurMaxHalfUv;
+        outConstants.blurParams[2] = 0.0f;
+        outConstants.blurParams[3] = 0.0f;
     };
 
     if (!IsFiniteUnit(actualOrientation))
     {
         state.Reset();
-        writeConstants(Quat{});
+        writeBaseConstants(Quat{});
         return true;
     }
 
@@ -525,24 +676,130 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
                                                  outFrustum.coverTanX, outFrustum.coverTanY);
     }
 
-    writeConstants(qRelFinal);
+    writeBaseConstants(qRelFinal);
+
+    const Quat qViewCurrent = Normalize(Mul(qActual, qRelFinal));
+    const float blurStrength = std::isfinite(params.motionBlurStrength)
+        ? Clamp(params.motionBlurStrength, kMotionBlurMin, kMotionBlurMax)
+        : 0.0f;
+
+    if (!params.motionBlur || blurStrength <= 0.001f || snap || !state.prevViewValid)
+    {
+        state.filteredAngularVel = {};
+    }
+    else
+    {
+        bool blurDiscontinuity = false;
+        if (dt > 1.0e-4f)
+        {
+            Quat qDelta = Normalize(Mul(Conjugate(qViewCurrent), state.prevViewOrientation));
+            if (qDelta.w < 0.0f)
+                qDelta = {-qDelta.x, -qDelta.y, -qDelta.z, -qDelta.w};
+            const Vec3 v{qDelta.x, qDelta.y, qDelta.z};
+            const float vecLen = std::sqrt(Dot(v, v));
+            const float angle = 2.0f * std::atan2(vecLen, Clamp(qDelta.w, 0.0f, 1.0f));
+            if (!std::isfinite(angle) || angle > kSnapAngleRad)
+            {
+                state.filteredAngularVel = {};
+                blurDiscontinuity = true;
+            }
+            else
+            {
+                Vec3 instVel{};
+                if (angle > 1.0e-6f && vecLen > 1.0e-6f)
+                {
+                    const float scale = (angle / dt) / vecLen;
+                    instVel = {v.x * scale, v.y * scale, v.z * scale};
+                }
+                const float alphaW = 1.0f - std::exp(-dt / kMotionBlurVelTauSec);
+                state.filteredAngularVel.x += alphaW * (instVel.x - state.filteredAngularVel.x);
+                state.filteredAngularVel.y += alphaW * (instVel.y - state.filteredAngularVel.y);
+                state.filteredAngularVel.z += alphaW * (instVel.z - state.filteredAngularVel.z);
+            }
+        }
+
+        if (!blurDiscontinuity)
+        {
+            const float omega = std::sqrt(Dot(state.filteredAngularVel, state.filteredAngularVel));
+            if (std::isfinite(omega) && omega > kMotionBlurDeadbandRadPerSec)
+            {
+                const Vec3 axis{
+                    state.filteredAngularVel.x / omega,
+                    state.filteredAngularVel.y / omega,
+                    state.filteredAngularVel.z / omega,
+                };
+                const float ramp = Clamp(
+                    (omega - kMotionBlurDeadbandRadPerSec) / kMotionBlurRampSpanRadPerSec, 0.0f, 1.0f);
+                const float halfAngle = std::min(
+                    0.5f * omega * ramp * blurStrength * kMotionBlurMaxShutterSec,
+                    kMotionBlurMaxHalfAngleRad);
+                if (std::isfinite(halfAngle) && halfAngle > 1.0e-4f)
+                {
+                    const Quat qRelBlurEnd = Normalize(Mul(qRelFinal, FromAxisAngle(axis, halfAngle)));
+                    writeRotRows(ToMat3(qRelBlurEnd),
+                                 outConstants.blurRow0, outConstants.blurRow1, outConstants.blurRow2);
+                    outConstants.blurParams[0] = 1.0f;
+                    outConstants.blurParams[1] = kMotionBlurMaxHalfUv;
+                    outConstants.blurParams[2] = halfAngle;
+                    outConstants.blurParams[3] = 0.0f;
+                }
+            }
+        }
+    }
+
+    state.prevViewOrientation = qViewCurrent;
+    state.prevViewValid = true;
     return true;
+}
+
+inline bool ProjectDesktopUvRows(const float r0[4], const float r1[4], const float r2[4],
+                                 const float frustum[4], float u, float v, float& eyeU, float& eyeV) noexcept
+{
+    const float dx = (2.0f * u - 1.0f) * frustum[0];
+    const float dy = (1.0f - 2.0f * v) * frustum[1];
+    const float dz = -1.0f;
+    const float rx = r0[0] * dx + r0[1] * dy + r0[2] * dz;
+    const float ry = r1[0] * dx + r1[1] * dy + r1[2] * dz;
+    const float rz = r2[0] * dx + r2[1] * dy + r2[2] * dz;
+    if (!(rz < -1.0e-5f))
+        return false;
+    const float invNegZ = -1.0f / rz;
+    eyeU = 0.5f + (rx * invNegZ) * frustum[2];
+    eyeV = 0.5f - (ry * invNegZ) * frustum[3];
+    return std::isfinite(eyeU) && std::isfinite(eyeV);
 }
 
 inline bool ProjectDesktopUv(const ShaderConstants& c, float u, float v, float& eyeU, float& eyeV) noexcept
 {
-    const float dx = (2.0f * u - 1.0f) * c.frustum[0];
-    const float dy = (1.0f - 2.0f * v) * c.frustum[1];
-    const float dz = -1.0f;
-    const float rx = c.rotRow0[0] * dx + c.rotRow0[1] * dy + c.rotRow0[2] * dz;
-    const float ry = c.rotRow1[0] * dx + c.rotRow1[1] * dy + c.rotRow1[2] * dz;
-    const float rz = c.rotRow2[0] * dx + c.rotRow2[1] * dy + c.rotRow2[2] * dz;
-    if (!(rz < -1.0e-5f))
+    return ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v, eyeU, eyeV);
+}
+
+inline bool ProjectDesktopBlurHalfDeltaUv(const ShaderConstants& c, float u, float v,
+                                          float& du, float& dv) noexcept
+{
+    du = 0.0f;
+    dv = 0.0f;
+    if (!(c.blurParams[0] > 0.5f))
+        return true;
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    if (!ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v, u0, v0) ||
+        !ProjectDesktopUvRows(c.blurRow0, c.blurRow1, c.blurRow2, c.frustum, u, v, u1, v1))
         return false;
-    const float invNegZ = -1.0f / rz;
-    eyeU = 0.5f + (rx * invNegZ) * c.frustum[2];
-    eyeV = 0.5f - (ry * invNegZ) * c.frustum[3];
-    return std::isfinite(eyeU) && std::isfinite(eyeV);
+    du = u1 - u0;
+    dv = v1 - v0;
+    const float len = std::sqrt(du * du + dv * dv);
+    if (!std::isfinite(len))
+        return false;
+    const float maxHalf = (std::isfinite(c.blurParams[1]) && c.blurParams[1] > 0.0f)
+        ? c.blurParams[1]
+        : kMotionBlurMaxHalfUv;
+    if (len > maxHalf)
+    {
+        const float scale = maxHalf / len;
+        du *= scale;
+        dv *= scale;
+    }
+    return true;
 }
 } // namespace vr_desktop_mirror
 

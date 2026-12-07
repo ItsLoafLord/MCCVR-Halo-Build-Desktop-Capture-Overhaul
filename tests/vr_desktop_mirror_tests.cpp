@@ -310,6 +310,219 @@ void TestStepDesktopViewerBehavior()
     }
 }
 
+void TestResolveOutputResolution()
+{
+    using namespace vr_desktop_mirror;
+    const auto m = ResolveOutputResolution(0);
+    Check(!m.dedicatedWindow && m.width == 0 && m.height == 0, "Preset 0 matches MCC window");
+    const auto fhd = ResolveOutputResolution(1);
+    Check(fhd.dedicatedWindow && fhd.width == 1920 && fhd.height == 1080, "Preset 1 resolves 1080p");
+    const auto qhd = ResolveOutputResolution(2);
+    Check(qhd.dedicatedWindow && qhd.width == 2560 && qhd.height == 1440, "Preset 2 resolves 2K 1440p");
+    const auto uhd = ResolveOutputResolution(3);
+    Check(uhd.dedicatedWindow && uhd.width == 3840 && uhd.height == 2160, "Preset 3 resolves 4K 2160p");
+    const auto badLo = ResolveOutputResolution(-1);
+    const auto badHi = ResolveOutputResolution(99);
+    Check(!badLo.dedicatedWindow && !badHi.dedicatedWindow, "Out-of-range resolution presets fall back safely");
+}
+
+void TestComputeTargetViewport()
+{
+    using namespace vr_desktop_mirror;
+    TargetViewport vp{};
+
+    // Off leaves backbuffer full-bleed with native window aspect.
+    Check(ComputeTargetViewport(2560, 1080, 1920, 1080, false, vp) &&
+              Near(vp.left, 0.0f) && Near(vp.top, 0.0f) &&
+              Near(vp.width, 1920.0f) && Near(vp.height, 1080.0f) &&
+              vp.frustumWidth == 2560 && vp.frustumHeight == 1080 && !vp.letterboxed,
+          "Disabled 16:9 mode preserves native window framing");
+
+    // Stretched 2912x2100 backbuffer in 16:9 window stays full-bleed 16:9.
+    Check(ComputeTargetViewport(1920, 1080, 2912, 2100, true, vp) &&
+              Near(vp.left, 0.0f) && Near(vp.top, 0.0f) &&
+              Near(vp.width, 2912.0f) && Near(vp.height, 2100.0f) &&
+              vp.frustumWidth == 1600 && vp.frustumHeight == 900 && !vp.letterboxed,
+          "16:9 window remains full-bleed even when backbuffer pixel ratio differs");
+
+    // 21:9 ultrawide window is pillarboxed to exact 16:9.
+    Check(ComputeTargetViewport(3440, 1440, 3440, 1440, true, vp) &&
+              vp.letterboxed && Near(vp.top, 0.0f) && Near(vp.height, 1440.0f) &&
+              vp.left > 400.0f && Near(vp.width, 2560.0f, 1.0f) &&
+              vp.frustumWidth == 1600 && vp.frustumHeight == 900,
+          "21:9 ultrawide window is cleanly pillarboxed to 16:9");
+
+    // 4:3, square, and portrait windows are letterboxed vertically to 16:9.
+    Check(ComputeTargetViewport(1600, 1200, 1600, 1200, true, vp) &&
+              vp.letterboxed && Near(vp.left, 0.0f) && Near(vp.width, 1600.0f) &&
+              Near(vp.height, 900.0f, 0.5f) && Near(vp.top, 150.0f, 0.5f),
+          "4:3 window is letterboxed to centered 16:9");
+    Check(ComputeTargetViewport(1000, 1000, 1000, 1000, true, vp) &&
+              vp.letterboxed && Near(vp.left, 0.0f) && Near(vp.width, 1000.0f) &&
+              vp.height < 600.0f && vp.top > 200.0f,
+          "Square window is letterboxed to centered 16:9");
+    Check(ComputeTargetViewport(1080, 1920, 1080, 1920, true, vp) &&
+              vp.letterboxed && Near(vp.width, 1080.0f) && vp.height < 620.0f,
+          "Portrait window is letterboxed to centered 16:9");
+
+    Check(!ComputeTargetViewport(0, 1080, 1920, 1080, true, vp), "Rejects zero window width");
+    Check(!ComputeTargetViewport(1920, 1080, 20000, 1080, true, vp), "Rejects oversized backbuffer");
+}
+
+void TestComputeContainViewport()
+{
+    using namespace vr_desktop_mirror;
+    TargetViewport vp{};
+    Check(ComputeContainViewport(1920, 1080, 3840, 2160, vp) &&
+              !vp.letterboxed && Near(vp.width, 3840.0f) && Near(vp.height, 2160.0f),
+          "Matching 16:9 source fills spectator window without letterbox");
+    Check(ComputeContainViewport(1600, 1200, 1920, 1080, vp) &&
+              vp.letterboxed && Near(vp.top, 0.0f) && Near(vp.height, 1080.0f) &&
+              Near(vp.width, 1440.0f, 0.5f) && Near(vp.left, 240.0f, 0.5f),
+          "4:3 source pillarboxes inside 16:9 spectator window");
+    Check(ComputeContainViewport(3440, 1440, 1920, 1080, vp) &&
+              vp.letterboxed && Near(vp.left, 0.0f) && Near(vp.width, 1920.0f) &&
+              vp.height < 1080.0f && vp.top > 100.0f,
+          "21:9 source letterboxes inside 16:9 spectator window");
+    Check(!ComputeContainViewport(0, 1080, 1920, 1080, vp), "Rejects zero source size");
+}
+
+void TestMotionBlur()
+{
+    using namespace vr_desktop_mirror;
+    const float coverHalfX = std::atan(1.376f);
+    const float coverHalfY = std::atan(1.428f);
+    ShaderConstants c{};
+    FrustumResult f{};
+
+    // 1. Disabled motion blur produces zero blur even during fast rotation.
+    {
+        RotationSmootherState state{};
+        ViewerParams params{0, 90.0f, 0.0f, false, false, 1.0f};
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i < 10; ++i)
+        {
+            t += 11'111'111;
+            StepDesktopViewer(state, t, 1, FromYawPitchRoll(i * 2.0f * kDegToRad, 0.0f, 0.0f),
+                              coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        }
+        float du = 1.0f, dv = 1.0f;
+        Check(c.blurParams[0] < 0.5f && Near(c.blurParams[2], 0.0f) &&
+                  ProjectDesktopBlurHalfDeltaUv(c, 0.5f, 0.5f, du, dv) && Near(du, 0.0f) && Near(dv, 0.0f),
+              "Motion blur toggle off emits zero blur");
+    }
+
+    // 2. Stationary head emits zero blur even at 100% strength.
+    {
+        RotationSmootherState state{};
+        ViewerParams params{0, 90.0f, 0.0f, false, true, 1.0f};
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i < 10; ++i)
+        {
+            t += 11'111'111;
+            StepDesktopViewer(state, t, 1, FromYawPitchRoll(0.2f, 0.1f, 0.0f),
+                              coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        }
+        Check(c.blurParams[0] < 0.5f && Near(c.blurParams[2], 0.0f),
+              "Stationary head emits zero viewer motion blur");
+    }
+
+    // 3. Steady yaw motion emits horizontal blur proportional to strength and framerate-independent.
+    auto runSteadyYaw = [&](float degPerSec, int64_t dtNs, float strength, int steps) {
+        RotationSmootherState state{};
+        ViewerParams params{0, 90.0f, 0.0f, false, true, strength};
+        int64_t t = 1'000'000'000;
+        ShaderConstants outC{};
+        FrustumResult outF{};
+        for (int i = 0; i < steps; ++i)
+        {
+            const float sec = static_cast<float>(i) * (static_cast<float>(dtNs) * 1.0e-9f);
+            StepDesktopViewer(state, t, 1, FromYawPitchRoll(degPerSec * kDegToRad * sec, 0.0f, 0.0f),
+                              coverHalfX, coverHalfY, 1920, 1080, params, outC, outF);
+            t += dtNs;
+        }
+        return outC;
+    };
+
+    const ShaderConstants c60 = runSteadyYaw(90.0f, 16'666'667, 0.6f, 20);
+    const ShaderConstants c120 = runSteadyYaw(90.0f, 8'333'333, 0.6f, 40);
+    const ShaderConstants cLow = runSteadyYaw(90.0f, 11'111'111, 0.25f, 30);
+    const ShaderConstants cHigh = runSteadyYaw(90.0f, 11'111'111, 1.0f, 30);
+    float du = 0.0f, dv = 0.0f;
+    Check(c60.blurParams[0] > 0.5f && c60.blurParams[2] > 0.0f &&
+              ProjectDesktopBlurHalfDeltaUv(c60, 0.5f, 0.5f, du, dv) &&
+              std::fabs(du) > 0.005f && std::fabs(dv) < 1.0e-4f,
+          "Yaw pan emits pure horizontal rotational shutter vector");
+    Check(std::fabs(c60.blurParams[2] - c120.blurParams[2]) < 0.05f * c60.blurParams[2],
+          "Motion blur half-angle is framerate-independent between 60 Hz and 120 Hz");
+    Check(cHigh.blurParams[2] > cLow.blurParams[2] * 3.0f,
+          "Higher motion blur slider strength yields proportionally stronger shutter angle");
+
+    // 4. Pitch emits vertical blur; pure roll leaves center unblurred while corner streaks tangentially.
+    {
+        RotationSmootherState state{};
+        ViewerParams params{0, 90.0f, 0.0f, false, true, 1.0f};
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i < 20; ++i)
+        {
+            t += 11'111'111;
+            StepDesktopViewer(state, t, 1, FromYawPitchRoll(0.0f, i * 1.0f * kDegToRad, 0.0f),
+                              coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        }
+        Check(c.blurParams[0] > 0.5f && ProjectDesktopBlurHalfDeltaUv(c, 0.5f, 0.5f, du, dv) &&
+                  std::fabs(dv) > 0.005f && std::fabs(du) < 1.0e-4f,
+              "Pitch motion emits vertical blur vector at center");
+
+        RotationSmootherState rollState{};
+        t = 1'000'000'000;
+        for (int i = 0; i < 20; ++i)
+        {
+            t += 11'111'111;
+            StepDesktopViewer(rollState, t, 1, FromYawPitchRoll(0.0f, 0.0f, i * 1.2f * kDegToRad),
+                              coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        }
+        float cdu = 0.0f, cdv = 0.0f, kdu = 0.0f, kdv = 0.0f;
+        Check(c.blurParams[0] > 0.5f &&
+                  ProjectDesktopBlurHalfDeltaUv(c, 0.5f, 0.5f, cdu, cdv) &&
+                  std::fabs(cdu) < 1.0e-4f && std::fabs(cdv) < 1.0e-4f &&
+                  ProjectDesktopBlurHalfDeltaUv(c, 0.1f, 0.1f, kdu, kdv) &&
+                  std::hypot(kdu, kdv) > 0.005f,
+              "Head roll keeps center sharp while blurring peripheral corners rotationally");
+    }
+
+    // 5. Extreme speed caps at kMotionBlurMaxHalfAngleRad and snaps/context switches reset blur.
+    {
+        RotationSmootherState state{};
+        ViewerParams params{0, 90.0f, 0.0f, false, true, 1.0f};
+        int64_t t = 1'000'000'000;
+        float yaw = 0.0f;
+        for (int i = 0; i < 25; ++i)
+        {
+            yaw += 10.0f * kDegToRad; // ~900 deg/s fast pan without crossing 25 deg snap
+            t += 11'111'111;
+            StepDesktopViewer(state, t, 1, FromYawPitchRoll(yaw, 0.0f, 0.0f),
+                              coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        }
+        Check(c.blurParams[0] > 0.5f && c.blurParams[2] <= kMotionBlurMaxHalfAngleRad + 1.0e-5f,
+              "Blur angle caps cleanly at kMotionBlurMaxHalfAngleRad");
+
+        // Snap turn >25 deg resets blur cleanly.
+        t += 11'111'111;
+        StepDesktopViewer(state, t, 1, FromYawPitchRoll(yaw + 35.0f * kDegToRad, 0.0f, 0.0f),
+                          coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        Check(c.blurParams[0] < 0.5f, "Snap turn resets motion blur");
+
+        // Context epoch switch resets blur cleanly.
+        t += 11'111'111;
+        StepDesktopViewer(state, t, 1, FromYawPitchRoll(yaw + 37.0f * kDegToRad, 0.0f, 0.0f),
+                          coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        t += 11'111'111;
+        StepDesktopViewer(state, t, 2, FromYawPitchRoll(yaw + 39.0f * kDegToRad, 0.0f, 0.0f),
+                          coverHalfX, coverHalfY, 1920, 1080, params, c, f);
+        Check(c.blurParams[0] < 0.5f, "Context epoch switch resets motion blur");
+    }
+}
+
 void TestExhaustiveNoBlackBorders()
 {
     using namespace vr_desktop_mirror;
@@ -340,17 +553,28 @@ void TestExhaustiveNoBlackBorders()
         const float reqFov = RandRange(rng, kFovMinDeg, kFovMaxDeg);
         const float smoothing = (step % 5 == 0) ? 0.0f : RandRange(rng, 0.05f, 1.0f);
         const bool levelHorizon = (step % 3) != 0;
+        const bool force16By9 = (step % 3) == 0;
+        const bool motionBlur = (step % 2) == 0;
+        const float blurStrength = RandRange(rng, 0.0f, 1.0f);
 
         yaw += RandRange(rng, -12.0f, 12.0f) * kDegToRad;
         pitch = Clamp(pitch + RandRange(rng, -10.0f, 10.0f) * kDegToRad, -88.0f * kDegToRad, 88.0f * kDegToRad);
         roll = Clamp(roll + RandRange(rng, -12.0f, 12.0f) * kDegToRad, -50.0f * kDegToRad, 50.0f * kDegToRad);
         t += static_cast<int64_t>(RandRange(rng, 4.0f, 25.0f) * 1.0e6f);
 
+        TargetViewport vp{};
+        if (!ComputeTargetViewport(win.w, win.h, 2912, 2100, force16By9, vp))
+        {
+            Check(false, "Exhaustive ComputeTargetViewport failed");
+            break;
+        }
+
         const Quat qActual = FromYawPitchRoll(yaw, pitch, roll);
-        ViewerParams params{step % 2, reqFov, smoothing, levelHorizon};
+        ViewerParams params{step % 2, reqFov, smoothing, levelHorizon, motionBlur, blurStrength};
         ShaderConstants c{};
         FrustumResult f{};
-        if (!StepDesktopViewer(state, t, 1, qActual, cov.hx, cov.hy, win.w, win.h, params, c, f))
+        if (!StepDesktopViewer(state, t, 1, qActual, cov.hx, cov.hy, vp.frustumWidth, vp.frustumHeight,
+                               params, c, f))
         {
             Check(false, "Exhaustive StepDesktopViewer failed");
             break;
@@ -362,16 +586,18 @@ void TestExhaustiveNoBlackBorders()
             for (int ix = 0; ix <= 4; ++ix)
             {
                 const float u = static_cast<float>(ix) * 0.25f;
-                float eu = -1.0f, ev = -1.0f;
+                float eu = -1.0f, ev = -1.0f, du = 0.0f, dv = 0.0f;
                 const bool ok = ProjectDesktopUv(c, u, v, eu, ev) &&
                     eu >= -1.0e-5f && eu <= 1.0f + 1.0e-5f &&
-                    ev >= -1.0e-5f && ev <= 1.0f + 1.0e-5f;
+                    ev >= -1.0e-5f && ev <= 1.0f + 1.0e-5f &&
+                    ProjectDesktopBlurHalfDeltaUv(c, u, v, du, dv) &&
+                    std::hypot(du, dv) <= kMotionBlurMaxHalfUv + 1.0e-5f;
                 if (!ok)
                 {
                     std::fprintf(stderr,
-                                 "Out-of-bounds UV at step %d (u=%.2f v=%.2f -> eu=%.6f ev=%.6f)\n",
-                                 step, u, v, eu, ev);
-                    Check(false, "Exhaustive grid sample fell outside [0, 1] eye texture");
+                                 "Out-of-bounds UV at step %d (u=%.2f v=%.2f -> eu=%.6f ev=%.6f du=%.6f dv=%.6f)\n",
+                                 step, u, v, eu, ev, du, dv);
+                    Check(false, "Exhaustive grid sample fell outside bounds");
                     return;
                 }
             }
@@ -383,10 +609,14 @@ void TestExhaustiveNoBlackBorders()
 int main()
 {
     TestCropViewport();
+    TestResolveOutputResolution();
+    TestComputeTargetViewport();
+    TestComputeContainViewport();
     TestComputeDesktopFrustum();
     TestStripRoll();
     TestAngleBetween();
     TestStepDesktopViewerBehavior();
+    TestMotionBlur();
     TestExhaustiveNoBlackBorders();
     if (!g_failures)
         std::puts("vr_desktop_mirror_tests passed");

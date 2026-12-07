@@ -2088,14 +2088,28 @@ static HMONITOR WINAPI MonitorFromRectHook(LPCRECT rc, DWORD flags)
 // created or resized (a destroyed swapchain's address can be given to a new one, and a resize changes its size)
 // or when the headset session's device appears.
 static std::atomic<uint32_t> g_swapchainEpoch{1};
+static std::atomic<IDXGISwapChain*> g_spectatorSwapchain{nullptr};
+static thread_local bool g_creatingSpectatorSwapchain = false;
+
 static void SwapchainsChanged()
 {
     g_swapchainEpoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
+void D3D_SetSpectatorSwapchain(IDXGISwapChain* sc)
+{
+    g_spectatorSwapchain.store(sc, std::memory_order_release);
+    SwapchainsChanged();
+}
+
+void D3D_SetCreatingSpectatorSwapchain(bool creating)
+{
+    g_creatingSpectatorSwapchain = creating;
+}
+
 static bool IsGameSwapchain(IDXGISwapChain* sc)
 {
-    if (!sc)
+    if (!sc || sc == g_spectatorSwapchain.load(std::memory_order_acquire))
         return false;
     struct Cached
     {
@@ -2331,6 +2345,11 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndHook(IDXGIFactory2* self,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreen, IDXGIOutput* restrictOut,
     IDXGISwapChain1** ppSwapChain)
 {
+    if (g_creatingSpectatorSwapchain)
+    {
+        return g_origCreateSwapChainForHwnd(self, device, hwnd, pDesc, pFullscreen,
+                                            restrictOut, ppSwapChain);
+    }
     SwapchainsChanged();
     HRESULT hr = CreateSwapChainForHwndBody(self, device, hwnd, pDesc, pFullscreen, restrictOut, ppSwapChain);
     if (RetrySwapchainAfterDeviceShare(hr))
@@ -3936,6 +3955,8 @@ static void DevFrameDelay()
 
 static HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* sc, UINT syncInterval, UINT flags)
 {
+    if (sc && sc == g_spectatorSwapchain.load(std::memory_order_acquire))
+        return g_origPresent(sc, syncInterval, flags);
     const bool topLevel = (g_presentDepth++ == 0);
     // Only the game's own swapchain makes a headset frame (IsGameSwapchain): a host's other swapchain, presented
     // from another thread, passes straight through.
@@ -3980,6 +4001,8 @@ static HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* sc, UINT syncInterv
 static HRESULT STDMETHODCALLTYPE Present1Hook(IDXGISwapChain1* sc, UINT syncInterval, UINT flags,
                                               const DXGI_PRESENT_PARAMETERS* params)
 {
+    if (sc && static_cast<IDXGISwapChain*>(sc) == g_spectatorSwapchain.load(std::memory_order_acquire))
+        return g_origPresent1(sc, syncInterval, flags, params);
     const bool topLevel = (g_presentDepth++ == 0);
     // Only the game's own swapchain makes a headset frame (IsGameSwapchain): a host's other swapchain, presented
     // from another thread, passes straight through.

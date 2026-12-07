@@ -424,6 +424,132 @@ float4 main() : SV_Target { return chosenColor.Evaluate(); }
     g_context->Flush();
     Check(*destroyed, "DrawDesktopViewer drops temporary backbuffer RTV immediately before returning");
 }
+
+void TestMotionBlurShaderPath()
+{
+    auto stereo = Texture(Descriptor(128, 64, DXGI_FORMAT_R8G8B8A8_UNORM, 2));
+    std::vector<uint32_t> split(128u * 64u);
+    for (UINT y = 0; y < 64; ++y)
+        for (UINT x = 0; x < 128; ++x)
+            split[static_cast<size_t>(y) * 128u + x] = (x < 64) ? 0xff000000u : 0xffffffffu;
+    g_context->UpdateSubresource(stereo.Get(), 0, nullptr, split.data(), 128 * 4, 0);
+    PaintSlice(stereo.Get(), 128, 64, 1, 0xffffffffu);
+    Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM), "capture split texture for blur");
+
+    auto renderWithBlur = [&](bool enabled, float strength) {
+        auto target = Texture(Descriptor(128, 72, DXGI_FORMAT_R8G8B8A8_UNORM));
+        D3D11_TEXTURE2D_DESC targetDesc{};
+        target->GetDesc(&targetDesc);
+        vr_desktop_mirror::RotationSmootherState smoother{};
+        vr_desktop_mirror::ShaderConstants constants{};
+        vr_desktop_mirror::FrustumResult frustum{};
+        const float coverHalfX = std::atan(1.376f);
+        const float coverHalfY = std::atan(1.428f);
+        int64_t t = 1'000'000'000;
+        const vr_desktop_mirror::ViewerParams params{0, 55.0f, 0.0f, false, enabled, strength};
+        for (int i = 0; i < 20; ++i)
+        {
+            const float yaw = static_cast<float>(i) * 2.0f * vr_desktop_mirror::kDegToRad;
+            vr_desktop_mirror::StepDesktopViewer(
+                smoother, t, 1, vr_desktop_mirror::FromYawPitchRoll(yaw, 0.0f, 0.0f),
+                coverHalfX, coverHalfY, 128, 72, params, constants, frustum);
+            t += 11'111'111;
+        }
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                target.Get(), targetDesc, constants),
+              "DrawDesktopViewer renders motion blur pass");
+        return Pixels(target.Get());
+    };
+
+    const auto pxOff = renderWithBlur(false, 1.0f);
+    const auto pxLow = renderWithBlur(true, 0.25f);
+    const auto pxHigh = renderWithBlur(true, 1.0f);
+
+    auto redAt = [](const std::vector<uint32_t>& px, UINT x, UINT y) -> int {
+        return static_cast<int>(px[static_cast<size_t>(y) * 128u + x] & 255u);
+    };
+    auto countTransitionCols = [&](const std::vector<uint32_t>& px) {
+        int count = 0;
+        for (UINT x = 0; x < 128; ++x)
+        {
+            const int r = redAt(px, x, 36);
+            if (r >= 8 && r <= 247)
+                ++count;
+        }
+        return count;
+    };
+
+    const int colsOff = countTransitionCols(pxOff);
+    const int colsLow = countTransitionCols(pxLow);
+    const int colsHigh = countTransitionCols(pxHigh);
+    Check(redAt(pxOff, 60, 36) <= 2 && redAt(pxOff, 67, 36) >= 253,
+          "Blur off keeps crisp vertical edge without smearing");
+    Check(colsLow > colsOff && colsHigh > colsLow,
+          "Motion blur widens seam smoothly and scales with blur strength slider");
+    Check(redAt(pxHigh, 59, 36) >= redAt(pxOff, 59, 36) &&
+              redAt(pxHigh, 68, 36) <= redAt(pxOff, 68, 36),
+          "High blur blends symmetrically across vertical step edge");
+    Check(redAt(pxHigh, 0, 36) <= 2 && redAt(pxHigh, 127, 36) >= 253,
+          "Side image boundaries keep valid clamped image color without black borders");
+}
+
+void TestSixteenByNineViewportAndLetterbox()
+{
+    const uint32_t fillColor = 0xff336699u;
+    auto stereo = Texture(Descriptor(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, 2));
+    PaintSlice(stereo.Get(), 64, 64, 0, fillColor);
+    PaintSlice(stereo.Get(), 64, 64, 1, fillColor);
+    Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM), "capture eye for 16:9 viewport");
+
+    const float coverHalf = std::atan(1.0f);
+    vr_desktop_mirror::RotationSmootherState smoother{};
+    vr_desktop_mirror::ShaderConstants constants{};
+    vr_desktop_mirror::FrustumResult frustum{};
+
+    // Square window -> vertical letterbox bars in 64x64 target.
+    {
+        auto squareTarget = Texture(Descriptor(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM));
+        D3D11_TEXTURE2D_DESC td{};
+        squareTarget->GetDesc(&td);
+        vr_desktop_mirror::TargetViewport vp{};
+        Check(vr_desktop_mirror::ComputeTargetViewport(64, 64, 64, 64, true, vp) && vp.letterboxed,
+              "64x64 computes letterboxed 16:9 viewport");
+        Check(vr_desktop_mirror::StepDesktopViewer(
+                  smoother, 1'000'000'000, 1, {}, coverHalf, coverHalf,
+                  vp.frustumWidth, vp.frustumHeight, {0, 90.0f, 0.0f, false}, constants, frustum),
+              "step viewer for 16:9 letterbox");
+        const D3D11_VIEWPORT d3dVp{vp.left, vp.top, vp.width, vp.height, 0.0f, 1.0f};
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                squareTarget.Get(), td, constants, &d3dVp, vp.letterboxed),
+              "draw 16:9 letterbox pass");
+        const auto px = Pixels(squareTarget.Get());
+        Check(px[2u * 64u + 32u] == 0xff000000u && px[61u * 64u + 32u] == 0xff000000u &&
+                  px[32u * 64u + 32u] == fillColor,
+              "Square target has clean black letterbox bars and solid 16:9 center");
+    }
+
+    // Ultrawide window -> horizontal pillarbox bars in 128x36 target.
+    {
+        auto wideTarget = Texture(Descriptor(128, 36, DXGI_FORMAT_R8G8B8A8_UNORM));
+        D3D11_TEXTURE2D_DESC td{};
+        wideTarget->GetDesc(&td);
+        vr_desktop_mirror::TargetViewport vp{};
+        Check(vr_desktop_mirror::ComputeTargetViewport(128, 36, 128, 36, true, vp) && vp.letterboxed,
+              "128x36 computes pillarboxed 16:9 viewport");
+        Check(vr_desktop_mirror::StepDesktopViewer(
+                  smoother, 1'016'666'666, 1, {}, coverHalf, coverHalf,
+                  vp.frustumWidth, vp.frustumHeight, {0, 90.0f, 0.0f, false}, constants, frustum),
+              "step viewer for 16:9 pillarbox");
+        const D3D11_VIEWPORT d3dVp{vp.left, vp.top, vp.width, vp.height, 0.0f, 1.0f};
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                wideTarget.Get(), td, constants, &d3dVp, vp.letterboxed),
+              "draw 16:9 pillarbox pass");
+        const auto px = Pixels(wideTarget.Get());
+        Check(px[18u * 128u + 2u] == 0xff000000u && px[18u * 128u + 125u] == 0xff000000u &&
+                  px[18u * 128u + 64u] == fillColor,
+              "Ultrawide target has clean black pillarbox bars and solid 16:9 center");
+    }
+}
 } // namespace
 
 int main()
@@ -440,6 +566,8 @@ int main()
     TestLeftRightSliceCaptureAndSrgbPaths();
     TestFovZoomAndRotatedProjection();
     TestStateAndLifetime();
+    TestMotionBlurShaderPath();
+    TestSixteenByNineViewportAndLetterbox();
 
     context->ClearState();
     ReleaseDesktopViewerResources();

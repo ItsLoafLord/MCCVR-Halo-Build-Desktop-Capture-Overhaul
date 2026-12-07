@@ -99,6 +99,11 @@ bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg)
     effectiveHfovDeg = maxCoverHfovDeg = 0.0f;
     return false;
 }
+bool VR_GetDesktopSpectatorOutputSize(unsigned& width, unsigned& height)
+{
+    width = height = 0;
+    return false;
+}
 bool VR_HolsterCaptureArmed() noexcept { return false; }
 bool VR_IsPausePresentation() { return false; }
 bool VR_IsScopeActive() { return false; }

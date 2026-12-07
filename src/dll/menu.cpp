@@ -3992,9 +3992,56 @@ namespace
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Cancels head roll to keep the monitor horizon level within the eye's available margin, "
                               "without black corners. Live.");
+        changed |= ImGui::Checkbox("16:9 recording framing", &g_config.desktop_mirror_aspect_16_9);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Frames the monitor mirror at exact 16:9 (adds black bars on non-16:9 windows) without "
+                              "changing your headset view. 1080p / 2K / 4K viewer modes are always natively 16:9. Live.");
         {
+            static constexpr const char* kViewerResolutionItems[] = {
+                "Match MCC window",
+                "1080p (1920x1080)",
+                "2K (2560x1440)",
+                "4K (3840x2160)",
+            };
+            changed |= Combo("Viewer resolution", &g_config.desktop_mirror_resolution,
+                             kViewerResolutionItems, 4);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Select an independent 16:9 output resolution for OBS / video capture.\n"
+                                  "1080p, 2K, and 4K open a separate \"Halo MCC VR - Spectator View\" window at that "
+                                  "exact resolution without changing your headset resolution or VSync pacing. Live.");
+        }
+        changed |= ImGui::Checkbox("Motion blur (viewer only)", &g_config.desktop_mirror_motion_blur);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Adds smooth rotational shutter motion blur to the desktop viewer only.\n"
+                              "Never applied to the headset eyes and snaps cleanly on turns/cuts. Live.");
+        ImGui::BeginDisabled(!g_config.desktop_mirror_motion_blur);
+        {
+            float blurPct = g_config.desktop_mirror_motion_blur_strength * 100.0f;
+            if (vr_menu::SliderFloat("Motion blur strength", &blurPct, 0.0f, 100.0f, "%.0f%%"))
+            {
+                g_config.desktop_mirror_motion_blur_strength = std::clamp(
+                    blurPct * 0.01f,
+                    vr_desktop_mirror::kMotionBlurMin,
+                    vr_desktop_mirror::kMotionBlurMax);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Adjusts shutter-blur intensity for the desktop viewer only (0% to 100%). "
+                                  "Zero effect on headset rendering. Live.");
+        }
+        ImGui::EndDisabled();
+        {
+            unsigned specW = 0, specH = 0;
+            const bool hasSpec = VR_GetDesktopSpectatorOutputSize(specW, specH);
             float effFov = 0.0f, maxFov = 0.0f;
-            if (VR_GetDesktopMirrorReadout(effFov, maxFov))
+            const bool hasFov = VR_GetDesktopMirrorReadout(effFov, maxFov);
+            if (hasSpec && hasFov)
+                ImGui::TextDisabled(
+                    "Spectator window: %ux%u (16:9, independent of HMD) | %.0f deg horizontal (cover limit %.0f deg)",
+                    specW, specH, effFov, maxFov);
+            else if (hasSpec)
+                ImGui::TextDisabled("Spectator window: %ux%u (16:9, independent of HMD)", specW, specH);
+            else if (hasFov)
                 ImGui::TextDisabled("Active view: %.0f deg horizontal (cover limit %.0f deg)", effFov, maxFov);
         }
         ImGui::EndDisabled();
