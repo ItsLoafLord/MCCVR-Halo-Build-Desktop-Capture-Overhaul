@@ -1599,6 +1599,7 @@ struct Config
     bool desktop_mirror = true;
     int desktop_mirror_eye = 0;                // 0 = Left eye, 1 = Right eye
     float desktop_mirror_fov = 90.0f;          // Horizontal FOV in degrees (50..120, clamped to eye cover)
+    float desktop_mirror_vertical_framing_percent = 0.0f; // Positive looks higher within the rendered eye.
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)

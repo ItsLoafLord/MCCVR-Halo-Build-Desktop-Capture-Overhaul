@@ -524,6 +524,8 @@ static void Clamp()
     g_config.desktop_mirror_fov = std::isfinite(g_config.desktop_mirror_fov)
         ? std::clamp(g_config.desktop_mirror_fov, vr_desktop_mirror::kFovMinDeg, vr_desktop_mirror::kFovMaxDeg)
         : vr_desktop_mirror::kFovDefaultDeg;
+    g_config.desktop_mirror_vertical_framing_percent =
+        vr_desktop_mirror::ClampVerticalFramingPercent(g_config.desktop_mirror_vertical_framing_percent);
     g_config.desktop_mirror_smoothing = std::isfinite(g_config.desktop_mirror_smoothing)
         ? std::clamp(g_config.desktop_mirror_smoothing, vr_desktop_mirror::kSmoothingMin,
                      vr_desktop_mirror::kSmoothingMax)
@@ -2029,6 +2031,11 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key, "desktop_mirror_fov"))
         {
             ParseFloatSetting(key, val, g_config.desktop_mirror_fov);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_vertical_framing_percent"))
+        {
+            ParseFloatSetting(key, val, g_config.desktop_mirror_vertical_framing_percent);
             continue;
         }
         if (!strcmp(key, "desktop_mirror_smoothing"))
@@ -3783,6 +3790,8 @@ void ConfigSave()
     fprintf(f, "# automatically clamped to the eye's rendered frustum). (default %.1f)\n",
             d.desktop_mirror_fov);
     fprintf(f, "desktop_mirror_fov = %.2f\n\n", g_config.desktop_mirror_fov);
+    fprintf(f, "# Desktop crop shift as a percentage of frame height. Positive looks up, negative looks down.\n"
+               "desktop_mirror_vertical_framing_percent = %.2f\n\n", g_config.desktop_mirror_vertical_framing_percent);
     fprintf(f, "# Desktop spectator camera rotation smoothing strength (0.00 = off, 1.00 = max).\n");
     fprintf(f, "# Uses only the eye's rendered margin so no black borders appear. (default %.2f)\n",
             d.desktop_mirror_smoothing);

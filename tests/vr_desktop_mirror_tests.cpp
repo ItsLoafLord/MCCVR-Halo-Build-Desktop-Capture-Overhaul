@@ -523,6 +523,68 @@ void TestMotionBlur()
     }
 }
 
+void TestVerticalFraming()
+{
+    using namespace vr_desktop_mirror;
+    const float coverX = std::atan(1.35f), coverY = std::atan(1.15f);
+    RotationSmootherState state{};
+    FrustumResult f{};
+    ShaderConstants c{};
+    ViewerParams params{0, 65.0f, 0.0f, false, true, 1.0f};
+    int64_t time = 1'000'000'000;
+    auto step = [&](float framing) {
+        params.verticalFramingPercent = framing;
+        time += 11'111'111;
+        return StepDesktopViewer(state, time, 1, {}, coverX, coverY, 1920, 1080, params, c, f);
+    };
+    float u = 0.0f, v = 0.0f;
+    Check(step(0.0f) && ProjectDesktopUv(c, 0.5f, 0.5f, u, v) && Near(v, 0.5f),
+          "Zero vertical framing keeps the crop centered");
+    const float horizontalFov = f.effectiveHorizontalFovDeg;
+    const float verticalFov = f.effectiveVerticalFovDeg;
+    Check(step(12.0f) && ProjectDesktopUv(c, 0.5f, 0.5f, u, v) && Near(u, 0.5f) && v < 0.5f &&
+              c.blurParams[0] == 0.0f,
+          "Positive framing moves the crop up without generating camera blur");
+    Check(step(-12.0f) && ProjectDesktopUv(c, 0.5f, 0.5f, u, v) && Near(u, 0.5f) && v > 0.5f,
+          "Negative framing moves the crop down");
+    Check(Near(f.effectiveHorizontalFovDeg, horizontalFov) && Near(f.effectiveVerticalFovDeg, verticalFov),
+          "Changing vertical framing does not change the FOV");
+
+    // Under an existing smoothed/leveled projection the shifted view must
+    // equal sampling that same view at a vertically translated coordinate.
+    // A pitch rotation cannot satisfy this across the whole view.
+    const Quat tilted = FromYawPitchRoll(0.04f, 0.03f, -0.1f);
+    params.smoothing = 0.6f;
+    params.levelHorizon = true;
+    params.verticalFramingPercent = 0.0f;
+    auto centeredState = state;
+    ShaderConstants centered{};
+    StepDesktopViewer(centeredState, time + 11'111'111, 1, tilted, coverX, coverY,
+                      1920, 1080, params, centered, f);
+    params.verticalFramingPercent = 12.0f;
+    StepDesktopViewer(state, time + 11'111'111, 1, tilted, coverX, coverY,
+                      1920, 1080, params, c, f);
+    Check(Near(c.rotRow0[3], 0.12f), "The available cover admits the full requested offset");
+    for (const float x : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f})
+        for (const float y : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f})
+        {
+            float expectedU = 0.0f, expectedV = 0.0f;
+            Check(ProjectDesktopUv(centered, x, y - 0.12f, expectedU, expectedV) &&
+                  ProjectDesktopUv(c, x, y, u, v) && Near(u, expectedU) && Near(v, expectedV),
+                  "The framing slider translates the projected image without warping it");
+        }
+    time += 11'111'111;
+    params.horizontalFovDeg = 120.0f;
+    for (const float offset : {-kVerticalFramingMaxPercent, kVerticalFramingMaxPercent})
+    {
+        Check(step(offset), "Maximum FOV admits a bounded vertical offset");
+        for (const float x : {0.0f, 1.0f})
+            for (const float y : {0.0f, 1.0f})
+                Check(ProjectDesktopUv(c, x, y, u, v) && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f,
+                      "Vertical framing never samples past the rendered eye");
+    }
+}
+
 void TestComposedFrameMotionBlur()
 {
     using namespace vr_desktop_mirror;
@@ -666,6 +728,7 @@ int main()
     TestAngleBetween();
     TestStepDesktopViewerBehavior();
     TestMotionBlur();
+    TestVerticalFraming();
     TestComposedFrameMotionBlur();
     TestExhaustiveNoBlackBorders();
     if (!g_failures)

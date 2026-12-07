@@ -21315,6 +21315,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             }
                             else
                             {
+                                viewerParams.verticalFramingPercent = g_config.desktop_mirror_vertical_framing_percent;
                                 viewerParams.smoothing = g_config.desktop_mirror_smoothing;
                                 viewerParams.levelHorizon = g_config.desktop_mirror_level_horizon;
                                 viewerParams.motionBlur = g_config.desktop_mirror_motion_blur;

@@ -248,13 +248,16 @@ void TestFovZoomAndRotatedProjection()
     const vr_desktop_mirror::Quat q1 = vr_desktop_mirror::FromYawPitchRoll(5.0f * vr_desktop_mirror::kDegToRad, 0.0f, 0.0f);
     vr_desktop_mirror::StepDesktopViewer(smoother, 1'000'000'000, 1, q0, coverHalf, coverHalf,
                                          64, 36, {0, 60.0f, 0.8f, false}, constants, frustum);
+    vr_desktop_mirror::ViewerParams params{0, 60.0f, 0.8f, false};
+    params.verticalFramingPercent = 12.0f;
     vr_desktop_mirror::StepDesktopViewer(smoother, 1'011'111'111, 1, q1, coverHalf, coverHalf,
-                                         64, 36, {0, 60.0f, 0.8f, false}, constants, frustum);
+                                         64, 36, params, constants, frustum);
+    Check(constants.rotRow0[3] > 0.1f, "vertical framing provides a real offset to the shader");
 
     Check(CaptureDesktopViewerEyeSlice(stereo.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM) &&
               DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                                 target.Get(), targetDesc, constants),
-          "zoomed and rotated reprojection renders");
+          "zoomed, rotated, and shifted reprojection renders");
 
     const auto output = Pixels(target.Get());
     bool matchesCpuProjection = output.size() == 64u * 36u;

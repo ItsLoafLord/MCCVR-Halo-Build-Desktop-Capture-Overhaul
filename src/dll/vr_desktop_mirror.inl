@@ -313,6 +313,7 @@ float4 SampleCurrentViewer(float2 uv)
 }
 float4 SampleViewer(float2 uv)
 {
+    uv.y -= rotRow0.w;
     float4 color = SampleCurrentViewer(uv);
     [branch]
     if (historyRow2.w <= 0.0)

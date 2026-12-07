@@ -87,6 +87,7 @@ int main()
     g_config.desktop_mirror = false;
     g_config.desktop_mirror_eye = 1;
     g_config.desktop_mirror_fov = 72.5f;
+    g_config.desktop_mirror_vertical_framing_percent = -6.25f;
     g_config.desktop_mirror_smoothing = 0.45f;
     g_config.desktop_mirror_level_horizon = true;
     g_config.desktop_mirror_aspect_16_9 = true;
@@ -150,6 +151,9 @@ int main()
     Check(g_config.desktop_mirror_eye == 1, "desktop_mirror_eye is remembered");
     Check(g_config.desktop_mirror_fov > 72.4f && g_config.desktop_mirror_fov < 72.6f,
           "desktop_mirror_fov is remembered");
+    Check(g_config.desktop_mirror_vertical_framing_percent > -6.26f &&
+          g_config.desktop_mirror_vertical_framing_percent < -6.24f,
+          "desktop_mirror_vertical_framing_percent is remembered");
     Check(g_config.desktop_mirror_smoothing > 0.44f && g_config.desktop_mirror_smoothing < 0.46f,
           "desktop_mirror_smoothing is remembered");
     Check(g_config.desktop_mirror_level_horizon, "desktop_mirror_level_horizon is remembered");

@@ -61,6 +61,7 @@ inline constexpr float kFovDefaultDeg = 90.0f;
 inline constexpr float kSmoothingMin = 0.0f;
 inline constexpr float kSmoothingMax = 1.0f;
 inline constexpr float kSmoothingDefault = 0.0f;
+inline constexpr float kVerticalFramingMaxPercent = 25.0f;
 inline constexpr float kMotionBlurMin = 0.0f;
 inline constexpr float kMotionBlurMax = 1.0f;
 inline constexpr float kMotionBlurDefault = 0.5f;
@@ -405,7 +406,13 @@ struct ViewerParams
     bool levelHorizon = false;
     bool motionBlur = false;
     float motionBlurStrength = kMotionBlurDefault;
+    float verticalFramingPercent = 0.0f;
 };
+
+inline float ClampVerticalFramingPercent(float percent) noexcept
+{
+    return std::isfinite(percent) ? Clamp(percent, -kVerticalFramingMaxPercent, kVerticalFramingMaxPercent) : 0.0f;
+}
 
 struct FrustumResult
 {
@@ -467,7 +474,8 @@ inline bool ComputeDesktopFrustum(float coverHalfXRad, float coverHalfYRad, long
     return out.valid;
 }
 
-inline bool FitsInCover(const Quat& qRel, float outTanX, float outTanY, float coverTanX, float coverTanY) noexcept
+inline bool FitsInCover(const Quat& qRel, float outTanX, float outTanY, float coverTanX, float coverTanY,
+                        float verticalOffsetUv = 0.0f) noexcept
 {
     if (!IsFiniteQuat(qRel) || !(outTanX > 0.0f) || !(outTanY > 0.0f) ||
         !(coverTanX > 0.0f) || !(coverTanY > 0.0f))
@@ -475,11 +483,13 @@ inline bool FitsInCover(const Quat& qRel, float outTanX, float outTanY, float co
     const float safeTanX = coverTanX * kCoverSafetyScale;
     const float safeTanY = coverTanY * kCoverSafetyScale;
     const Quat n = Normalize(qRel);
+    const float top = ((0.5f + verticalOffsetUv) * 2.0f) * outTanY;
+    const float bottom = ((-0.5f + verticalOffsetUv) * 2.0f) * outTanY;
     const Vec3 corners[4] = {
-        {-outTanX, +outTanY, -1.0f},
-        {+outTanX, +outTanY, -1.0f},
-        {-outTanX, -outTanY, -1.0f},
-        {+outTanX, -outTanY, -1.0f},
+        {-outTanX, top, -1.0f},
+        {+outTanX, top, -1.0f},
+        {-outTanX, bottom, -1.0f},
+        {+outTanX, bottom, -1.0f},
     };
     for (const Vec3& c : corners)
     {
@@ -491,6 +501,30 @@ inline bool FitsInCover(const Quat& qRel, float outTanX, float outTanY, float co
             return false;
     }
     return true;
+}
+
+inline float FitVerticalFraming(const Quat& view, const FrustumResult& frustum, float percent) noexcept
+{
+    const float requested = ClampVerticalFramingPercent(percent) * 0.01f;
+    if (requested == 0.0f)
+        return 0.0f;
+    const auto fits = [&](float offset) {
+        return FitsInCover(view, frustum.outTanX, frustum.outTanY,
+                           frustum.coverTanX, frustum.coverTanY, offset);
+    };
+    if (fits(requested))
+        return requested;
+    float safe = 0.0f;
+    float outside = 1.0f;
+    for (int i = 0; i < 16; ++i)
+    {
+        const float fraction = (safe + outside) * 0.5f;
+        if (fits(fraction * requested))
+            safe = fraction;
+        else
+            outside = fraction;
+    }
+    return safe * requested;
 }
 
 inline Quat ClampRelativeRotationToCover(const Quat& baseQ, const Quat& desiredQ, float outTanX, float outTanY,
@@ -556,7 +590,7 @@ inline Quat ClampRelativeSmooth1D(const Quat& qRel, float outTanX, float outTanY
 
 struct alignas(16) ShaderConstants
 {
-    float rotRow0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float rotRow0[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w = vertical crop shift in viewer UV
     float rotRow1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float rotRow2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float frustum[4] = {1.0f, 1.0f, 0.5f, 0.5f}; // {outTanX, outTanY, 0.5/coverTanX, 0.5/coverTanY}
@@ -687,6 +721,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     }
 
     writeBaseConstants(qRelFinal);
+    outConstants.rotRow0[3] = FitVerticalFraming(qRelFinal, outFrustum, params.verticalFramingPercent);
 
     const Quat qViewCurrent = Normalize(Mul(qActual, qRelFinal));
     const float blurStrength = std::isfinite(params.motionBlurStrength)
@@ -799,7 +834,7 @@ inline bool ProjectDesktopUvRows(const float r0[4], const float r1[4], const flo
 
 inline bool ProjectDesktopUv(const ShaderConstants& c, float u, float v, float& eyeU, float& eyeV) noexcept
 {
-    return ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v, eyeU, eyeV);
+    return ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v - c.rotRow0[3], eyeU, eyeV);
 }
 
 inline bool ProjectDesktopBlurHalfDeltaUv(const ShaderConstants& c, float u, float v,
@@ -809,6 +844,7 @@ inline bool ProjectDesktopBlurHalfDeltaUv(const ShaderConstants& c, float u, flo
     dv = 0.0f;
     if (!(c.blurParams[0] > 0.5f))
         return true;
+    v -= c.rotRow0[3];
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     if (!ProjectDesktopUvRows(c.rotRow0, c.rotRow1, c.rotRow2, c.frustum, u, v, u0, v0) ||
         !ProjectDesktopUvRows(c.blurRow0, c.blurRow1, c.blurRow2, c.frustum, u, v, u1, v1))

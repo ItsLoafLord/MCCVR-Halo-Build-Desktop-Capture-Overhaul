@@ -4010,6 +4010,11 @@ namespace
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Horizontal field of view for the desktop window.\nUses the eye's already-rendered "
                               "symmetric cover at zero extra GPU cost and automatically clamps to avoid black borders. Live.");
+        changed |= vr_menu::SliderFloat("Vertical framing", &g_config.desktop_mirror_vertical_framing_percent,
+            -vr_desktop_mirror::kVerticalFramingMaxPercent, vr_desktop_mirror::kVerticalFramingMaxPercent, "%+.0f%%");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Shift the desktop crop vertically by a percentage of the frame height. Zero centers it.\n"
+                              "A narrower Desktop FOV gives you more room to adjust. The headset view stays the same.");
         {
             float smoothPct = g_config.desktop_mirror_smoothing * 100.0f;
             if (vr_menu::SliderFloat("Rotation smoothing", &smoothPct, 0.0f, 100.0f, "%.0f%%"))
