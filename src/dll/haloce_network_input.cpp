@@ -135,13 +135,13 @@ bool Adapt(const void* source,PlayerAction* output) noexcept
     PlayerAction before{},candidate{};Vec3 direction=aim.forward;
     if (player.onFoot)
     {
-        float throwDir[3]{};
-        Vec3 throwWorld{};
-        if (Game_GetGrenadeThrowAimOverride(
-                GameTitle::HaloCE, frame.tracking.generation, GetTickCount64(), throwDir) &&
-            TrackingDirectionToWorld(frame, throwDir, throwWorld))
+        float actionDir[3]{};
+        Vec3 actionWorld{};
+        if (Game_GetActionAimOverride(
+                GameTitle::HaloCE, frame.tracking.generation, GetTickCount64(), actionDir) &&
+            TrackingDirectionToWorld(frame, actionDir, actionWorld))
         {
-            direction = throwWorld;
+            direction = actionWorld;
         }
     }
     Vec3 basis[3]{{1,0,0},{0,1,0},{0,0,1}};

@@ -1319,6 +1319,8 @@ void ConfigLoad(const wchar_t* path)
         }
         if(bloomChoiceKey) continue;
         if(!strcmp(key,"vr_action_mapping")) {g_config.vr_action_mapping=atoi(val)!=0;continue;}
+        if(!strcmp(key,"head_aim_melee")) {ParseBoolSetting(key,val,g_config.head_aim_melee);continue;}
+        if(!strcmp(key,"head_aim_equipment")) {ParseBoolSetting(key,val,g_config.head_aim_equipment);continue;}
         if(!strcmp(key,"gesture_melee_speed")) {ParseFloatSetting(key,val,g_config.gesture_melee_speed);continue;}
         if(!strcmp(key,"gesture_melee_extension")) {ParseFloatSetting(key,val,g_config.gesture_melee_extension);continue;}
         if(!strcmp(key,"gesture_melee_travel")) {ParseFloatSetting(key,val,g_config.gesture_melee_travel);continue;}
@@ -4300,6 +4302,9 @@ void ConfigSave()
                "gesture_melee_aim_ramp_ms = %d\n",
             g_config.gesture_melee_off_hand ? 1 : 0, g_config.gesture_melee_directional ? 1 : 0,
             g_config.gesture_melee_aim_hold_ms, g_config.gesture_melee_aim_ramp_ms);
+    fprintf(f, "# Aim native melee or equipment with the headset during that action. 1 = on, 0 = off.\n"
+               "head_aim_melee = %d\nhead_aim_equipment = %d\n",
+            g_config.head_aim_melee ? 1 : 0, g_config.head_aim_equipment ? 1 : 0);
     fprintf(f, "# File only. How long the press is held and the time between swings, in ms (default %d, %d); no swing this\n"
                "# soon after a reload or holster gesture, ms (default %d); velocity smoothing, ms (default %.0f); faster\n"
                "# than this m/s or further than this m is tracking jumping (default %.1f, %.2f); read the hands after\n"

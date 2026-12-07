@@ -539,6 +539,10 @@ void Game_SetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
 void Game_ClearGrenadeThrowAimOverride() noexcept;
 bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
     uint64_t nowMs, float outTrackingDir[3]) noexcept;
+void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
+                              bool suppressed) noexcept;
+bool Game_GetActionAimOverride(GameTitle title, uint32_t generation,
+                              uint64_t nowMs, float outTrackingDir[3]) noexcept;
 // 3CR/3CX fold-in: the live Halo 4 CUI canvas values the visible-pass hide
 // last recorded - the positive base half-height (baseY) and the hide shift
 // 4*|baseX|. Returns false until a hide has run (callers then keep the

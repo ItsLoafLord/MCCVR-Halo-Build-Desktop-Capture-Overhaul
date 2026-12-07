@@ -4325,21 +4325,21 @@ namespace
         {
             return false;
         }
-        float grenadeThrowDir[3]{};
+        float actionDir[3]{};
         if (allowConverged &&
-            Game_GetGrenadeThrowAimOverride(
-                GameTitle::Halo2, generation, GetTickCount64(), grenadeThrowDir))
+            Game_GetActionAimOverride(
+                GameTitle::Halo2, generation, GetTickCount64(), actionDir))
         {
-            float throwQuat[4]{};
-            Halo2CameraBasis throwCarrier{};
-            if (grenade_throw::QuatFromForward(grenadeThrowDir, throwQuat) &&
+            float actionQuat[4]{};
+            Halo2CameraBasis actionCarrier{};
+            if (grenade_throw::QuatFromForward(actionDir, actionQuat) &&
                 Halo2BuildStableControllerCarrier(
                     Halo2ControllerReference(publication), publication.referenceOrientation,
-                    publication.referencePosition, throwQuat,
+                    publication.referencePosition, actionQuat,
                     publication.snapshot.headPosition, Game_GetWorldScale(),
-                    0.0f, 0.0f, 0.0f, throwCarrier))
+                    0.0f, 0.0f, 0.0f, actionCarrier))
             {
-                std::memcpy(direction, throwCarrier.forward, sizeof(throwCarrier.forward));
+                std::memcpy(direction, actionCarrier.forward, sizeof(actionCarrier.forward));
                 return true;
             }
         }

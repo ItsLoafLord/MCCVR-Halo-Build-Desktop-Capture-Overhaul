@@ -12,8 +12,17 @@ BOOL WINAPI Release(HMODULE) { return TRUE; }
 #include "../src/dll/haloce_network_input.cpp"
 #undef GetModuleHandleExW
 #undef FreeLibrary
-// Grenade throw aim override (game.cpp) is not linked here.
-bool Game_GetGrenadeThrowAimOverride(GameTitle, uint32_t, uint64_t, float[3]) noexcept { return false; }
+// The shared action aim publication (game.cpp) is not linked here.
+static bool actionAimActive = false;
+bool Game_GetActionAimOverride(GameTitle title, uint32_t generation, uint64_t, float out[3]) noexcept
+{
+    if (!actionAimActive || title != GameTitle::HaloCE || generation != 7)
+        return false;
+    out[0] = 0.0f;
+    out[1] = 0.0f;
+    out[2] = -1.0f;
+    return true;
+}
 
 namespace {
 unsigned failures{},calls{},ownerReads{},removes{},unwinds{};
@@ -49,6 +58,7 @@ void Endpoint(uint32_t rva,uintptr_t service)
 const void* Source() { return reinterpret_cast<void*>(control+0x14+player.inputUser*0x58); }
 void Reset()
 {
+    actionAimActive = false;
     moduleBase=image;generation=testGeneration=7;testTitle=GameTitle::HaloCE;
     active=ready=true;retiring=enabled=false;target=nullptr;retained=nullptr;
     original=reinterpret_cast<void*>(&Native);callbacks=0;ownerReads=0;
@@ -151,6 +161,17 @@ int main(int argc,char** argv)
             Check(std::memcmp(out.data()+0xc,before.data()+0xc,12)==0,"vehicle throttle byte-identical");
         }
     PlayerAction result{};
+    {
+        Reset();
+        actionAimActive = true;
+        const float headForward[]{0.0f, 0.0f, -1.0f};
+        Vec3 headWorld{};
+        PlayerAction expected{};
+        Check(TrackingDirectionToWorld(context, headForward, headWorld) &&
+              BuildNetworkAction(seed, headWorld, true, expected), "fixture head direction is writable");
+        ActionBody(Source(), &result, moduleBase + 0xa9988d);
+        Check(result == expected, "on-foot network action uses the shared head direction");
+    }
     for(int mode:{0,1,2,3,4,-1}) {
         Reset();Put(image+contract::network_input::connection_type,int16_t(mode));
         const auto n=calls;ActionBody(Source(),&result,moduleBase+0xa9988d);

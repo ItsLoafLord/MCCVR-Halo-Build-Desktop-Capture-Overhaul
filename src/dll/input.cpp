@@ -110,6 +110,7 @@ namespace
             g_zoomInputDown.store(false,std::memory_order_relaxed);
         }
         SuspendGrenadeThrowGesture();
+        Game_UpdateHeadActionAim(GameTitle::None, 0, false, false, true);
     }
     // The actions a game has none of (vr_mapping::PollOptions::absent).
     uint32_t AbsentActions(GameTitle title) noexcept
@@ -1276,9 +1277,6 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             ~(pad.weaponDualReloadPulse?(1u<<vr_mapping::Reload):0u);
         const uint32_t gestureActions=((heldButtons|gestureMelee)>>18)|
             manual_weapon_input::Gestures(pad.weaponButtons,pad.weaponReloadBinding,pad.weaponSwitchBinding);
-        if(semanticMode||blockedWeaponActions||(currentTitle==GameTitle::Halo3&&g_config.two_handed_aim)) NativeVrActions_Publish(state,currentTitle,inputNow,
-            manual_weapon_input::Publish(semanticMode?routedActions.published:0u,gestureActions,blockedWeaponActions),
-            directActions,blockedWeaponActions,extraPublished,extraServed);
         btn |= static_cast<WORD>(gestureMelee & 0xFFFF);
         btn |= static_cast<WORD>(pad.weaponButtons & 0xFFFF);
         state->Gamepad.wButtons = btn;
@@ -1486,6 +1484,29 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             state->Gamepad.sThumbLX = ToRawMenuStick(pad.moveX);
             state->Gamepad.sThumbLY = ToRawMenuStick(pad.moveY);
         }
+
+        if (g_config.head_aim_melee || g_config.head_aim_equipment)
+        {
+            vr_mapping::Transports layout = gameLayout;
+            if (!gameLayoutKnown)
+                (void)Game_ReadVrActionBindings(layout, inputNow);
+            const uint32_t fed = uint32_t(state->Gamepad.wButtons) |
+                (state->Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? 1u << 16 : 0u) |
+                (state->Gamepad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? 1u << 17 : 0u);
+            const auto down = [&](vr_mapping::Action action) {
+                return semanticActions.Has(action) || (fed & layout[action]) != 0;
+            };
+            const bool suppressed = !gameplayMode || inputMode != RuntimeMode::Gameplay ||
+                grenadeSeated || forgeMonitor || !VR_IsStereoEnabled() || !Game_IsHeadTracking() ||
+                VR_IsPausePresentation() || VR_IsPausePresentationTarget() || VR_IsCutsceneTheaterActive() ||
+                down(vr_mapping::Fire) || down(vr_mapping::Grenade);
+            Game_UpdateHeadActionAim(currentTitle, inputNow, down(vr_mapping::Melee) || gestureMelee != 0,
+                                     down(vr_mapping::Equipment), suppressed);
+        }
+        if (semanticMode || blockedWeaponActions || (currentTitle == GameTitle::Halo3 && g_config.two_handed_aim))
+            NativeVrActions_Publish(state, currentTitle, inputNow,
+                manual_weapon_input::Publish(semanticMode ? routedActions.published : 0u, gestureActions, blockedWeaponActions),
+                directActions, blockedWeaponActions, extraPublished, extraServed);
 
         // Right stick: hand-steered aim when active; otherwise pass the raw
         // stick through (classic stick aiming, and it does nothing in menus).

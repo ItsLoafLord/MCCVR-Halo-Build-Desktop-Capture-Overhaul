@@ -3426,6 +3426,9 @@ namespace
         {
         if (SectionHeader("Melee##section", ImGuiTreeNodeFlags_None))
         {
+        changed |= ImGui::Checkbox("Aim melee with your head", &g_config.head_aim_melee);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Aim the melee button and gesture-triggered melee where you look. Physical contact melee still strikes where your hand makes contact.");
         changed |= ImGui::Checkbox("True physical melee (experimental)",
                                    &g_config.physical_melee);
         SingleplayerOnly("In co-op, a swing presses the game's melee instead, automatically.");
@@ -3454,11 +3457,13 @@ namespace
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Stands down while that hand is on the gun, reloading or at its pouch.");
             SettingGap();
+            ImGui::BeginDisabled(g_config.head_aim_melee);
             changed |= ImGui::Checkbox("Strike along the swing", &g_config.gesture_melee_directional);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Your aim follows the swing for a moment, so the lunge goes where you punched.\n"
                                   "Off: it goes where the gun points. Halo 3, ODST and Reach; Halo 2 and Halo 4\n"
                                   "aim with your head on foot, so there the lunge goes where you look.");
+            ImGui::EndDisabled();
             SettingGap();
             {
             SettingGroup punchDetection("Gesture punch detection", SettingGroup::kNameOnly);
@@ -3477,6 +3482,12 @@ namespace
                                 "An off-hand chop barely extends, so its travel counts instead. 0 turns that off.");
             }
         }
+        }
+        if (SectionHeader("Equipment and armor abilities##section", ImGuiTreeNodeFlags_None))
+        {
+            changed |= ImGui::Checkbox("Aim equipment with your head", &g_config.head_aim_equipment);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Aim equipment or armor abilities where you look in Halo 3, Reach, and Halo 4.");
         }
         if (SectionHeader("Grenade throw gesture##section", ImGuiTreeNodeFlags_None))
         {

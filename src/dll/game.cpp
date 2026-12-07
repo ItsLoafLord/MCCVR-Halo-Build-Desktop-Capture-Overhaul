@@ -439,6 +439,7 @@ bool Halo4Type13LogInstall(uintptr_t base, size_t size, uint32_t generation);
 #include "../common/scope_logic.h"
 #include "../common/two_hand_ik_logic.h"
 #include "../common/gesture_melee_logic.h"
+#include "../common/haloce_snapshot.h"
 #include "gesture_melee_bindings.inl"
 #include "reclaimer_flight.inl"
 
@@ -55266,6 +55267,18 @@ namespace
         bool active = false;
     };
     GrenadeThrowAimOverrideState g_grenadeThrowAimOverride{};
+
+    struct HeadActionAim
+    {
+        GameTitle title{};
+        uint32_t generation{};
+        uint64_t sampledAtMs{};
+        float direction[3]{};
+        bool melee{};
+        bool equipment{};
+    };
+    halo_ce::Snapshot<HeadActionAim> g_headActionAim;
+    std::atomic<uint64_t> g_headActionAimSampleMs{0};
 }
 
 void Game_SetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
@@ -55342,6 +55355,68 @@ bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
         return true;
     }
     return false;
+}
+
+void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
+                              bool suppressed) noexcept
+{
+    if (suppressed || (!g_config.head_aim_melee && !g_config.head_aim_equipment))
+    {
+        g_headActionAimSampleMs.store(0, std::memory_order_release);
+        return;
+    }
+    melee = melee && g_config.head_aim_melee;
+    equipment = equipment && g_config.head_aim_equipment &&
+        vr_mapping::NativeAction(Game_ControlsTitle(title), vr_mapping::Equipment) != vr_mapping::kNoAction;
+    if (!melee && !equipment)
+        return;
+
+    HeadActionAim sample{};
+    sample.title = title;
+    sample.generation = TitleAdapter_GetGeneration(title);
+    sample.sampledAtMs = nowMs;
+    sample.melee = melee;
+    sample.equipment = equipment;
+    float head[4]{}, position[3]{};
+    constexpr float forward[3]{0.0f, 0.0f, -1.0f};
+    if (!sample.generation || !VR_GetHeadPose(head, position))
+    {
+        g_headActionAimSampleMs.store(0, std::memory_order_release);
+        return;
+    }
+    RotateByQuat(head, forward, sample.direction);
+    const float lengthSquared = sample.direction[0] * sample.direction[0] +
+        sample.direction[1] * sample.direction[1] + sample.direction[2] * sample.direction[2];
+    if (!std::isfinite(lengthSquared) || std::fabs(lengthSquared - 1.0f) > 0.02f)
+    {
+        g_headActionAimSampleMs.store(0, std::memory_order_release);
+        return;
+    }
+    if (g_headActionAim.Publish(sample))
+        g_headActionAimSampleMs.store(nowMs, std::memory_order_release);
+}
+
+bool Game_GetActionAimOverride(GameTitle title, uint32_t generation,
+                              uint64_t nowMs, float outTrackingDir[3]) noexcept
+{
+    if (Game_GetGrenadeThrowAimOverride(title, generation, nowMs, outTrackingDir))
+        return true;
+    // Let the native action reader catch a released tap. A retained direction
+    // is scoped by title and generation and expires if the input poll stops.
+    constexpr uint64_t kMaxActionAimAgeMs = 100;
+    const uint64_t sampledAtMs = g_headActionAimSampleMs.load(std::memory_order_acquire);
+    if (!outTrackingDir || !sampledAtMs || nowMs < sampledAtMs || nowMs - sampledAtMs >= kMaxActionAimAgeMs ||
+        TitleAdapter_GetRuntimeMode() != RuntimeMode::Gameplay || exclusive_input::Active() ||
+        Menu_IsOpen() || VR_IsPausePresentation() || VR_IsPausePresentationTarget() || VR_IsCutsceneTheaterActive())
+        return false;
+
+    HeadActionAim sample{};
+    if (!g_headActionAim.Read(sample) || sample.title != title || sample.generation != generation ||
+        sample.sampledAtMs != sampledAtMs || g_headActionAimSampleMs.load(std::memory_order_acquire) != sampledAtMs ||
+        (!(sample.melee && g_config.head_aim_melee) && !(sample.equipment && g_config.head_aim_equipment)))
+        return false;
+    std::memcpy(outTrackingDir, sample.direction, sizeof(sample.direction));
+    return true;
 }
 
 uint32_t Game_GestureMeleeInput(uint64_t nowMs)
@@ -55480,7 +55555,7 @@ uint32_t Game_GestureMeleeInput(uint64_t nowMs)
                 nowMs + static_cast<uint64_t>(g_config.gesture_melee_cooldown_ms),
                 std::memory_order_release);
             float swing[3];
-            if (g_config.gesture_melee_directional && VR_GestureMeleeSwingDirection(hand, swing))
+            if (!g_config.head_aim_melee && g_config.gesture_melee_directional && VR_GestureMeleeSwingDirection(hand, swing))
             {
                 for (int axis = 0; axis < 3; ++axis)
                     g_gestureMeleeAimSwing[axis].store(swing[axis], std::memory_order_relaxed);
@@ -60424,7 +60499,8 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     float f3[3];
     RotateByQuat(q, localDir, f3);
     // A gesture melee in flight: the strike goes along the swing (see above). Only a swing on foot gets this far.
-    if (const uint64_t aimHoldUntil = g_gestureMeleeAimHoldUntilMs.load(std::memory_order_acquire))
+    if (const uint64_t aimHoldUntil = g_config.head_aim_melee ? 0 :
+            g_gestureMeleeAimHoldUntilMs.load(std::memory_order_acquire))
     {
         const float swing[3]{g_gestureMeleeAimSwing[0].load(std::memory_order_relaxed),
                              g_gestureMeleeAimSwing[1].load(std::memory_order_relaxed),
@@ -60433,16 +60509,14 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
                 static_cast<uint64_t>(g_config.gesture_melee_aim_ramp_ms)))
             g_gestureMeleeAimHoldUntilMs.store(0, std::memory_order_release);
     }
-    float grenadeThrowDir[3]{};
+    float actionDirection[3]{};
     const GameTitle activeAimTitle = TitleAdapter_GetActiveTitle();
-    const bool grenadeThrowAim = Game_GetGrenadeThrowAimOverride(
+    const bool actionAim = Game_GetActionAimOverride(
         activeAimTitle, TitleAdapter_GetGeneration(activeAimTitle),
-        GetTickCount64(), grenadeThrowDir);
-    if (grenadeThrowAim)
+        GetTickCount64(), actionDirection);
+    if (actionAim)
     {
-        f3[0] = grenadeThrowDir[0];
-        f3[1] = grenadeThrowDir[1];
-        f3[2] = grenadeThrowDir[2];
+        std::memcpy(f3, actionDirection, sizeof(f3));
     }
     // The controller's own direction: the seated intent ray and the on-foot sight ray below run along it.
     const float fx = f3[0], fy = f3[1], fz = f3[2];
@@ -60460,7 +60534,7 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     // the seat re-origin below, which is the correction for that case.
     const float d = Clamp(g_config.crosshair_distance_m, 2.0f, 50.0f);
     const AimServoParallaxRay parallaxRay = AimServoParallaxRayFromHead(
-        grenadeThrowAim ? hp : p, f3, hp, d);
+        actionAim ? hp : p, f3, hp, d);
     const float tx = parallaxRay.x;
     const float ty = parallaxRay.y;
     const float tz = parallaxRay.z;
@@ -60669,7 +60743,7 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     float seatSolvePoint[3]{};
     // The free-camera frame publishes no intent ray and bends nothing: the ray's eye is the engine camera's
     // position, which a death or free camera moves as the servo turns it, and with no unit there is no shot.
-    if (aimFrame.traceReaim && !grenadeThrowAim)
+    if (aimFrame.traceReaim && !actionAim)
     {
         const GameTitle sightTitle = TitleAdapter_GetActiveTitle();
         float sightHead[3]{}, sightEye[3]{};

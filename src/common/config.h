@@ -1905,6 +1905,8 @@ struct Config
     // Higher required speed makes both less sensitive; existing saves persist.
     bool physical_melee = false;
     bool gesture_melee = false;
+    bool head_aim_melee = false;       // Native melee button and gesture-triggered native melee.
+    bool head_aim_equipment = false;   // Native equipment / armor ability use.
     // What counts as a swing (gesture_melee_logic.h). A swing presses the game's own melee input, nothing more.
     float gesture_melee_speed = 1.5f;      // m/s, relative to the head
     float gesture_melee_extension = 1.5f;  // m/s the arm must be reaching away from the head
