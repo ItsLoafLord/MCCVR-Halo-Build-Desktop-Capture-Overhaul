@@ -543,6 +543,9 @@ void TestComposedFrameMotionBlur()
           "First frame has no temporal exposure");
     Check(step(start + interval, 1, 0.0f, start) && c.historyRow2[3] > 0.0f && c.blurParams[0] == 0.0f,
           "Composed history has exposure with a stationary camera");
+    Check(step(start + interval, 1, 0.0f, start) && c.historyRow2[3] == 0.0f &&
+              state.lastTimeNs == start + interval,
+          "Presenting the same rendered frame again adds no exposure and does not advance source time");
     Check(step(start + 2 * interval, 1, yaw, start + interval) && c.historyRow2[3] > 0.0f,
           "A small camera turn retains composed history");
     const float previousFrustum[]{c.frustum[0], c.frustum[1], c.historyRow0[3], c.historyRow1[3]};

@@ -717,6 +717,7 @@ namespace
         uint32_t generation = 0;
         uint64_t serial = 0;
         uint64_t tickMs = 0;
+        XrTime renderedAt = 0;
         XrPosef pose[2]{};
         float halfX[2]{};
         float halfY[2]{};
@@ -18754,6 +18755,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 backbuffer->GetDesc(&bd);
                 HaloCE_RecordPresentationTexture(backbuffer,bd);
                 bool desktopMirrorCaptured = false;
+                XrTime desktopMirrorSourceTime = 0;
+                uint64_t desktopMirrorSourceSerial = 0;
+                XrQuaternionf desktopMirrorSourceOrientation{};
                 bool desktopMirrorTheater = false;
                 bool desktopMirrorAimFrame = false;
                 const int desktopMirrorEye = monoFrame
@@ -19410,17 +19414,37 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 desktopMirrorTheater = true;
                                 g_desktopMirrorSmoother.Reset();
                             }
-                            else
+                            else if (desktopMirrorEye < static_cast<int>(projectionViews.size()))
                             {
                                 // Capture after the world, first-person rig and optional accessories
                                 // have been composed, while the OpenXR image is still acquired.
                                 const bool keepBlurHistory = g_config.desktop_mirror_motion_blur &&
                                     g_config.desktop_mirror_motion_blur_strength > 0.001f;
+                                desktopMirrorSourceTime = fs.predictedDisplayTime;
+                                desktopMirrorSourceSerial = g_preparedFrame.serial;
+                                desktopMirrorSourceOrientation = projectionViews[desktopMirrorEye].pose.orientation;
+                                if (ceImages)
+                                {
+                                    const auto& tracking = ceLease.pair.tracking;
+                                    desktopMirrorSourceTime = tracking.predictedDisplayTimeNs;
+                                    desktopMirrorSourceSerial = tracking.serial;
+                                    if (monoFrame)
+                                        desktopMirrorSourceOrientation = {tracking.headOrientation.x,
+                                            tracking.headOrientation.y, tracking.headOrientation.z,
+                                            tracking.headOrientation.w};
+                                }
+#if HALOMCCVR_HALO2_STEREO6DOF
+                                if (halo2RepeatPair)
+                                {
+                                    desktopMirrorSourceTime = g_halo2LastPair.renderedAt;
+                                    desktopMirrorSourceSerial = g_halo2LastPair.serial;
+                                }
+#endif
                                 desktopMirrorCaptured = CaptureDesktopViewerEyeSlice(
                                     g_stereoImages[idx],
                                     static_cast<uint32_t>(desktopMirrorEye),
                                     static_cast<DXGI_FORMAT>(g_xrFormat),
-                                    keepBlurHistory ? fs.predictedDisplayTime : 0);
+                                    keepBlurHistory ? desktopMirrorSourceTime : 0);
                             }
                         }
                         const XrResult stereoRelease =
@@ -20153,6 +20177,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     g_halo2LastPair.generation = halo2Generation;
                                     g_halo2LastPair.serial = g_preparedFrame.serial;
                                     g_halo2LastPair.tickMs = GetTickCount64();
+                                    g_halo2LastPair.renderedAt = fs.predictedDisplayTime;
                                     for (int view = 0; view < 2; ++view)
                                     {
                                         g_halo2LastPair.pose[view] =
@@ -21239,6 +21264,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 {
                     const GameTitle mirrorTitle = TitleAdapter_GetActiveTitle();
                     static uint32_t mirrorFrames = 0, mirrorDraws = 0;
+                    static uint32_t mirrorRepeated = 0;
+                    static XrTime lastMirrorSourceTime = 0;
+                    static XrDuration longestMirrorSourceGap = 0;
                     static uint64_t mirrorReportMs = 0;
                     ++mirrorFrames;
                     bool desktopMirrorDrawn = false;
@@ -21302,7 +21330,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 (desktopMirrorAimFrame ? 2ull : 0ull) |
                                 (monoFrame ? 1ull : 0ull);
 
-                            const XrQuaternionf& viewQ = projectionViews[desktopMirrorEye].pose.orientation;
+                            const XrQuaternionf& viewQ = desktopMirrorSourceOrientation;
                             const vr_desktop_mirror::Quat actualQ{viewQ.x, viewQ.y, viewQ.z, viewQ.w};
 
                             vr_desktop_mirror::TargetViewport mainVp{};
@@ -21310,8 +21338,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             vr_desktop_mirror::FrustumResult frustum{};
                             const uint64_t mirrorNowMs = GetTickCount64();
                             const bool mirrorReport = mirrorNowMs - mirrorReportMs >= 10000;
-                            uint32_t texelBefore = 0, texelAfter = 0;
-                            const bool readBefore = mirrorReport && ReadDesktopMiddle(backbuffer, bd, texelBefore);
+                            if (lastMirrorSourceTime && desktopMirrorSourceTime == lastMirrorSourceTime)
+                                ++mirrorRepeated;
+                            if (lastMirrorSourceTime && desktopMirrorSourceTime > lastMirrorSourceTime)
+                                longestMirrorSourceGap = std::max(longestMirrorSourceGap,
+                                    desktopMirrorSourceTime - lastMirrorSourceTime);
+                            lastMirrorSourceTime = desktopMirrorSourceTime;
 
                             if (vr_desktop_mirror::ComputeTargetViewport(
                                     winW, winH, bd.Width, bd.Height,
@@ -21321,7 +21353,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
                                 desktopMirrorDrawn =
                                     vr_desktop_mirror::StepDesktopViewer(
-                                        g_desktopMirrorSmoother, fs.predictedDisplayTime, contextEpoch, actualQ,
+                                        g_desktopMirrorSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         mainVp.frustumWidth, mainVp.frustumHeight,
                                         viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs) &&
@@ -21337,7 +21369,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             if (wantSpec.dedicatedWindow)
                             {
                                 if (vr_desktop_mirror::StepDesktopViewer(
-                                        g_spectatorWindowSmoother, fs.predictedDisplayTime, contextEpoch, actualQ,
+                                        g_spectatorWindowSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         static_cast<long>(wantSpec.width), static_cast<long>(wantSpec.height),
                                         viewerParams, spectatorConstants, spectatorFrustum,
@@ -21377,13 +21409,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             mirrorDraws += desktopMirrorDrawn ? 1u : 0u;
                             if (mirrorReport)
                             {
-                                const bool readAfter = ReadDesktopMiddle(backbuffer, bd, texelAfter);
-                                LOG("desktop mirror: %u of %u frames drawn in 10 s; backbuffer %p middle texel %s%08X -> %s%08X",
-                                    mirrorDraws, mirrorFrames, static_cast<void*>(backbuffer),
-                                    readBefore ? "" : "unread ", texelBefore,
-                                    readAfter ? "" : "unread ", texelAfter);
+                                LOG("desktop mirror: %u of %u frames drawn; source %llu at %lld ns; %u repeats; longest source interval %.2f ms",
+                                    mirrorDraws, mirrorFrames, static_cast<unsigned long long>(desktopMirrorSourceSerial),
+                                    static_cast<long long>(desktopMirrorSourceTime), mirrorRepeated,
+                                    static_cast<double>(longestMirrorSourceGap) * 1e-6);
                                 mirrorReportMs = mirrorNowMs;
-                                mirrorDraws = mirrorFrames = 0;
+                                mirrorDraws = mirrorFrames = mirrorRepeated = 0;
+                                longestMirrorSourceGap = 0;
                             }
 
                             static int lastMirrorState = -1;
@@ -21429,6 +21461,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         }
                         else
                         {
+                            lastMirrorSourceTime = 0;
                             g_desktopMirrorSmoother.Reset();
                             g_spectatorWindowSmoother.Reset();
                             ResetDesktopViewerReadout();
@@ -21458,6 +21491,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     }
                     else
                     {
+                        lastMirrorSourceTime = 0;
                         g_desktopMirrorSmoother.Reset();
                         g_spectatorWindowSmoother.Reset();
                         ResetDesktopViewerReadout();
