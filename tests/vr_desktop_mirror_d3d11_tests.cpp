@@ -493,6 +493,60 @@ void TestMotionBlurShaderPath()
           "Side image boundaries keep valid clamped image color without black borders");
 }
 
+void TestComposedFrameMotionBlurShaderPath()
+{
+    using namespace vr_desktop_mirror;
+    constexpr UINT width = 128, height = 64;
+    constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    auto stereo = Texture(Descriptor(width, height, format, 2));
+    auto target = Texture(Descriptor(width, height, format));
+    D3D11_TEXTURE2D_DESC targetDesc{};
+    target->GetDesc(&targetDesc);
+
+    // A bright foreground shape moves across a static background while the
+    // camera stays still. The shared blur pass should expose both positions.
+    const auto paintFrame = [&](UINT armLeft) {
+        std::vector<uint32_t> pixels(width * height, 0xff000000u);
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < width; ++x)
+                if ((x >= armLeft && x < armLeft + 16) || (x >= 60 && x < 68))
+                    pixels[y * width + x] = 0xffffffffu;
+        g_context->UpdateSubresource(stereo.Get(), 0, nullptr, pixels.data(), width * 4, 0);
+    };
+    RotationSmootherState smoother{};
+    ShaderConstants constants{};
+    FrustumResult frustum{};
+    const ViewerParams params{0, 90.0f, 0.0f, false, true, 1.0f};
+    constexpr int64_t first = 1'000'000'000;
+    constexpr int64_t second = first + 11'111'111;
+    const auto captureAndStep = [&](UINT armLeft, int64_t time) {
+        paintFrame(armLeft);
+        return CaptureDesktopViewerEyeSlice(stereo.Get(), 0, format, time) &&
+            StepDesktopViewer(smoother, time, 1, {}, kPi / 4.0f, std::atan(0.5f), width, height,
+                              params, constants, frustum, g_desktopMirrorHistoryTimeNs);
+    };
+    Check(captureAndStep(32, first) && captureAndStep(80, second) && constants.historyRow2[3] > 0.0f,
+          "Capture two complete composed frames for motion blur");
+
+    // The additional shader texture slot must be restored to the game.
+    ID3D11ShaderResourceView* const nativeSrv = g_desktopMirrorEyeSrv;
+    g_context->PSSetShaderResources(1, 1, &nativeSrv);
+    Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                            target.Get(), targetDesc, constants, nullptr, false, g_desktopMirrorHistorySrv),
+          "Render temporal blur of the composed image");
+    ComPtr<ID3D11ShaderResourceView> restored;
+    g_context->PSGetShaderResources(1, 1, &restored);
+    Check(restored.Get() == nativeSrv, "Composed history restores pixel shader slot one");
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_context->PSSetShaderResources(1, 1, &nullSrv);
+
+    const auto px = Pixels(target.Get());
+    const auto redAt = [&](UINT x) { return px[(height / 2) * width + x] & 255u; };
+    Check(redAt(40) >= 80 && redAt(40) <= 100 && redAt(88) >= 155 && redAt(88) <= 175 &&
+              redAt(64) == 255 && redAt(12) == 0,
+          "Moving foreground gets a short exposure without changing stationary world pixels");
+}
+
 void TestSixteenByNineViewportAndLetterbox()
 {
     const uint32_t fillColor = 0xff336699u;
@@ -567,6 +621,7 @@ int main()
     TestFovZoomAndRotatedProjection();
     TestStateAndLifetime();
     TestMotionBlurShaderPath();
+    TestComposedFrameMotionBlurShaderPath();
     TestSixteenByNineViewportAndLetterbox();
 
     context->ClearState();

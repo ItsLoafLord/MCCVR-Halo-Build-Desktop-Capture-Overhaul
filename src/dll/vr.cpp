@@ -19412,10 +19412,15 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             }
                             else
                             {
+                                // Capture after the world, first-person rig and optional accessories
+                                // have been composed, while the OpenXR image is still acquired.
+                                const bool keepBlurHistory = g_config.desktop_mirror_motion_blur &&
+                                    g_config.desktop_mirror_motion_blur_strength > 0.001f;
                                 desktopMirrorCaptured = CaptureDesktopViewerEyeSlice(
                                     g_stereoImages[idx],
                                     static_cast<uint32_t>(desktopMirrorEye),
-                                    static_cast<DXGI_FORMAT>(g_xrFormat));
+                                    static_cast<DXGI_FORMAT>(g_xrFormat),
+                                    keepBlurHistory ? fs.predictedDisplayTime : 0);
                             }
                         }
                         const XrResult stereoRelease =
@@ -21319,10 +21324,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         g_desktopMirrorSmoother, fs.predictedDisplayTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         mainVp.frustumWidth, mainVp.frustumHeight,
-                                        viewerParams, shaderConstants, frustum) &&
+                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs) &&
                                     DrawDesktopViewer(
                                         g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
-                                        backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed);
+                                        backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
+                                        g_desktopMirrorHistorySrv);
                             }
 
                             vr_desktop_mirror::FrustumResult spectatorFrustum{};
@@ -21334,7 +21340,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         g_spectatorWindowSmoother, fs.predictedDisplayTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         static_cast<long>(wantSpec.width), static_cast<long>(wantSpec.height),
-                                        viewerParams, spectatorConstants, spectatorFrustum))
+                                        viewerParams, spectatorConstants, spectatorFrustum,
+                                        g_desktopMirrorHistoryTimeNs))
                                 {
                                     spectatorTier1Ready = true;
                                 }

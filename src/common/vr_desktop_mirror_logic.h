@@ -78,6 +78,8 @@ inline constexpr float kMotionBlurRampSpanRadPerSec = 0.05f;
 inline constexpr float kMotionBlurMaxShutterSec = 0.036f;
 inline constexpr float kMotionBlurMaxHalfAngleRad = 4.5f * kDegToRad;
 inline constexpr float kMotionBlurMaxHalfUv = 0.08f;
+inline constexpr float kComposedHistoryMaxWeight = 0.35f;
+inline constexpr float kComposedHistoryFadeSec = 0.016f;
 
 inline OutputDimensions ResolveOutputResolution(int preset) noexcept
 {
@@ -562,8 +564,11 @@ struct alignas(16) ShaderConstants
     float blurRow1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float blurRow2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float blurParams[4] = {0.0f, kMotionBlurMaxHalfUv, 0.0f, 0.0f}; // {enabled, maxHalfUv, halfAngleRad, 0}
+    float historyRow0[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanX
+    float historyRow1[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanY
+    float historyRow2[4]{}; // xyz = rotation row, w = exposure weight
 };
-static_assert(sizeof(ShaderConstants) == 128, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 176, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
@@ -575,6 +580,9 @@ struct RotationSmootherState
     Quat smoothed{};
     Quat prevViewOrientation{};
     Vec3 filteredAngularVel{};
+    Quat prevSourceOrientation{};
+    float prevCoverScaleX = 0.0f;
+    float prevCoverScaleY = 0.0f;
 
     void Reset() noexcept
     {
@@ -589,7 +597,8 @@ struct RotationSmootherState
 inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeNs, uint64_t contextEpoch,
                               const Quat& actualOrientation, float coverHalfXRad, float coverHalfYRad,
                               long windowWidth, long windowHeight, const ViewerParams& params,
-                              ShaderConstants& outConstants, FrustumResult& outFrustum) noexcept
+                              ShaderConstants& outConstants, FrustumResult& outFrustum,
+                              int64_t historyTimeNs = 0) noexcept
 {
     outConstants = {};
     if (!ComputeDesktopFrustum(coverHalfXRad, coverHalfYRad, windowWidth, windowHeight,
@@ -629,6 +638,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
 
     bool snap = !state.valid || state.lastEye != params.eye || state.lastContextEpoch != contextEpoch ||
                 displayTimeNs < state.lastTimeNs;
+    const bool historyMatchesSource = historyTimeNs > 0 && historyTimeNs == state.lastTimeNs;
     float dt = 0.0f;
     if (!snap)
     {
@@ -682,6 +692,21 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     const float blurStrength = std::isfinite(params.motionBlurStrength)
         ? Clamp(params.motionBlurStrength, kMotionBlurMin, kMotionBlurMax)
         : 0.0f;
+
+    // Reproject the previous complete eye into the current viewer. This aligns
+    // stationary scenery under camera rotation while preserving motion in the
+    // composed image, including moving first-person arms and their occlusion.
+    if (params.motionBlur && !snap && historyMatchesSource && dt > 1.0e-4f &&
+        dt < kMotionBlurMaxShutterSec && AngleBetween(state.prevSourceOrientation, qActual) <= kSnapAngleRad)
+    {
+        const Quat previousFromViewer = Normalize(Mul(Conjugate(state.prevSourceOrientation), qViewCurrent));
+        writeRotRows(ToMat3(previousFromViewer), outConstants.historyRow0,
+                     outConstants.historyRow1, outConstants.historyRow2);
+        outConstants.historyRow0[3] = state.prevCoverScaleX;
+        outConstants.historyRow1[3] = state.prevCoverScaleY;
+        outConstants.historyRow2[3] = kComposedHistoryMaxWeight * blurStrength *
+            Clamp((kMotionBlurMaxShutterSec - dt) / kComposedHistoryFadeSec, 0.0f, 1.0f);
+    }
 
     if (!params.motionBlur || blurStrength <= 0.001f || snap || !state.prevViewValid)
     {
@@ -749,6 +774,9 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
 
     state.prevViewOrientation = qViewCurrent;
     state.prevViewValid = true;
+    state.prevSourceOrientation = qActual;
+    state.prevCoverScaleX = outConstants.frustum[2];
+    state.prevCoverScaleY = outConstants.frustum[3];
     return true;
 }
 

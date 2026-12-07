@@ -412,7 +412,7 @@ void TestMotionBlur()
               "Motion blur toggle off emits zero blur");
     }
 
-    // 2. Stationary head emits zero blur even at 100% strength.
+    // 2. Stationary head emits zero rotational blur even at 100% strength.
     {
         RotationSmootherState state{};
         ViewerParams params{0, 90.0f, 0.0f, false, true, 1.0f};
@@ -424,7 +424,7 @@ void TestMotionBlur()
                               coverHalfX, coverHalfY, 1920, 1080, params, c, f);
         }
         Check(c.blurParams[0] < 0.5f && Near(c.blurParams[2], 0.0f),
-              "Stationary head emits zero viewer motion blur");
+              "Stationary head emits zero rotational motion blur");
     }
 
     // 3. Steady yaw motion emits horizontal blur proportional to strength and framerate-independent.
@@ -523,6 +523,52 @@ void TestMotionBlur()
     }
 }
 
+void TestComposedFrameMotionBlur()
+{
+    using namespace vr_desktop_mirror;
+    const float coverX = std::atan(1.35f);
+    const float coverY = std::atan(1.15f);
+    const float yaw = 0.05f;
+    const int64_t start = 1'000'000'000;
+    const int64_t interval = 11'111'111;
+    RotationSmootherState state{};
+    ViewerParams params{0, 80.0f, 0.0f, false, true, 1.0f};
+    ShaderConstants c{};
+    FrustumResult f{};
+    auto step = [&](int64_t time, uint64_t epoch, float angle, int64_t historyTime) {
+        return StepDesktopViewer(state, time, epoch, FromYawPitchRoll(angle, 0.0f, 0.0f),
+                                 coverX, coverY, 1920, 1080, params, c, f, historyTime);
+    };
+    Check(step(start, 1, 0.0f, 0) && c.historyRow2[3] == 0.0f,
+          "First frame has no temporal exposure");
+    Check(step(start + interval, 1, 0.0f, start) && c.historyRow2[3] > 0.0f && c.blurParams[0] == 0.0f,
+          "Composed history has exposure with a stationary camera");
+    Check(step(start + 2 * interval, 1, yaw, start + interval) && c.historyRow2[3] > 0.0f,
+          "A small camera turn retains composed history");
+    const float previousFrustum[]{c.frustum[0], c.frustum[1], c.historyRow0[3], c.historyRow1[3]};
+    const Mat3 expected = ToMat3(FromYawPitchRoll(yaw, 0.0f, 0.0f));
+    const float expectedX = 0.5f - expected.m[2] * previousFrustum[2] / expected.m[8];
+    float u = 0.0f, v = 0.0f;
+    Check(ProjectDesktopUvRows(c.historyRow0, c.historyRow1, c.historyRow2, previousFrustum,
+                               0.5f, 0.5f, u, v) && Near(u, expectedX) && Near(v, 0.5f),
+          "History maps the current viewer ray into the preceding eye orientation");
+
+    Check(step(start + 3 * interval, 1, yaw, start + interval) && c.historyRow2[3] == 0.0f,
+          "History for a mismatched capture cannot be sampled");
+    Check(step(start + 4 * interval, 2, yaw, start + 3 * interval) && c.historyRow2[3] == 0.0f,
+          "A context change resets the exposure");
+    Check(step(start + 5 * interval, 2, yaw + kSnapAngleRad * 2.0f, start + 4 * interval) &&
+              c.historyRow2[3] == 0.0f,
+          "A snap turn discards composed history");
+    Check(step(start + 10 * interval, 2, yaw + kSnapAngleRad * 2.0f, start + 5 * interval) &&
+              c.historyRow2[3] == 0.0f,
+          "A missed frame longer than the shutter interval has no temporal exposure");
+    params.motionBlur = false;
+    Check(step(start + 11 * interval, 2, yaw + kSnapAngleRad * 2.0f, start + 10 * interval) &&
+              c.historyRow2[3] == 0.0f,
+          "Turning blur off suppresses composed history");
+}
+
 void TestExhaustiveNoBlackBorders()
 {
     using namespace vr_desktop_mirror;
@@ -617,6 +663,7 @@ int main()
     TestAngleBetween();
     TestStepDesktopViewerBehavior();
     TestMotionBlur();
+    TestComposedFrameMotionBlur();
     TestExhaustiveNoBlackBorders();
     if (!g_failures)
         std::puts("vr_desktop_mirror_tests passed");

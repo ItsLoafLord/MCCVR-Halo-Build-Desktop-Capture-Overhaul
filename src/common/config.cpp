@@ -3799,7 +3799,7 @@ void ConfigSave()
     fprintf(f, "# or frame pacing): 0 = match MCC window, 1 = 1080p (1920x1080), 2 = 2K (2560x1440),\n");
     fprintf(f, "# 3 = 4K (3840x2160). (default %d)\n", d.desktop_mirror_resolution);
     fprintf(f, "desktop_mirror_resolution = %d\n\n", g_config.desktop_mirror_resolution);
-    fprintf(f, "# Viewer-only rotational shutter motion blur (never affects the headset). 1 = on, 0 = off.\n");
+    fprintf(f, "# Viewer-only motion blur for camera turns and the composed world and VR arms. 1 = on, 0 = off.\n");
     fprintf(f, "# (default %d)\n", d.desktop_mirror_motion_blur ? 1 : 0);
     fprintf(f, "desktop_mirror_motion_blur = %d\n\n",
             g_config.desktop_mirror_motion_blur ? 1 : 0);

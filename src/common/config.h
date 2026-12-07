@@ -1603,7 +1603,7 @@ struct Config
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
     int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)
-    bool desktop_mirror_motion_blur = false;   // Viewer-only rotational shutter motion blur (never affects HMD)
+    bool desktop_mirror_motion_blur = false;   // Viewer-only camera and composed-frame motion blur
     float desktop_mirror_motion_blur_strength = 0.5f; // Viewer motion blur strength (0..1)
 
     // The VR frame is submitted inside MCC's desktop Present, so MCC's own

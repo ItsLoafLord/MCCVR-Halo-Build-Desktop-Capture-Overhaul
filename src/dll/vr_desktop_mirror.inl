@@ -6,6 +6,10 @@ namespace
 {
 ID3D11Texture2D* g_desktopMirrorEyeCopy{};
 ID3D11ShaderResourceView* g_desktopMirrorEyeSrv{};
+ID3D11Texture2D* g_desktopMirrorHistoryCopy{};
+ID3D11ShaderResourceView* g_desktopMirrorHistorySrv{};
+int64_t g_desktopMirrorEyeTimeNs{};
+int64_t g_desktopMirrorHistoryTimeNs{};
 D3D11_TEXTURE2D_DESC g_desktopMirrorEyeCopyDesc{};
 DXGI_FORMAT g_desktopMirrorEyeSrvFormat{DXGI_FORMAT_UNKNOWN};
 ID3D11PixelShader* g_desktopViewerPs[3]{};
@@ -38,7 +42,18 @@ void ResetDesktopViewerReadout() noexcept
     g_desktopMirrorLastMaxHfov.store(0.0f, std::memory_order_relaxed);
 }
 
-void ReleaseDesktopViewerResources()
+void ReleaseDesktopViewerHistoryCopy()
+{
+    if (g_desktopMirrorHistorySrv)
+        g_desktopMirrorHistorySrv->Release();
+    g_desktopMirrorHistorySrv = nullptr;
+    if (g_desktopMirrorHistoryCopy)
+        g_desktopMirrorHistoryCopy->Release();
+    g_desktopMirrorHistoryCopy = nullptr;
+    g_desktopMirrorHistoryTimeNs = 0;
+}
+
+void ReleaseDesktopViewerEyeCopies()
 {
     if (g_desktopMirrorEyeSrv)
         g_desktopMirrorEyeSrv->Release();
@@ -46,8 +61,15 @@ void ReleaseDesktopViewerResources()
     if (g_desktopMirrorEyeCopy)
         g_desktopMirrorEyeCopy->Release();
     g_desktopMirrorEyeCopy = nullptr;
+    ReleaseDesktopViewerHistoryCopy();
+    g_desktopMirrorEyeTimeNs = 0;
     g_desktopMirrorEyeCopyDesc = {};
     g_desktopMirrorEyeSrvFormat = DXGI_FORMAT_UNKNOWN;
+}
+
+void ReleaseDesktopViewerResources()
+{
+    ReleaseDesktopViewerEyeCopies();
     if (g_desktopViewerCb)
         g_desktopViewerCb->Release();
     g_desktopViewerCb = nullptr;
@@ -107,8 +129,32 @@ DXGI_FORMAT ResolveDesktopMirrorRtvFormat(DXGI_FORMAT backbufferFormat) noexcept
     }
 }
 
-bool CaptureDesktopViewerEyeSlice(ID3D11Texture2D* stereoArray, uint32_t eyeSlice, DXGI_FORMAT typedHint)
+bool CreateDesktopViewerEyeCopy(const D3D11_TEXTURE2D_DESC& desc, DXGI_FORMAT srvFormat,
+                                ID3D11Texture2D*& copy, ID3D11ShaderResourceView*& srv)
 {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &texture)))
+        return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+    srvDesc.Format = srvFormat;
+    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Texture2D.MipLevels = 1;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(g_device->CreateShaderResourceView(texture.Get(), &srvDesc, &view)))
+        return false;
+    copy = texture.Detach();
+    srv = view.Detach();
+    return true;
+}
+
+bool CaptureDesktopViewerEyeSlice(ID3D11Texture2D* stereoArray, uint32_t eyeSlice, DXGI_FORMAT typedHint,
+                                  int64_t sampleTimeNs = 0)
+{
+    g_desktopMirrorHistoryTimeNs = 0;
+    const int64_t lastEyeTimeNs = g_desktopMirrorEyeTimeNs;
+    g_desktopMirrorEyeTimeNs = 0;
+    if (sampleTimeNs <= 0)
+        ReleaseDesktopViewerHistoryCopy();
     if (!g_device || !g_context || !stereoArray)
         return false;
     D3D11_TEXTURE2D_DESC srcDesc{};
@@ -129,14 +175,7 @@ bool CaptureDesktopViewerEyeSlice(ID3D11Texture2D* stereoArray, uint32_t eyeSlic
         g_desktopMirrorEyeSrvFormat == srvFormat;
     if (!reuse)
     {
-        if (g_desktopMirrorEyeSrv)
-            g_desktopMirrorEyeSrv->Release();
-        g_desktopMirrorEyeSrv = nullptr;
-        if (g_desktopMirrorEyeCopy)
-            g_desktopMirrorEyeCopy->Release();
-        g_desktopMirrorEyeCopy = nullptr;
-        g_desktopMirrorEyeCopyDesc = {};
-        g_desktopMirrorEyeSrvFormat = DXGI_FORMAT_UNKNOWN;
+        ReleaseDesktopViewerEyeCopies();
 
         D3D11_TEXTURE2D_DESC copyDesc{};
         copyDesc.Width = srcDesc.Width;
@@ -147,34 +186,28 @@ bool CaptureDesktopViewerEyeSlice(ID3D11Texture2D* stereoArray, uint32_t eyeSlic
         copyDesc.SampleDesc.Count = 1;
         copyDesc.Usage = D3D11_USAGE_DEFAULT;
         copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_device->CreateTexture2D(&copyDesc, nullptr, &g_desktopMirrorEyeCopy)) ||
-            !g_desktopMirrorEyeCopy)
-        {
-            g_desktopMirrorEyeCopy = nullptr;
+        if (!CreateDesktopViewerEyeCopy(copyDesc, srvFormat, g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv))
             return false;
-        }
-
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-        srvDesc.Format = srvFormat;
-        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srvDesc.Texture2D.MipLevels = 1;
-        srvDesc.Texture2D.MostDetailedMip = 0;
-        if (FAILED(g_device->CreateShaderResourceView(g_desktopMirrorEyeCopy, &srvDesc, &g_desktopMirrorEyeSrv)) ||
-            !g_desktopMirrorEyeSrv)
-        {
-            g_desktopMirrorEyeCopy->Release();
-            g_desktopMirrorEyeCopy = nullptr;
-            g_desktopMirrorEyeSrv = nullptr;
-            return false;
-        }
         g_desktopMirrorEyeCopyDesc = copyDesc;
         g_desktopMirrorEyeSrvFormat = srvFormat;
+    }
+    else if (sampleTimeNs > lastEyeTimeNs && lastEyeTimeNs > 0 &&
+             (g_desktopMirrorHistoryCopy ||
+              CreateDesktopViewerEyeCopy(g_desktopMirrorEyeCopyDesc, srvFormat,
+                                         g_desktopMirrorHistoryCopy, g_desktopMirrorHistorySrv)))
+    {
+        // Reuse the two textures in turn. The current desktop copy becomes
+        // history without another GPU copy or retaining an OpenXR image.
+        std::swap(g_desktopMirrorEyeCopy, g_desktopMirrorHistoryCopy);
+        std::swap(g_desktopMirrorEyeSrv, g_desktopMirrorHistorySrv);
+        g_desktopMirrorHistoryTimeNs = lastEyeTimeNs;
     }
 
     const UINT srcMipCount = std::max(srcDesc.MipLevels, 1u);
     const UINT srcSubresource = D3D11CalcSubresource(0, eyeSlice, srcMipCount);
     const D3D11_BOX srcBox{0, 0, 0, srcDesc.Width, srcDesc.Height, 1};
     g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy, 0, 0, 0, 0, stereoArray, srcSubresource, &srcBox);
+    g_desktopMirrorEyeTimeNs = sampleTimeNs;
     return true;
 }
 
@@ -182,7 +215,8 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
                        ID3D11Texture2D* backbuffer, const D3D11_TEXTURE2D_DESC& backbufferDesc,
                        const vr_desktop_mirror::ShaderConstants& constants,
                        const D3D11_VIEWPORT* customViewport = nullptr,
-                       bool clearBlackOutsideViewport = false)
+                       bool clearBlackOutsideViewport = false,
+                       ID3D11ShaderResourceView* historySrv = nullptr)
 {
     if (!g_device || !g_context || !eyeTexture || !eyeSrv || !backbuffer || backbuffer == eyeTexture ||
         !backbufferDesc.Width || !backbufferDesc.Height ||
@@ -215,6 +249,7 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
     {
         static constexpr char kShaderSource[] = R"(
 Texture2D image : register(t0);
+Texture2D historyImage : register(t1);
 SamplerState imageSampler : register(s0);
 cbuffer ViewerConstants : register(b0)
 {
@@ -226,6 +261,9 @@ cbuffer ViewerConstants : register(b0)
     float4 blurRow1;
     float4 blurRow2;
     float4 blurParams;
+    float4 historyRow0;
+    float4 historyRow1;
+    float4 historyRow2;
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 float DecodeSrgbComponent(float x)
@@ -245,7 +283,7 @@ float2 ProjectUvMat(float3 r0, float3 r1, float3 r2, float2 uv)
     float invNegZ = 1.0 / max(-r.z, 1e-5);
     return float2(0.5 + (r.x * invNegZ) * frustum.z, 0.5 - (r.y * invNegZ) * frustum.w);
 }
-float4 SampleViewer(float2 uv)
+float4 SampleCurrentViewer(float2 uv)
 {
     float2 uv0 = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
     if (blurParams.x <= 0.5)
@@ -272,6 +310,22 @@ float4 SampleViewer(float2 uv)
         wSum += w;
     }
     return sum / max(wSum, 1e-5);
+}
+float4 SampleViewer(float2 uv)
+{
+    float4 color = SampleCurrentViewer(uv);
+    [branch]
+    if (historyRow2.w <= 0.0)
+        return color;
+    float3 d = float3((2.0 * uv.x - 1.0) * frustum.x, (1.0 - 2.0 * uv.y) * frustum.y, -1.0);
+    float3 r = float3(dot(historyRow0.xyz, d), dot(historyRow1.xyz, d), dot(historyRow2.xyz, d));
+    if (r.z >= -1e-5)
+        return color;
+    float2 historyUv = 0.5 + (r.xy / -r.z) * float2(historyRow0.w, -historyRow1.w);
+    if (any(historyUv < 0.0) || any(historyUv > 1.0))
+        return color;
+    float3 previous = historyImage.SampleLevel(imageSampler, historyUv, 0.0).rgb;
+    return float4(lerp(color.rgb, previous, historyRow2.w), color.a);
 }
 float4 copy(Varying i) : SV_Target { return SampleViewer(i.uv); }
 float4 decode(Varying i) : SV_Target
@@ -332,7 +386,10 @@ float4 encode(Varying i) : SV_Target
         return false;
     }
 
-    g_context->UpdateSubresource(g_desktopViewerCb, 0, nullptr, &constants, 0, 0);
+    auto drawConstants = constants;
+    if (!historySrv)
+        drawConstants.historyRow2[3] = 0.0f;
+    g_context->UpdateSubresource(g_desktopViewerCb, 0, nullptr, &drawConstants, 0, 0);
 
     D3DStateBackup backup;
     backup.Capture(g_context);
@@ -348,6 +405,10 @@ float4 encode(Varying i) : SV_Target
     g_context->DSGetShader(&domain.shader, domain.classes, &domain.count);
     ID3D11Buffer* savedPsCb0 = nullptr;
     g_context->PSGetConstantBuffers(0, 1, &savedPsCb0);
+    ID3D11ShaderResourceView* savedHistorySrv = nullptr;
+    const bool useHistory = drawConstants.historyRow2[3] > 0.0f;
+    if (useHistory)
+        g_context->PSGetShaderResources(1, 1, &savedHistorySrv);
 
     const D3D11_VIEWPORT viewport = customViewport
         ? D3D11_VIEWPORT{customViewport->TopLeftX, customViewport->TopLeftY,
@@ -374,6 +435,8 @@ float4 encode(Varying i) : SV_Target
     g_context->PSSetShader(g_desktopViewerPs[conversion], nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, &g_desktopViewerCb);
     g_context->PSSetShaderResources(0, 1, &eyeSrv);
+    if (useHistory)
+        g_context->PSSetShaderResources(1, 1, &historySrv);
     g_context->PSSetSamplers(0, 1, &g_blitSampler);
     g_context->Draw(3, 0);
 
@@ -388,6 +451,12 @@ float4 encode(Varying i) : SV_Target
     backup.ps = nullptr;
     backup.gs = nullptr;
     backup.Restore(g_context);
+    if (useHistory)
+    {
+        g_context->PSSetShaderResources(1, 1, &savedHistorySrv);
+        if (savedHistorySrv)
+            savedHistorySrv->Release();
+    }
     if (hadNoViewports)
         g_context->RSSetViewports(0, nullptr);
     g_context->PSSetConstantBuffers(0, 1, &savedPsCb0);

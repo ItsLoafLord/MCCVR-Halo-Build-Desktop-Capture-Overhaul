@@ -4038,8 +4038,8 @@ namespace
         }
         changed |= ImGui::Checkbox("Motion blur (viewer only)", &g_config.desktop_mirror_motion_blur);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Adds smooth rotational shutter motion blur to the desktop viewer only.\n"
-                              "Never applied to the headset eyes and snaps cleanly on turns/cuts. Live.");
+            ImGui::SetTooltip("Blurs camera turns and motion in the finished desktop image, including VR arms and weapons.\n"
+                              "The effect is applied only to the desktop viewer. Live.");
         ImGui::BeginDisabled(!g_config.desktop_mirror_motion_blur);
         {
             float blurPct = g_config.desktop_mirror_motion_blur_strength * 100.0f;

@@ -521,7 +521,7 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
     {
         drew = DrawDesktopViewer(
             g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
-            specBackbuffer, specDesc, tier1Constants);
+            specBackbuffer, specDesc, tier1Constants, nullptr, false, g_desktopMirrorHistorySrv);
     }
     else
     {
