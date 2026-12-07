@@ -31,6 +31,7 @@ int D3D_LiveResizeState(unsigned& width, unsigned& height) { width = height = 0;
 HWND D3D_GameWindow() { return nullptr; }
 void D3D_CancelQueuedLiveResize() {}
 void D3D_GetForcedRenderSize(unsigned& width, unsigned& height) { width = height = 0; }
+float D3D_GetConfiguredResolutionScale() { return g_config.resolution_scale; }
 void D3D_GetRenderPlan(unsigned& a, unsigned& b, unsigned& c, unsigned& d, bool& e, bool& f)
 {
     a = b = c = d = 0;
@@ -93,6 +94,11 @@ TelemetryStatusSnapshot Telemetry_GetStatus() noexcept { return {}; }
 void Telemetry_RequestStart() noexcept {}
 void Telemetry_RequestStop() noexcept {}
 
+bool VR_GetRuntimeEyeResolution(unsigned& width, unsigned& height)
+{
+    width = height = 0;
+    return false;
+}
 bool VR_GetDlssRenderPlan(VrDlssRenderPlan&) { return false; }
 bool VR_GetDesktopMirrorReadout(float& effectiveHfovDeg, float& maxCoverHfovDeg)
 {
