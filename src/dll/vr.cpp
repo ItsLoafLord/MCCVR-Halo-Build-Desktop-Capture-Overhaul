@@ -77,6 +77,7 @@
 #include "../common/host_ui_panel_shader.h"
 #include "../common/mono_view_logic.h"
 #include "../common/reclaimer_host_logic.h"
+#include "../common/runtime_resolution_logic.h"
 #include "../common/vehicle_aim_marker_logic.h"
 #include "haloce_controls.h"
 #include "haloce_first_person.h"
@@ -643,6 +644,7 @@ namespace
     std::vector<EyeChain> g_eyeChains;
     XrSwapchain g_stereoChain = XR_NULL_HANDLE;
     uint32_t g_stereoW = 0, g_stereoH = 0;
+    std::atomic<uint64_t> g_recommendedEyeSize{0};
     std::vector<ID3D11Texture2D*> g_stereoImages;
     std::vector<std::array<ID3D11RenderTargetView*, 2>> g_stereoRtvs;
     ID3D11Texture2D* g_eyeCache[2] = {nullptr, nullptr};
@@ -4747,12 +4749,13 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         static int lastUpscaler = g_config.upscaler;
         static int lastMode = g_config.dlss_mode;
         static int lastPreset = g_config.dlss_preset;
-        static float lastScale = g_config.resolution_scale;
+        const float scale = D3D_GetConfiguredResolutionScale();
+        static float lastScale = scale;
         static bool lastDebug = g_config.dlss_debug_view;
         const bool debugChanged = lastDebug != g_config.dlss_debug_view;
         const bool dlssSettingChanged = lastUpscaler != g_config.upscaler ||
             lastMode != g_config.dlss_mode || lastPreset != g_config.dlss_preset ||
-            lastScale != g_config.resolution_scale ||
+            lastScale != scale ||
             debugChanged;
         if (dlssSettingChanged)
         {
@@ -4774,7 +4777,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             lastUpscaler = g_config.upscaler;
             lastMode = g_config.dlss_mode;
             lastPreset = g_config.dlss_preset;
-            lastScale = g_config.resolution_scale;
+            lastScale = scale;
             lastDebug = g_config.dlss_debug_view;
         }
         int nativeW = 0, nativeH = 0;
@@ -4796,7 +4799,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             }
         }
         const dlss::RenderPlan world = dlss::PlanRender(
-            nativeW, nativeH, g_config.resolution_scale, g_config.upscaler,
+            nativeW, nativeH, scale, g_config.upscaler,
             g_config.dlss_mode, runtimePresent && !g_hostOwnsRenderSize && !g_dlssBatchSuppressed &&
             dlss::TitleHasCameraContract(TitleAdapter_GetActiveTitle()) &&
             Dlss_EnsureInitialized(g_device));
@@ -5068,7 +5071,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             unsigned rw = 0, rh = 0, ow = 0, oh = 0;
             bool plannedDlss = false, runtimePresent = false;
             D3D_GetRenderPlan(rw, rh, ow, oh, plannedDlss, runtimePresent);
-            const auto wanted = dlss::PlanRender(nativeW, nativeH, g_config.resolution_scale,
+            const auto wanted = dlss::PlanRender(nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
                 g_config.upscaler, g_config.dlss_mode, runtimePresent);
             // The old path allocated DLAA features for the full-size raster
             // during the debounce, then immediately destroyed them on resize.
@@ -6323,6 +6326,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             return false;
         g_stereoW = g_viewConfigs[0].recommendedImageRectWidth;
         g_stereoH = g_viewConfigs[0].recommendedImageRectHeight;
+        g_recommendedEyeSize.store((uint64_t(g_stereoW) << 32) | g_stereoH, std::memory_order_relaxed);
         XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
         ci.format = g_xrFormat;
@@ -18537,6 +18541,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         // images and replace the mono quad in `layers` with `projection`.
         float stereoCoverHalfX[2]{}, stereoCoverHalfY[2]{};
         bool stereoCoverValid = false;
+        bool nativeFovValid = false;
         if (viewsValid && g_stereoChain != XR_NULL_HANDLE && locatedViewCount == 2)
         {
             projection.space = g_localSpace;
@@ -18582,7 +18587,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             if (ceImages)
                 for (int eye=0;eye<2;++eye)
                 { haloHalfX[eye]=ceLease.pair.covers[eye].halfX; haloHalfY[eye]=ceLease.pair.covers[eye].halfY; }
-            bool nativeFovValid = renderFovsValid;
+            nativeFovValid = renderFovsValid;
             for (uint32_t i = 0; nativeFovValid && i < locatedViewCount; ++i)
             {
                 // Tangent space: the cover maps linearly across the slice, x from
@@ -18731,6 +18736,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         bool spectatorTier1Ready = false;
         vr_desktop_mirror::ShaderConstants spectatorConstants{};
         long spectatorMainWinW = 0, spectatorMainWinH = 0;
+        float spectatorAimFrameAspect = 0.0f;
 
         if (fs.shouldRender)
         {
@@ -18743,6 +18749,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 D3D11_TEXTURE2D_DESC bd{};
                 backbuffer->GetDesc(&bd);
                 HaloCE_RecordPresentationTexture(backbuffer,bd);
+                const bool keepHostDesktop = D3D_KeepHostScreenOnDesktop();
                 bool desktopMirrorCaptured = false;
                 XrTime desktopMirrorSourceTime = 0;
                 uint64_t desktopMirrorSourceSerial = 0;
@@ -19396,7 +19403,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         theaterProjectionReady =
                             theaterProjectionAttempted && everyEyeUploaded;
                         if (g_config.desktop_mirror && everyEyeUploaded &&
-                            !D3D_HostUiPanelIsScreen())
+                            !keepHostDesktop)
                         {
                             if (theaterProjectionAttempted)
                             {
@@ -20038,6 +20045,27 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             : 0;
                         const bool aimFrameQueued = aimFrameQuadCount > 0;
                         desktopMirrorAimFrame = aimFrameQueued;
+                        if (g_config.match_openxr_resolution && reachProjectionAdmitted &&
+                            nativeFovValid && projection.viewCount == 2 && !monoFrame &&
+                            !aimFrameQueued && !theaterPresentation &&
+                            TitleAdapter_GetRuntimeMode() == RuntimeMode::Gameplay)
+                        {
+                            const auto& left = projectionViews[0].subImage.imageRect.extent;
+                            const auto& right = projectionViews[1].subImage.imageRect.extent;
+                            const unsigned match = runtime_resolution::MatchPercent(
+                                g_stereoW, g_stereoH, std::min(left.width, right.width),
+                                std::min(left.height, right.height), kNativeRenderWidth, kNativeRenderHeight);
+                            static unsigned candidate = 0;
+                            static uint64_t candidateSince = 0;
+                            const uint64_t now = GetTickCount64();
+                            if (candidate != match)
+                            {
+                                candidate = match;
+                                candidateSince = now;
+                            }
+                            else if (match && now - candidateSince >= 500)
+                                D3D_ObserveRuntimeResolutionScale(match);
+                        }
                         if (reachProjectionAdmitted)
                         {
                             if (theaterPresentation)
@@ -21258,8 +21286,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     static XrDuration longestMirrorSourceGap = 0;
                     static uint64_t mirrorReportMs = 0;
                     ++mirrorFrames;
+                    static bool wasKeepingHostDesktop = false;
+                    if (keepHostDesktop != wasKeepingHostDesktop)
+                    {
+                        LOG("desktop mirror: Reclaimer native menu %s", keepHostDesktop ? "shown" : "released");
+                        wasKeepingHostDesktop = keepHostDesktop;
+                    }
                     bool desktopMirrorDrawn = false;
-                    if (stereoWorldFrame && !D3D_HostUiPanelIsScreen())
+                    if (stereoWorldFrame && !keepHostDesktop)
                     {
                         const bool canDrawTier1 = g_config.desktop_mirror && desktopMirrorCaptured &&
                             stereoCoverValid && desktopMirrorEye >= 0 && desktopMirrorEye < 2 &&
@@ -21282,25 +21316,16 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             vr_desktop_mirror::ViewerParams viewerParams{};
                             viewerParams.eye = desktopMirrorEye;
                             viewerParams.horizontalFovDeg = g_config.desktop_mirror_fov;
-                            float coverHalfX = stereoCoverHalfX[desktopMirrorEye];
-                            float coverHalfY = stereoCoverHalfY[desktopMirrorEye];
+                            const float coverHalfX = stereoCoverHalfX[desktopMirrorEye];
+                            const float coverHalfY = stereoCoverHalfY[desktopMirrorEye];
+                            float aimFrameAspect = 0.0f;
                             if (desktopMirrorAimFrame)
                             {
-                                viewerParams.smoothing = 0.0f;
-                                viewerParams.levelHorizon = false;
-                                viewerParams.motionBlur = false;
-                                viewerParams.motionBlurStrength = 0.0f;
+                                // The native scope mask and HUD are already in
+                                // the zoom image. Show the whole quad's picture.
+                                aimFrameAspect = aimFrameQuads[0].size.width / aimFrameQuads[0].size.height;
                                 g_desktopMirrorSmoother.Reset();
                                 g_spectatorWindowSmoother.Reset();
-                                const float afTanX = g_aimFramePicture.tanX.load(std::memory_order_relaxed);
-                                const float afTanY = g_aimFramePicture.tanY.load(std::memory_order_relaxed);
-                                if (std::isfinite(afTanX) && std::isfinite(afTanY) &&
-                                    afTanX > 1.0e-4f && afTanX < 100.0f &&
-                                    afTanY > 1.0e-4f && afTanY < 100.0f)
-                                {
-                                    coverHalfX = std::atan(afTanX);
-                                    coverHalfY = std::atan(afTanY);
-                                }
                             }
                             else
                             {
@@ -21339,14 +21364,15 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     winW, winH, bd.Width, bd.Height,
                                     g_config.desktop_mirror_aspect_16_9, mainVp))
                             {
+                                vr_desktop_mirror::ContainAimFrame(aimFrameAspect, mainVp);
                                 const D3D11_VIEWPORT mainD3dVp{
                                     mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
                                 desktopMirrorDrawn =
-                                    vr_desktop_mirror::StepDesktopViewer(
+                                    (desktopMirrorAimFrame || vr_desktop_mirror::StepDesktopViewer(
                                         g_desktopMirrorSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         mainVp.frustumWidth, mainVp.frustumHeight,
-                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs) &&
+                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs)) &&
                                     DrawDesktopViewer(
                                         g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                                         backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
@@ -21358,7 +21384,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
                             if (wantSpec.dedicatedWindow)
                             {
-                                if (vr_desktop_mirror::StepDesktopViewer(
+                                if (desktopMirrorAimFrame)
+                                {
+                                    spectatorTier1Ready = true;
+                                    spectatorAimFrameAspect = aimFrameAspect;
+                                }
+                                else if (vr_desktop_mirror::StepDesktopViewer(
                                         g_spectatorWindowSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         static_cast<long>(wantSpec.width), static_cast<long>(wantSpec.height),
@@ -21377,7 +21408,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 g_spectatorWindowSmoother.Reset();
                             }
 
-                            if (spectatorTier1Ready)
+                            if (desktopMirrorAimFrame)
+                            {
+                                ResetDesktopViewerReadout();
+                            }
+                            else if (spectatorTier1Ready)
                             {
                                 g_desktopMirrorLastEffectiveHfov.store(
                                     spectatorFrustum.effectiveHorizontalFovDeg, std::memory_order_relaxed);
@@ -21396,13 +21431,23 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 ResetDesktopViewerReadout();
                             }
 
-                            mirrorDraws += desktopMirrorDrawn ? 1u : 0u;
+                            static unsigned cameraBlurFrames = 0, historyBlendFrames = 0;
+                            if (desktopMirrorDrawn)
+                            {
+                                ++mirrorDraws;
+                                cameraBlurFrames += shaderConstants.blurParams[0] > 0.5f;
+                                historyBlendFrames += g_desktopMirrorHistorySrv && shaderConstants.historyRow2[3] > 0.0f;
+                            }
                             if (mirrorReport)
                             {
                                 LOG("desktop mirror: %u of %u frames drawn; source %llu at %lld ns; %u repeats; longest source interval %.2f ms",
                                     mirrorDraws, mirrorFrames, static_cast<unsigned long long>(desktopMirrorSourceSerial),
                                     static_cast<long long>(desktopMirrorSourceTime), mirrorRepeated,
                                     static_cast<double>(longestMirrorSourceGap) * 1e-6);
+                                LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, blur enabled %d, strength %.2f",
+                                    cameraBlurFrames, historyBlendFrames, g_config.desktop_mirror_motion_blur,
+                                    g_config.desktop_mirror_motion_blur_strength);
+                                cameraBlurFrames = historyBlendFrames = 0;
                                 mirrorReportMs = mirrorNowMs;
                                 mirrorDraws = mirrorFrames = mirrorRepeated = 0;
                                 longestMirrorSourceGap = 0;
@@ -21805,7 +21850,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         ResetPreparedFrame();
         PresentSpectatorWindowFrame(sc, spectatorTier1Ready, spectatorConstants,
-                                     spectatorMainWinW, spectatorMainWinH);
+                                     spectatorMainWinW, spectatorMainWinH, spectatorAimFrameAspect);
         spectatorPresented = true;
         if (XR_FAILED(r))
         {
@@ -24244,6 +24289,14 @@ void VR_GetDlssStatus(char* out, size_t bytes)
     AcquireSRWLockShared(&g_dlssStatusLock);
     snprintf(out, bytes, "%s", g_dlssStatusText);
     ReleaseSRWLockShared(&g_dlssStatusLock);
+}
+
+bool VR_GetRuntimeEyeResolution(unsigned& width, unsigned& height)
+{
+    const uint64_t size = g_recommendedEyeSize.load(std::memory_order_relaxed);
+    width = static_cast<unsigned>(size >> 32);
+    height = static_cast<unsigned>(size);
+    return width && height;
 }
 
 bool VR_GetDlssRenderPlan(VrDlssRenderPlan& out)

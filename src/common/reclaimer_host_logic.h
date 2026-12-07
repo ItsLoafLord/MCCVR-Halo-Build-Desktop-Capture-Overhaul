@@ -740,6 +740,13 @@ inline PanelAlpha PanelAlphaFor(uint32_t draws, uint32_t unblended, bool coverag
 }
 // Does a screen of the host's leave the picture stereo? Only over a frame of the game (there is no stereo picture
 // without one), and only while the panel is being made.
+// A fresh, small overlay can outlast a menu. Keep the native menu when
+// coverage is unknown, but resume the desktop effects once only the HUD remains.
+inline bool KeepHostScreenOnDesktop(bool screen, bool measured, uint32_t coveragePermille)
+{
+    return screen && (!measured || coveragePermille >= ScreenRule::kSmallPermille);
+}
+
 inline bool ScreenShownAsPanel(bool screen, bool gameFrame, bool panelUsable)
 {
     return screen && gameFrame && panelUsable;

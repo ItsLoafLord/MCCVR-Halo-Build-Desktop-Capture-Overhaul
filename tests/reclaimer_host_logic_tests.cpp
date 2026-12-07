@@ -573,6 +573,10 @@ int main()
         CHECK(PanelAlphaFor(1, 1, false, 0) == PanelAlpha::Premultiplied);     // not measured
         CHECK(PanelAlphaFor(3, 2, true, 1000) == PanelAlpha::Premultiplied);   // one blended draw among them
         CHECK(PanelAlphaFor(0, 0, true, 1000) == PanelAlpha::Premultiplied);
+        CHECK(!KeepHostScreenOnDesktop(true, true, 8));  // 0.8% gameplay overlay after resume
+        CHECK(KeepHostScreenOnDesktop(true, true, 1000));
+        CHECK(KeepHostScreenOnDesktop(true, false, 0));
+        CHECK(!KeepHostScreenOnDesktop(false, true, 1000));
         CHECK(ScreenShownAsPanel(true, true, true));
         CHECK(!ScreenShownAsPanel(true, false, true));      // the host's own menu: no frame of the game under it
         CHECK(!ScreenShownAsPanel(true, true, false));      // no panel: the flat picture, as before

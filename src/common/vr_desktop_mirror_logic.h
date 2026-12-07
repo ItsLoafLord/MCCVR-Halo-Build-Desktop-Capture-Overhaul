@@ -151,6 +151,24 @@ inline bool ComputeTargetViewport(long windowWidth, long windowHeight, uint32_t 
         out.width > 0.0f && out.height > 0.0f;
 }
 
+// Fit a composed zoom frame in the viewer's display-space rectangle. Its
+// drawing surface can have a different aspect from the physical window.
+inline void ContainAimFrame(float aspect, TargetViewport& viewport) noexcept
+{
+    if (!std::isfinite(aspect) || aspect <= 0.0f ||
+        viewport.frustumWidth <= 0 || viewport.frustumHeight <= 0)
+        return;
+    const float displayAspect =
+        static_cast<float>(viewport.frustumWidth) / static_cast<float>(viewport.frustumHeight);
+    const float width = viewport.width * std::min(1.0f, aspect / displayAspect);
+    const float height = viewport.height * std::min(1.0f, displayAspect / aspect);
+    viewport.letterboxed |= width < viewport.width || height < viewport.height;
+    viewport.left += (viewport.width - width) * 0.5f;
+    viewport.top += (viewport.height - height) * 0.5f;
+    viewport.width = width;
+    viewport.height = height;
+}
+
 inline bool ComputeContainViewport(uint32_t srcWidth, uint32_t srcHeight, uint32_t dstWidth,
                                    uint32_t dstHeight, TargetViewport& out) noexcept
 {

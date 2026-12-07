@@ -1422,6 +1422,7 @@ struct VrDlssRenderPlan
     bool plannedDlss = false;
     bool runtimePresent = false;
 };
+bool VR_GetRuntimeEyeResolution(unsigned& width, unsigned& height);
 bool VR_GetDlssRenderPlan(VrDlssRenderPlan& out);
 
 void VR_ObserveReachAlternateDepthBind(ID3D11DeviceContext* context, UINT renderTargetCount, ID3D11DepthStencilView* depth);

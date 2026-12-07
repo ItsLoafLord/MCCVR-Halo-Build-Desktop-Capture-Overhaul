@@ -1583,6 +1583,8 @@ struct Config
     // high 1.30, ultra 1.80, keith david 2.64 = 8K width) are only F1 shortcuts.
     // The OpenXR projection remains at the headset's full size.
     float resolution_scale = 1.0f;
+    bool match_openxr_resolution = false;
+    float openxr_resolution_trim = 1.0f;
 
     // Fit the desktop game window to your monitor while the HEADSET keeps
     // rendering at the full resolution_scale size. On a monitor smaller than the

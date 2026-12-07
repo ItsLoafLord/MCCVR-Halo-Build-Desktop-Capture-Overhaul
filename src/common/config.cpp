@@ -513,6 +513,8 @@ static void Clamp()
         ? std::clamp(g_config.game_brightness, 0.5f, 2.0f) : TitleTunables{}.game_brightness;
     // Free-form: a hand-typed 0.90 stays 0.90. (Until 2026-07-20 this snapped
     // to the six installer tiers, so any custom value was silently rounded.)
+    g_config.openxr_resolution_trim = std::isfinite(g_config.openxr_resolution_trim)
+        ? std::clamp(g_config.openxr_resolution_trim, 0.5f, 1.0f) : 1.0f;
     g_config.resolution_scale = std::clamp(g_config.resolution_scale,
                                            kResolutionScaleMin, kResolutionScaleMax);
     g_config.draw_distance = std::clamp(g_config.draw_distance,
@@ -2324,6 +2326,10 @@ void ConfigLoad(const wchar_t* path)
             continue; // retired runtime tag-index picker; accept old configs quietly
         else if (!strcmp(key, "game_brightness"))
             ParseFloatSetting(key, val, g_config.game_brightness);
+        else if (!strcmp(key, "match_openxr_resolution"))
+            g_config.match_openxr_resolution = atoi(val) != 0;
+        else if (!strcmp(key, "openxr_resolution_trim"))
+            ParseFloatSetting(key, val, g_config.openxr_resolution_trim);
         else if (!strcmp(key, "resolution_scale"))
             g_config.resolution_scale = (float)atof(val);
         else if (!strcmp(key, "fit_desktop_window"))
@@ -3766,7 +3772,9 @@ void ConfigSave()
     fprintf(f, "# The headset projection stays full-size; the complete eye is upscaled.\n");
     fprintf(f, "# (default %.2f, range %.2f to %.2f)\n",
             d.resolution_scale, kResolutionScaleMin, kResolutionScaleMax);
-    fprintf(f, "resolution_scale = %.2f\n\n", g_config.resolution_scale);
+    fprintf(f, "resolution_scale = %.2f\n", g_config.resolution_scale);
+    fprintf(f, "match_openxr_resolution = %d\n", g_config.match_openxr_resolution ? 1 : 0);
+    fprintf(f, "openxr_resolution_trim = %.2f\n\n", g_config.openxr_resolution_trim);
     fprintf(f, "# Fit the desktop window to your monitor while the headset keeps the\n");
     fprintf(f, "# full resolution_scale render above. Turn this on when your render is\n");
     fprintf(f, "# larger than your monitor and MCC's menu (the \"Halo 3\" tile, Quit)\n");

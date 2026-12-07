@@ -1059,13 +1059,46 @@ static bool DlssRuntimeBesideMod()
         (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+static std::atomic<unsigned> g_runtimeResolutionPercent{0};
+static wchar_t g_runtimeResolutionCache[MAX_PATH]{};
+
+float D3D_GetConfiguredResolutionScale()
+{
+    const unsigned percent = g_runtimeResolutionPercent.load(std::memory_order_relaxed);
+    return g_config.match_openxr_resolution && percent
+        ? std::clamp(percent * 0.01f * g_config.openxr_resolution_trim,
+                     kResolutionScaleMin, kResolutionScaleMax)
+        : g_config.resolution_scale;
+}
+
+void D3D_ObserveRuntimeResolutionScale(unsigned percent)
+{
+    if (g_runtimeResolutionPercent.exchange(percent, std::memory_order_relaxed) == percent)
+        return;
+    if (g_runtimeResolutionCache[0])
+    {
+        wchar_t value[16]{};
+        swprintf_s(value, L"%u", percent);
+        if (!WritePrivateProfileStringW(L"OpenXR", L"ScalePercent", value, g_runtimeResolutionCache))
+            LOG("OpenXR matching: could not save Reclaimer's startup resolution");
+    }
+}
+
 static void InitRenderPlan()
 {
+    if (g_hostOwnsRenderSize && LogDirectory() && *LogDirectory() &&
+        swprintf_s(g_runtimeResolutionCache, L"%s\\halomccvr-openxr-resolution.ini", LogDirectory()) > 0)
+    {
+        const unsigned cached = GetPrivateProfileIntW(
+            L"OpenXR", L"ScalePercent", 0, g_runtimeResolutionCache);
+        if (cached >= 35 && cached <= 275)
+            g_runtimeResolutionPercent.store(cached, std::memory_order_relaxed);
+    }
     g_planDlssRuntimePresent = DlssRuntimeBesideMod();
     int nativeW = 0, nativeH = 0;
     nativeW = kNativeRenderWidth; nativeH = kNativeRenderHeight;
     const dlss::RenderPlan worldPlan = dlss::PlanRender(
-        nativeW, nativeH, g_config.resolution_scale,
+        nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
         g_config.upscaler, g_config.dlss_mode, g_planDlssRuntimePresent);
     const dlss::RenderPlan plan = dlss::PlanPresentation(worldPlan, RuntimeMode::Shell);
     g_planRenderW = (UINT)plan.renderW;
@@ -1086,12 +1119,12 @@ static void InitRenderPlan()
         envOutputW = (UINT)_wtoi(buf);
     if (GetEnvironmentVariableW(L"HALO3XR_OUTPUT_H", buf, 32) > 0)
         envOutputH = (UINT)_wtoi(buf);
-    if (envRenderW && envRenderH)
+    if (!g_config.match_openxr_resolution && envRenderW && envRenderH)
     {
         g_planRenderW = envRenderW;
         g_planRenderH = envRenderH;
     }
-    if (envOutputW && envOutputH)
+    if (!g_config.match_openxr_resolution && envOutputW && envOutputH)
     {
         g_planOutputW = envOutputW;
         g_planOutputH = envOutputH;
@@ -3443,6 +3476,15 @@ bool D3D_HostUiPanelIsScreen()
     const ULONGLONG at = g_hostUiPanelScreenMs.load(std::memory_order_acquire);
     const ULONGLONG now = GetTickCount64();
     return at && now >= at && now - at <= 500;
+}
+
+bool D3D_KeepHostScreenOnDesktop()
+{
+    if (!D3D_HostUiPanelIsScreen())
+        return false;
+    uint32_t coverage = 0;
+    const bool measured = D3D_HostUiCoverage(coverage);
+    return reclaimer_host::KeepHostScreenOnDesktop(true, measured, coverage);
 }
 
 static void STDMETHODCALLTYPE OMSetRenderTargetsHook(ID3D11DeviceContext* context, UINT count,

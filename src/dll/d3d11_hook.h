@@ -49,6 +49,7 @@ void D3D_HostUiPanelGiveUp(const char* why);
 // every pass; the menu pointer works on the panel while it is. Stale after half a second.
 void D3D_HostUiPanelCarriesScreen(bool screen);
 bool D3D_HostUiPanelIsScreen();
+bool D3D_KeepHostScreenOnDesktop();
 
 // True only after Halo 2's identified native crosshair shader has completed a
 // capture for the currently loaded halo2.dll generation. Until then the shared
@@ -130,6 +131,9 @@ void D3D_GetRenderPlan(unsigned& renderW, unsigned& renderH,
 // Deferred means a title is loading: no published dimensions change. The UI
 // handler repeats that admission check before publishing and sending WM_SIZE.
 enum class D3DRenderPlanResult { Unchanged, Requested, RestartNeeded, Deferred };
+float D3D_GetConfiguredResolutionScale();
+void D3D_ObserveRuntimeResolutionScale(unsigned percent);
+
 D3DRenderPlanResult D3D_RequestRenderPlan(
     unsigned renderW, unsigned renderH, unsigned outputW, unsigned outputH,
     bool dlss);

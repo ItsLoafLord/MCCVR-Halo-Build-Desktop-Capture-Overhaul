@@ -3741,6 +3741,21 @@ namespace
             ImGui::TextWrapped("In Project Reclaimer this sets the game's size while Project Reclaimer's own "
                                "Settings > Graphics > Render resolution is Native. Its other choices keep "
                                "their own size. A change needs a restart of Project Reclaimer.");
+        changed |= ImGui::Checkbox("Match OpenXR resolution", &g_config.match_openxr_resolution);
+        if (g_config.match_openxr_resolution)
+        {
+            changed |= vr_menu::SliderFloat("Matched resolution trim", &g_config.openxr_resolution_trim,
+                                            0.50f, 1.00f, "%.2fx");
+            unsigned eyeW = 0, eyeH = 0;
+            if (VR_GetRuntimeEyeResolution(eyeW, eyeH))
+                ImGui::TextDisabled("OpenXR recommendation: %u x %u per eye", eyeW, eyeH);
+            else
+                ImGui::TextDisabled("Waiting for OpenXR eye resolution.");
+            if (g_hostOwnsRenderSize)
+                ImGui::TextWrapped("Enter a stereo match to measure your current preset, then restart "
+                    "Project Reclaimer to apply it. Use Borderless with Native render resolution.");
+        }
+        ImGui::BeginDisabled(g_config.match_openxr_resolution);
         changed |= vr_menu::SliderFloat("Resolution scale", &g_config.resolution_scale,
                                       kResolutionScaleMin, kResolutionScaleMax, "%.2fx");
         if (g_hostOwnsRenderSize && ImGui::IsItemHovered())
@@ -3772,8 +3787,10 @@ namespace
                 changed = true;
             }
         }
-        nextWidth=scaleEven(kNativeRenderWidth,g_config.resolution_scale);
-        nextHeight=scaleEven(kNativeRenderHeight,g_config.resolution_scale);
+        ImGui::EndDisabled();
+        const float requestedScale = D3D_GetConfiguredResolutionScale();
+        nextWidth=scaleEven(kNativeRenderWidth,requestedScale);
+        nextHeight=scaleEven(kNativeRenderHeight,requestedScale);
         // Project Reclaimer is given the size fitted into what it accepts (d3d11_hook.cpp, HostWantRenderSize).
         if(g_hostOwnsRenderSize)
         {
