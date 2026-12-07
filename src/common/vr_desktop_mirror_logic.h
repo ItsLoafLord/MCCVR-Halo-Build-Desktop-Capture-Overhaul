@@ -528,17 +528,17 @@ inline float FitVerticalFraming(const Quat& view, const FrustumResult& frustum, 
 }
 
 inline Quat ClampRelativeRotationToCover(const Quat& baseQ, const Quat& desiredQ, float outTanX, float outTanY,
-                                         float coverTanX, float coverTanY) noexcept
+                                         float coverTanX, float coverTanY, float verticalOffsetUv = 0.0f) noexcept
 {
     const Quat desired = Normalize(desiredQ);
-    if (FitsInCover(desired, outTanX, outTanY, coverTanX, coverTanY))
+    if (FitsInCover(desired, outTanX, outTanY, coverTanX, coverTanY, verticalOffsetUv))
         return desired;
 
     Quat loQ = Normalize(baseQ);
-    if (!FitsInCover(loQ, outTanX, outTanY, coverTanX, coverTanY))
+    if (!FitsInCover(loQ, outTanX, outTanY, coverTanX, coverTanY, verticalOffsetUv))
     {
         loQ = Quat{};
-        if (!FitsInCover(loQ, outTanX, outTanY, coverTanX, coverTanY))
+        if (!FitsInCover(loQ, outTanX, outTanY, coverTanX, coverTanY, verticalOffsetUv))
             return Quat{};
     }
 
@@ -549,7 +549,7 @@ inline Quat ClampRelativeRotationToCover(const Quat& baseQ, const Quat& desiredQ
     {
         const float mid = 0.5f * (lo + hi);
         const Quat candidate = Slerp(loQ, desired, mid);
-        if (FitsInCover(candidate, outTanX, outTanY, coverTanX, coverTanY))
+        if (FitsInCover(candidate, outTanX, outTanY, coverTanX, coverTanY, verticalOffsetUv))
         {
             lo = mid;
             best = candidate;
@@ -563,7 +563,7 @@ inline Quat ClampRelativeRotationToCover(const Quat& baseQ, const Quat& desiredQ
 }
 
 inline Quat ClampRelativeSmooth1D(const Quat& qRel, float outTanX, float outTanY, float coverTanX,
-                                  float coverTanY) noexcept
+                                  float coverTanY, float verticalOffsetUv = 0.0f) noexcept
 {
     const Quat n = Normalize(qRel);
     const Vec3 fwd = Rotate(n, {0.0f, 0.0f, -1.0f});
@@ -585,7 +585,7 @@ inline Quat ClampRelativeSmooth1D(const Quat& qRel, float outTanX, float outTanY
         Clamp(yaw, -marginH, marginH),
         Clamp(pitch, -marginV, marginV),
         Clamp(roll, -marginR, marginR));
-    return ClampRelativeRotationToCover(Quat{}, q1d, outTanX, outTanY, coverTanX, coverTanY);
+    return ClampRelativeRotationToCover(Quat{}, q1d, outTanX, outTanY, coverTanX, coverTanY, verticalOffsetUv);
 }
 
 struct alignas(16) ShaderConstants
@@ -645,10 +645,13 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
         row2[0] = m.m[6]; row2[1] = m.m[7]; row2[2] = m.m[8]; row2[3] = 0.0f;
     };
 
+    // Reserve the selected crop before allocating any cover to head motion.
+    const float verticalOffset = FitVerticalFraming(Quat{}, outFrustum, params.verticalFramingPercent);
     const auto writeBaseConstants = [&](const Quat& qRel) {
         const Mat3 m = ToMat3(qRel);
         writeRotRows(m, outConstants.rotRow0, outConstants.rotRow1, outConstants.rotRow2);
         writeRotRows(m, outConstants.blurRow0, outConstants.blurRow1, outConstants.blurRow2);
+        outConstants.rotRow0[3] = verticalOffset;
         outConstants.frustum[0] = outFrustum.outTanX;
         outConstants.frustum[1] = outFrustum.outTanY;
         outConstants.frustum[2] = 0.5f / outFrustum.coverTanX;
@@ -700,7 +703,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
         const Quat qDesired = Slerp(state.smoothed, qActual, alpha);
         const Quat qRelRaw = Normalize(Mul(Conjugate(qActual), qDesired));
         qRelSmooth = ClampRelativeSmooth1D(qRelRaw, outFrustum.outTanX, outFrustum.outTanY,
-                                           outFrustum.coverTanX, outFrustum.coverTanY);
+                                           outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
         state.smoothed = Normalize(Mul(qActual, qRelSmooth));
         state.valid = true;
     }
@@ -711,17 +714,16 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
         const Quat qTarget = StripRoll(state.smoothed);
         const Quat qRelLeveled = Normalize(Mul(Conjugate(qActual), qTarget));
         qRelFinal = ClampRelativeRotationToCover(qRelSmooth, qRelLeveled, outFrustum.outTanX, outFrustum.outTanY,
-                                                 outFrustum.coverTanX, outFrustum.coverTanY);
+                                                 outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
     }
     else if (!FitsInCover(qRelFinal, outFrustum.outTanX, outFrustum.outTanY,
-                          outFrustum.coverTanX, outFrustum.coverTanY))
+                          outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset))
     {
         qRelFinal = ClampRelativeRotationToCover(Quat{}, qRelFinal, outFrustum.outTanX, outFrustum.outTanY,
-                                                 outFrustum.coverTanX, outFrustum.coverTanY);
+                                                 outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
     }
 
     writeBaseConstants(qRelFinal);
-    outConstants.rotRow0[3] = FitVerticalFraming(qRelFinal, outFrustum, params.verticalFramingPercent);
 
     const Quat qViewCurrent = Normalize(Mul(qActual, qRelFinal));
     const float blurStrength = std::isfinite(params.motionBlurStrength)

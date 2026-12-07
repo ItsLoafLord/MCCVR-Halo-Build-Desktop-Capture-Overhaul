@@ -18452,38 +18452,27 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         float comfortFadeAlpha = UpdatePauseTransition();
 
-        // M2: per-eye pose + field of view for this frame (foundation for
-        // stereo rendering — not used to render yet).
-        bool viewsValid = false;
-        uint32_t locatedViewCount = 0;
-        if (!g_views.empty())
+        // Use the published views from before rendering. A later locate at
+        // the same display time can return a different prediction.
+        const bool viewsValid = g_preparedFrame.viewsValid &&
+            g_preparedFrame.viewCount != 0 && g_preparedFrame.viewCount == g_views.size() &&
+            g_preparedViewSerialPublished.load(std::memory_order_acquire) == g_preparedFrame.serial;
+        const uint32_t locatedViewCount = viewsValid ? g_preparedFrame.viewCount : 0;
+        if (viewsValid)
         {
-            XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
-            vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-            vli.displayTime = fs.predictedDisplayTime;
-            vli.space = g_localSpace;
-            XrViewState vs{XR_TYPE_VIEW_STATE};
-            if (XR_SUCCEEDED(xrLocateViews(g_session, &vli, &vs, (uint32_t)g_views.size(),
-                                           &locatedViewCount, g_views.data())) &&
-                locatedViewCount == g_views.size() &&
-                (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) &&
-                (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
+            static bool loggedEyes = false;
+            if (!loggedEyes)
             {
-                viewsValid = true;
-                static bool loggedEyes = false;
-                if (!loggedEyes)
-                {
-                    for (uint32_t i = 0; i < locatedViewCount; i++)
-                        LOG("M2: eye %u pose(%.3f,%.3f,%.3f) fov L%.1f R%.1f U%.1f D%.1f deg", i,
-                            g_views[i].pose.position.x, g_views[i].pose.position.y, g_views[i].pose.position.z,
-                            g_views[i].fov.angleLeft * 57.2958f, g_views[i].fov.angleRight * 57.2958f,
-                            g_views[i].fov.angleUp * 57.2958f, g_views[i].fov.angleDown * 57.2958f);
-                    // Interpupillary distance = horizontal gap between the eye poses.
-                    if (locatedViewCount >= 2)
-                        LOG("M2: eye separation (IPD) = %.1f mm",
-                            (g_views[1].pose.position.x - g_views[0].pose.position.x) * 1000.0f);
-                    loggedEyes = true;
-                }
+                for (uint32_t i = 0; i < locatedViewCount; i++)
+                    LOG("M2: eye %u pose(%.3f,%.3f,%.3f) fov L%.1f R%.1f U%.1f D%.1f deg", i,
+                        g_views[i].pose.position.x, g_views[i].pose.position.y, g_views[i].pose.position.z,
+                        g_views[i].fov.angleLeft * 57.2958f, g_views[i].fov.angleRight * 57.2958f,
+                        g_views[i].fov.angleUp * 57.2958f, g_views[i].fov.angleDown * 57.2958f);
+                // Interpupillary distance = horizontal gap between the eye poses.
+                if (locatedViewCount >= 2)
+                    LOG("M2: eye separation (IPD) = %.1f mm",
+                        (g_views[1].pose.position.x - g_views[0].pose.position.x) * 1000.0f);
+                loggedEyes = true;
             }
         }
 

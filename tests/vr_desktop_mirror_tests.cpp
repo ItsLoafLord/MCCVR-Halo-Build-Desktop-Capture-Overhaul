@@ -583,6 +583,31 @@ void TestVerticalFraming()
                 Check(ProjectDesktopUv(c, x, y, u, v) && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f,
                       "Vertical framing never samples past the rendered eye");
     }
+    // Head turns must spend only the cover left after placing the crop.
+    for (float percent : {-25.0f, 25.0f})
+    {
+        state.Reset();
+        params.smoothing = 1.0f;
+        params.verticalFramingPercent = percent;
+        step(percent);
+        const float expected = c.rotRow0[3];
+        for (int frame = 1; frame <= 48; ++frame)
+        {
+            time += 13'888'889;
+            const float angle = 0.04f * static_cast<float>(frame <= 24 ? frame : 48 - frame);
+            const auto pose = FromYawPitchRoll(angle * 0.5f, angle, -angle * 0.3f);
+            Check(StepDesktopViewer(state, time, 1, pose, coverX, coverY, 1920, 1080, params, c, f) &&
+                      Near(c.rotRow0[3], expected),
+                  "Head turns and leveling preserve the selected crop");
+            for (float x : {0.0f, 1.0f})
+                for (float y : {0.0f, 1.0f})
+                    Check(ProjectDesktopUv(c, x, y, u, v) && u >= 0 && u <= 1 && v >= 0 && v <= 1,
+                          "The moving offset crop stays inside the eye");
+        }
+        time += 13'888'889;
+        StepDesktopViewer(state, time, 1, {0, 0, 0, 0}, coverX, coverY, 1920, 1080, params, c, f);
+        Check(Near(c.rotRow0[3], expected), "Tracking fallback preserves the selected crop");
+    }
 }
 
 void TestComposedFrameMotionBlur()
