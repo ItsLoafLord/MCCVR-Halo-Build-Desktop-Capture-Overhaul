@@ -79,6 +79,8 @@ bool CaptureRecoilEnvelope(int16_t user,const void* definition,float scale,float
         }
         recoilVoices[oldest]=pending;
     } __finally { hapticWriter.clear(std::memory_order_release); }
+    VR_NotifyWeaponRecoilShot(GameTitle::HaloCE, pending.source.generation, false,
+        (std::max)(pending.amplitude[0], pending.amplitude[1]));
     ++hapticCaptured;return true;
 }
 void HapticEnqueueBody(int16_t user,const void* definition,float scale,float duration,uintptr_t caller)

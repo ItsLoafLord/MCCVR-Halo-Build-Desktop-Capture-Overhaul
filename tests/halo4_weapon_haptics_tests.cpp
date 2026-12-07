@@ -12,6 +12,7 @@ struct Pulse{uint32_t generation;bool secondary,supported;float amplitude;};
 Pulse pulses[64]{};int pulseCount=0,checks=0,failures=0;
 uint64_t token=10;
 uint64_t VR_WeaponHapticToken(GameTitle,uint32_t,bool){return token;}
+void VR_NotifyWeaponRecoilShot(GameTitle,uint32_t,bool,float) noexcept {}
 bool VR_PulseWeaponHaptics(GameTitle,uint32_t generation,bool secondary,bool supported,float amplitude,uint64_t sourceToken){
     if(sourceToken!=token)return false;
     if(pulseCount<64)pulses[pulseCount++]={generation,secondary,supported,amplitude};return true;

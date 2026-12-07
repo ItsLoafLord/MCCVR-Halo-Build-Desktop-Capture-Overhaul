@@ -27,6 +27,7 @@ static unsigned pulseCount[2]{},stockCount{},nativeUpdates{},nativeEvaluations{}
 static float amplitude[2]{};static bool lastSupported{};
 static uint64_t testToken=3;
 static uint64_t VR_WeaponHapticToken(GameTitle,uint32_t,bool) noexcept{return testToken;}
+static void VR_NotifyWeaponRecoilShot(GameTitle,uint32_t,bool,float) noexcept {}
 static void Check(bool pass,const char* name){++checks;if(!pass){++failures;std::fprintf(stderr,"H2 haptic: %s\n",name);}}
 static bool VR_PulseWeaponHaptics(GameTitle title,uint32_t generation,bool second,bool supported,float value,uint64_t token) noexcept {
     Check(token==testToken&&token!=0,"private voice carries its original live hand token");

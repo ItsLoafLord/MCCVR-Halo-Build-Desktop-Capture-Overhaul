@@ -119,6 +119,8 @@ struct ControllerRig
     bool armIk{true},floatingHands{true},shoulderLevel{true};
     float gunScale{0.96f},supportScale{0.96f};
     float visualPitchDeg{},visualYawDeg{},visualRollDeg{};
+    float visualRecoilPitchDeg{},visualRecoilYawDeg{},visualRecoilRollDeg{};
+    float visualRecoilForwardM{},visualRecoilUpM{};
     float supportMountPitchDeg{},supportMountYawDeg{},supportMountRollDeg{};
     float gunForwardM{-0.14f},gunRightM{},gunUpM{};
     float leftGunForwardM{-.16f},leftGunRightM{-.02f},leftGunUpM{-.05f};

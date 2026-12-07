@@ -113,6 +113,8 @@ bool Finish(Pending& p,uint32_t tag,float scale) {
         const uint32_t empty[3]{UINT32_MAX,UINT32_MAX,0x3F800000};
         std::memcpy(queue+offset,empty,sizeof(empty));
     }
+    VR_NotifyWeaponRecoilShot(GameTitle::Halo3ODST, p.voice.owner.generation,
+        p.voice.owner.slot == 1, scale);
     ++runtime.captured;return true;
 }
 __declspec(noinline) void FinishSafe(Pending& p,uint32_t tag,float scale) {

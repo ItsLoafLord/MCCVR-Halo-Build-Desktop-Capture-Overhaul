@@ -103,6 +103,8 @@ int main()
     g_config.grenade_throw_pitch_bias_deg = -7.5f;
     g_config.turn_disable_on_foot = true;
     g_config.horizontal_body_lock = true;
+    g_config.visual_weapon_recoil = false;
+    g_config.visual_weapon_recoil_strength = 1.45f;
     ConfigSave();
 
     g_unknownKeys.clear();
@@ -170,6 +172,9 @@ int main()
           "grenade_throw_pitch_bias_deg is remembered");
     Check(g_config.turn_disable_on_foot, "turn_disable_on_foot is remembered");
     Check(g_config.horizontal_body_lock, "horizontal_body_lock is remembered");
+    Check(!g_config.visual_weapon_recoil, "visual_weapon_recoil is remembered");
+    Check(g_config.visual_weapon_recoil_strength > 1.44f && g_config.visual_weapon_recoil_strength < 1.46f,
+          "visual_weapon_recoil_strength is remembered");
 
     // A pre-version-1 file keeps each saved adjustment relative to the old -0.063 m default,
     // including explicit title overrides; nothing is written on load; later edits survive.

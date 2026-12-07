@@ -58,8 +58,10 @@ void Halo3PublishMuzzlePalette(uint16_t tag,const FpInterpolationContext& contex
                 if(!marker || marker->nodeCount!=count || marker->node>=count)continue;
                 const auto& node=destination[marker->node];
                 if(!weapon_muzzle::Transform(*marker,node.scale,node.rotation,node.translation,ray))continue;
+                visual_weapon_recoil::VisualRecoilOffset recoilCheck{};
                 if ((g_config.barrel_pitch_deg!=0 ||
-                    g_config.barrel_yaw_deg!=0 || g_config.barrel_roll_deg!=0)) {
+                    g_config.barrel_yaw_deg!=0 || g_config.barrel_roll_deg!=0 ||
+                    VR_GetVisualRecoil(context.slot, recoilCheck))) {
                     BoneMatrix visual{},neutral{};float scale=1;
                     if (!DesiredWristWorld(context.slot==1,visual,scale,nullptr,&neutral) ||
                         !weapon_alignment::Reframe(visual.rotation,visual.translation,

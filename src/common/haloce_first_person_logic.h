@@ -690,13 +690,19 @@ inline bool ApplyVisualMount(const ControllerRig& rig,float unitsPerMeter,
 {
     const float scale=primary?rig.gunScale:rig.supportScale;
     const float forward=weapon_alignment::Forward(!primary,primary?rig.gunForwardM:rig.leftGunForwardM,rig.supportForwardM);
-    const float pitchDeg=primary?rig.visualPitchDeg:rig.supportMountPitchDeg;
-    const float yawDeg=primary?rig.visualYawDeg:rig.supportMountYawDeg;
-    const float rollDeg=primary?rig.visualRollDeg:rig.supportMountRollDeg;
+    const float pitchDeg=(primary?rig.visualPitchDeg:rig.supportMountPitchDeg)+
+        (primary?rig.visualRecoilPitchDeg:0.0f);
+    const float yawDeg=(primary?rig.visualYawDeg:rig.supportMountYawDeg)+
+        (primary?rig.visualRecoilYawDeg:0.0f);
+    const float rollDeg=(primary?rig.visualRollDeg:rig.supportMountRollDeg)+
+        (primary?rig.visualRecoilRollDeg:0.0f);
+    const float recoilForwardM=primary?rig.visualRecoilForwardM:0.0f;
+    const float recoilUpM=primary?rig.visualRecoilUpM:0.0f;
     if (!Valid(matrix)||!std::isfinite(scale)||!std::isfinite(forward)||
         !std::isfinite(unitsPerMeter)||unitsPerMeter<=0||
         !std::isfinite(pitchDeg)||!std::isfinite(yawDeg)||
-        !std::isfinite(rollDeg)||!std::isfinite(primary?rig.gunRightM:rig.leftGunRightM)||
+        !std::isfinite(rollDeg)||!std::isfinite(recoilForwardM)||!std::isfinite(recoilUpM)||
+        !std::isfinite(primary?rig.gunRightM:rig.leftGunRightM)||
         !std::isfinite(primary?rig.gunUpM:rig.leftGunUpM)) return false;
     NodeMatrix candidate=matrix;
     {
@@ -712,9 +718,9 @@ inline bool ApplyVisualMount(const ControllerRig& rig,float unitsPerMeter,
     }
     candidate.scale=std::clamp(scale,0.3f,3.0f);
     candidate.position=candidate.position+candidate.forward*
-        (forward*unitsPerMeter);
+        ((forward+recoilForwardM)*unitsPerMeter);
     candidate.position=candidate.position-candidate.left*(weapon_alignment::Right(false,primary?rig.gunRightM:rig.leftGunRightM)*unitsPerMeter)+
-            candidate.up*(weapon_alignment::Up(primary?rig.gunUpM:rig.leftGunUpM)*unitsPerMeter);
+            candidate.up*((weapon_alignment::Up(primary?rig.gunUpM:rig.leftGunUpM)+recoilUpM)*unitsPerMeter);
     if (!Valid(candidate)) return false;
     matrix=candidate;return true;
 }

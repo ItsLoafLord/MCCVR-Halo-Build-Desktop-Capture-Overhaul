@@ -2996,6 +2996,32 @@ namespace
         }
         ImGui::Spacing();
         {
+        SettingGroup recoil("Visual weapon recoil", SettingGroup::kNameOnly);
+        changed |= ImGui::Checkbox("Visual weapon recoil", &g_config.visual_weapon_recoil);
+        ImGui::BeginDisabled(!g_config.visual_weapon_recoil);
+        float recoilPct = visual_weapon_recoil::ClampStrength(g_config.visual_weapon_recoil_strength) * 100.0f;
+        if (vr_menu::SliderFloat("Recoil strength", &recoilPct,
+                                 visual_weapon_recoil::kStrengthMin * 100.0f,
+                                 visual_weapon_recoil::kStrengthMax * 100.0f,
+                                 "%.0f%%"))
+        {
+            g_config.visual_weapon_recoil_strength =
+                visual_weapon_recoil::ClampStrength(recoilPct * 0.01f);
+            changed = true;
+        }
+        if (ImGui::SmallButton("Reset visual recoil"))
+        {
+            g_config.visual_weapon_recoil = true;
+            g_config.visual_weapon_recoil_strength = visual_weapon_recoil::kStrengthDefault;
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Adds physical kickback and muzzle rise to the visible weapon and hands when firing "
+                            "across all 6 Halo titles and Project Reclaimer. Purely visual - never affects "
+                            "the headset view, aiming ray, or bullet trajectory.");
+        }
+        ImGui::Spacing();
+        {
         SettingGroup offsets("Gun position offsets (each hand)", SettingGroup::kNameOnly);
         const auto gunBase=weapon_alignment::Baseline(Config_ActiveTitleProfile());
         const auto offsetSlider=[&](const char* label,float& value,float baseline) {

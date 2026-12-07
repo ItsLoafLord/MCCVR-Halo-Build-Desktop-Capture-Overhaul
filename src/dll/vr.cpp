@@ -243,6 +243,41 @@ namespace
     std::atomic<float> g_contactHaptics[2]{};
     WeaponHapticPulses g_weaponHaptics;
     WeaponHapticAdmission g_weaponHapticAdmission;
+
+    struct VisualRecoilSlotSync
+    {
+        std::atomic<uint64_t> pendingPacked{0}; // upper 32 = shot count, lower 32 = intensity milli-sum
+        std::atomic<float> envLatch{0.0f};
+        std::atomic<uint32_t> seq{0};
+        std::atomic<float> pitchDeg{0.0f};
+        std::atomic<float> yawDeg{0.0f};
+        std::atomic<float> rollDeg{0.0f};
+        std::atomic<float> forwardM{0.0f};
+        std::atomic<float> upM{0.0f};
+        std::atomic<bool> active{false};
+    };
+    VisualRecoilSlotSync g_visualRecoilSlots[2]{};
+    std::atomic<float> g_visualRecoilGenericLatch{0.0f};
+    std::atomic<uint32_t> g_visualRecoilNativeTitle{0};
+    std::atomic<uint32_t> g_visualRecoilNativeGen{0};
+    visual_weapon_recoil::HandRecoilState g_visualRecoilState[2]{};
+    visual_weapon_recoil::FallbackRumbleDetector g_visualRecoilFallback[2]{};
+    GameTitle g_visualRecoilTitle = GameTitle::None;
+    uint32_t g_visualRecoilGen = 0;
+
+    void AtomicMaxRecoilFloat(std::atomic<float>& dst, float v) noexcept
+    {
+        if (!std::isfinite(v) || v <= 0.0f)
+            return;
+        float cur = dst.load(std::memory_order_relaxed);
+        while (v > cur && !dst.compare_exchange_weak(
+            cur, v, std::memory_order_release, std::memory_order_relaxed))
+        {
+        }
+    }
+    void LatchVisualRecoilHapticsBeforeConsume() noexcept;
+    void ResetVisualWeaponRecoil() noexcept;
+
     void StopControllerHaptics();
     void LogHeadsetPanelRate();
     bool StartFrameWaitThread();
@@ -12683,6 +12718,152 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             g_preparedFrame.serial, trace.labValid, enriched);
     }
 
+    void PublishVisualRecoilSlot(
+        int slot, const visual_weapon_recoil::VisualRecoilOffset& offset) noexcept
+    {
+        if (slot < 0 || slot > 1)
+            return;
+        auto& sync = g_visualRecoilSlots[slot];
+        const uint32_t s0 = sync.seq.load(std::memory_order_relaxed);
+        sync.seq.store(s0 + 1u, std::memory_order_release);
+        sync.pitchDeg.store(offset.pitchDeg, std::memory_order_relaxed);
+        sync.yawDeg.store(offset.yawDeg, std::memory_order_relaxed);
+        sync.rollDeg.store(offset.rollDeg, std::memory_order_relaxed);
+        sync.forwardM.store(offset.forwardM, std::memory_order_relaxed);
+        sync.upM.store(offset.upM, std::memory_order_relaxed);
+        sync.active.store(offset.active, std::memory_order_relaxed);
+        sync.seq.store(s0 + 2u, std::memory_order_release);
+    }
+
+    void LatchVisualRecoilHapticsBeforeConsume() noexcept
+    {
+        if (!g_config.visual_weapon_recoil)
+            return;
+        const GameTitle title = TitleAdapter_GetActiveTitle();
+        const uint32_t gen = TitleAdapter_GetGeneration(title);
+        if (title == GameTitle::None || !gen)
+            return;
+        const uint64_t now = GetTickCount64();
+        const uint64_t primaryToken = g_weaponHapticAdmission.Token(1, now);
+        const uint64_t secondaryToken = g_weaponHapticAdmission.Token(0, now);
+        AtomicMaxRecoilFloat(
+            g_visualRecoilSlots[0].envLatch,
+            g_weaponHaptics.Read(title, gen, 1, false, now, primaryToken));
+        AtomicMaxRecoilFloat(
+            g_visualRecoilSlots[1].envLatch,
+            g_weaponHaptics.Read(title, gen, 0, false, now, secondaryToken));
+        const float genericNow = (std::max)(
+            g_requestedHaptics.load(std::memory_order_acquire),
+            g_peakHaptics.load(std::memory_order_acquire));
+        AtomicMaxRecoilFloat(g_visualRecoilGenericLatch, genericNow);
+    }
+
+    void ResetVisualWeaponRecoil() noexcept
+    {
+        for (int s = 0; s < 2; ++s)
+        {
+            g_visualRecoilState[s].Reset();
+            g_visualRecoilFallback[s].Reset();
+            g_visualRecoilSlots[s].pendingPacked.store(0, std::memory_order_relaxed);
+            g_visualRecoilSlots[s].envLatch.store(0.0f, std::memory_order_relaxed);
+            PublishVisualRecoilSlot(s, {});
+        }
+        g_visualRecoilGenericLatch.store(0.0f, std::memory_order_relaxed);
+    }
+
+    void AdvanceVisualWeaponRecoilForPreparedFrame(
+        bool padFresh, float dtSeconds) noexcept
+    {
+        const GameTitle title = TitleAdapter_GetActiveTitle();
+        const uint32_t gen = TitleAdapter_GetGeneration(title);
+        if (title != g_visualRecoilTitle || gen != g_visualRecoilGen)
+        {
+            ResetVisualWeaponRecoil();
+            g_visualRecoilTitle = title;
+            g_visualRecoilGen = gen;
+            if (title == GameTitle::None || gen == 0)
+            {
+                g_visualRecoilNativeTitle.store(0, std::memory_order_release);
+                g_visualRecoilNativeGen.store(0, std::memory_order_release);
+            }
+        }
+
+        const bool suppressed = !g_config.visual_weapon_recoil ||
+            title == GameTitle::None || gen == 0 ||
+            Menu_IsOpen() || VR_IsPausePresentation() ||
+            VR_IsPausePresentationTarget() || VR_IsCutsceneTheaterActive() ||
+            Game_TitleSeated(title);
+        if (suppressed)
+        {
+            ResetVisualWeaponRecoil();
+            return;
+        }
+
+        const bool supported = VR_IsTwoHandAiming();
+        const float strength = visual_weapon_recoil::ClampStrength(
+            g_config.visual_weapon_recoil_strength);
+        const uint64_t now = GetTickCount64();
+        const bool hasNative =
+            g_visualRecoilNativeTitle.load(std::memory_order_acquire) ==
+                static_cast<uint32_t>(title) &&
+            g_visualRecoilNativeGen.load(std::memory_order_acquire) == gen;
+        const float genericAmp = (std::max)(
+            g_visualRecoilGenericLatch.exchange(0.0f, std::memory_order_acq_rel),
+            (std::max)(
+                g_requestedHaptics.load(std::memory_order_acquire),
+                g_peakHaptics.load(std::memory_order_acquire)));
+
+        for (int s = 0; s < 2; ++s)
+        {
+            auto& slotSync = g_visualRecoilSlots[s];
+            const uint64_t packed = slotSync.pendingPacked.exchange(
+                0, std::memory_order_acq_rel);
+            const uint32_t shots = static_cast<uint32_t>(packed >> 32);
+            const uint32_t milliSum = static_cast<uint32_t>(packed & 0xFFFFFFFFu);
+            if (shots > 0)
+            {
+                const float avgIntensity =
+                    (static_cast<float>(milliSum) / static_cast<float>(shots)) * 0.001f;
+                const uint32_t applyCount = (std::min)(shots, 4u);
+                for (uint32_t i = 0; i < applyCount; ++i)
+                {
+                    g_visualRecoilState[s].ApplyShotImpulse(
+                        avgIntensity, strength, s == 0 && supported);
+                }
+            }
+
+            const int channel = (s == 1) ? 0 : 1;
+            const uint64_t token = g_weaponHapticAdmission.Token(channel, now);
+            const float envAmp = (std::max)(
+                slotSync.envLatch.exchange(0.0f, std::memory_order_acq_rel),
+                g_weaponHaptics.Read(title, gen, channel, false, now, token));
+            g_visualRecoilState[s].ApplyEnvelopeRefinement(envAmp);
+
+            if (!hasNative)
+            {
+                const bool fireHeld = padFresh && g_padState.valid &&
+                    (s == 0
+                        ? (g_padState.trigR > 0.25f)
+                        : (g_padState.trigL > 0.25f && SecondaryWeaponPresentationActive()));
+                const float fbIntensity = g_visualRecoilFallback[s].Sample(
+                    genericAmp, fireHeld, dtSeconds);
+                if (fbIntensity > 0.0f)
+                {
+                    g_visualRecoilState[s].ApplyShotImpulse(
+                        fbIntensity, strength, s == 0 && supported);
+                }
+            }
+            else
+            {
+                g_visualRecoilFallback[s].Reset();
+            }
+
+            visual_weapon_recoil::VisualRecoilOffset offset{};
+            g_visualRecoilState[s].Step(dtSeconds, offset);
+            PublishVisualRecoilSlot(s, offset);
+        }
+    }
+
 
     TelemetryVec3 ToTelemetryVec3(const XrVector3f& value) noexcept
     {
@@ -16187,6 +16368,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         g_thumbrestDpadSampleMs.store(pad.thumbrestDpad ? inputNow : 0,
             std::memory_order_release);
         LeaveCriticalSection(&g_headCs);
+        LatchVisualRecoilHapticsBeforeConsume();
         ApplyControllerHaptics(valid, leftValid);
         static bool padLogged = false;
         if (pad.valid && !padLogged)
@@ -17924,6 +18106,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 upcomingPadFresh, preparedDtSeconds);
             AdvanceTwoHandLabForPreparedFrame(
                 upcomingPadFresh, preparedDtSeconds);
+            AdvanceVisualWeaponRecoilForPreparedFrame(
+                upcomingPadFresh, preparedDtSeconds);
         }
         CapturePreparedFrameTelemetry(
             frameState, upcomingPadFresh, upcomingViewsValid,
@@ -17985,6 +18169,17 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 rig.muzzleShots=Sight_MuzzleShotsConverge();
                 rig.visualYawDeg=g_config.barrel_yaw_deg;
                 rig.visualRollDeg=g_config.barrel_roll_deg;
+                {
+                    visual_weapon_recoil::VisualRecoilOffset ceRecoil{};
+                    if (VR_GetVisualRecoil(0, ceRecoil))
+                    {
+                        rig.visualRecoilPitchDeg = ceRecoil.pitchDeg;
+                        rig.visualRecoilYawDeg = ceRecoil.yawDeg;
+                        rig.visualRecoilRollDeg = ceRecoil.rollDeg;
+                        rig.visualRecoilForwardM = ceRecoil.forwardM;
+                        rig.visualRecoilUpM = ceRecoil.upM;
+                    }
+                }
                 rig.supportMountPitchDeg=g_config.gun_pitch_deg;
                 rig.supportMountYawDeg=g_config.gun_yaw_deg;
                 rig.supportMountRollDeg=g_config.gun_roll_deg;
@@ -22991,6 +23186,7 @@ void VR_ForgetEngineTargets()
 // that has shown flip content never shows. Between engines only (HostDeviceHook): the last one has stopped presenting.
 void VR_ReleaseSwapchainHolds()
 {
+    ResetVisualWeaponRecoil();
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
     ReleaseDesktopViewerResources();
@@ -23835,6 +24031,7 @@ void VR_DetachGamePresentation()
     // admission stamp so a proof racing this detach cannot publish.
     InvalidateReachPresentAdmission();
 #endif
+    ResetVisualWeaponRecoil();
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
     ReleaseDesktopViewerResources();
@@ -26341,6 +26538,73 @@ bool VR_PulseWeaponHaptics(GameTitle title,uint32_t generation,bool secondary,
     if(!secondary&&supported&&(!sourceToken||supportToken))
         (void)g_weaponHaptics.Raise(title,generation,2,amplitude,now,sourceToken,supportToken);
     return true;
+}
+
+void VR_NotifyWeaponRecoilShot(
+    GameTitle title, uint32_t generation, bool secondary, float intensity) noexcept
+{
+    if (!g_config.visual_weapon_recoil ||
+        title == GameTitle::None || !generation ||
+        title != TitleAdapter_GetActiveTitle() ||
+        generation != TitleAdapter_GetGeneration(title))
+        return;
+
+    const uint32_t titleVal = static_cast<uint32_t>(title);
+    if (g_visualRecoilNativeTitle.load(std::memory_order_relaxed) != titleVal)
+        g_visualRecoilNativeTitle.store(titleVal, std::memory_order_release);
+    if (g_visualRecoilNativeGen.load(std::memory_order_relaxed) != generation)
+        g_visualRecoilNativeGen.store(generation, std::memory_order_release);
+
+    const float norm = visual_weapon_recoil::NormalizeIntensity(intensity);
+    const uint64_t milli = static_cast<uint64_t>(std::lround(norm * 1000.0f));
+    auto& slot = g_visualRecoilSlots[secondary ? 1 : 0];
+    slot.pendingPacked.fetch_add((uint64_t{1} << 32) | milli, std::memory_order_acq_rel);
+}
+
+bool VR_GetVisualRecoil(
+    int slot, visual_weapon_recoil::VisualRecoilOffset& out) noexcept
+{
+    out = {};
+    if (slot < 0 || slot > 1 || !g_config.visual_weapon_recoil)
+        return false;
+
+    const auto& sync = g_visualRecoilSlots[slot];
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        const uint32_t s0 = sync.seq.load(std::memory_order_acquire);
+        if (s0 & 1u)
+            continue;
+        const bool active = sync.active.load(std::memory_order_relaxed);
+        if (!active)
+        {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (sync.seq.load(std::memory_order_relaxed) == s0)
+                return false;
+            continue;
+        }
+        visual_weapon_recoil::VisualRecoilOffset candidate{};
+        candidate.pitchDeg = sync.pitchDeg.load(std::memory_order_relaxed);
+        candidate.yawDeg = sync.yawDeg.load(std::memory_order_relaxed);
+        candidate.rollDeg = sync.rollDeg.load(std::memory_order_relaxed);
+        candidate.forwardM = sync.forwardM.load(std::memory_order_relaxed);
+        candidate.upM = sync.upM.load(std::memory_order_relaxed);
+        candidate.active = true;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (sync.seq.load(std::memory_order_relaxed) == s0)
+        {
+            if (std::isfinite(candidate.pitchDeg) &&
+                std::isfinite(candidate.yawDeg) &&
+                std::isfinite(candidate.rollDeg) &&
+                std::isfinite(candidate.forwardM) &&
+                std::isfinite(candidate.upM))
+            {
+                out = candidate;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
 }
 
 bool VR_GetPhysicalControllerPose(int hand, float outQuat[4], float outPos[3])

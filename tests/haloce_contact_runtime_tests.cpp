@@ -165,6 +165,7 @@ bool HaloCE_RenderContextCurrent(const RenderContext& c) noexcept
     c.rendererEpoch==testContext.rendererEpoch; }
 void VR_PulseContactHaptics(bool left,float) { ++hapticCalls[left?0:1]; }
 uint64_t VR_WeaponHapticToken(GameTitle,uint32_t,bool) noexcept{return testHapticToken;}
+void VR_NotifyWeaponRecoilShot(GameTitle,uint32_t,bool,float) noexcept {}
 bool VR_PulseWeaponHaptics(GameTitle title,uint32_t gen,bool secondary,bool supported,float amplitude,uint64_t token) noexcept
 { Check(title==GameTitle::HaloCE&&gen==testGeneration&&!secondary&&token&&token==testHapticToken,"CE recoil retains own title/generation/primary role and original hand token");
   ++weaponPulseCalls;lastWeaponAmplitude=amplitude;lastWeaponSupported=supported;return true; }

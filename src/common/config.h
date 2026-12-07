@@ -1440,6 +1440,12 @@ struct Config
     float barrel_yaw_deg = 0.0f;
     float barrel_roll_deg = 0.0f;
 
+    // Purely visual, multiplayer-safe weapon recoil across all 6 Halo titles
+    // and Project Reclaimer. Drives only visible first-person weapon & hand
+    // placement; never modifies HMD view, bullet rays, or projectile physics.
+    bool visual_weapon_recoil = true;
+    float visual_weapon_recoil_strength = 1.0f; // 0.0..2.0 (1.0 = 100%)
+
     // Push the whole arms+gun assembly along the controller's forward axis,
     // in meters. 0 = anchored at the controller; negative seats the gun back
     // into/behind your fist (the practical "gun feels too long" trim);

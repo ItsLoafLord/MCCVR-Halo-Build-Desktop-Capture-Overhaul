@@ -258,6 +258,8 @@ __declspec(noinline) void __fastcall QueueHook(int32_t user, uint32_t tag, float
             volatile bool routed = false, postFault = false;
             int staged = -1;
             uint64_t stagedToken = 0;
+            uint32_t stagedGen = 0;
+            bool stagedSecondary = false;
             __try
             {
                 alignas(16) uint8_t after[reach_haptics::kNativeUserRowBytes]{};
@@ -266,6 +268,8 @@ __declspec(noinline) void __fastcall QueueHook(int32_t user, uint32_t tag, float
                 if (staged >= 0)
                 {
                     stagedToken = runtime.voices[staged].contract.sourceToken;
+                    stagedGen = runtime.voices[staged].contract.generation;
+                    stagedSecondary = (runtime.voices[staged].contract.slot == 1);
                     uint8_t* record = static_cast<uint8_t*>(const_cast<void*>(manager)) + size_t(staged) * 0x34;
                     const bool stillMatches = std::memcmp(record, &tag, sizeof(tag)) == 0 &&
                         std::memcmp(record + 4, &scale, sizeof(scale)) == 0 &&
@@ -285,6 +289,10 @@ __declspec(noinline) void __fastcall QueueHook(int32_t user, uint32_t tag, float
                 if (staged >= 0) RollbackStaged(staged, stagedToken);
             }
             else if (staged >= 0 && !routed) RollbackStaged(staged, stagedToken);
+            if (!postFault && routed)
+            {
+                VR_NotifyWeaponRecoilShot(GameTitle::HaloReach, stagedGen, stagedSecondary, scale);
+            }
             if (!routed && effectSource.valid) ++runtime.fallback;
         }
     }

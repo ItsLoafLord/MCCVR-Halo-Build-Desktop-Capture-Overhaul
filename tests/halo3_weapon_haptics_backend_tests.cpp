@@ -26,6 +26,7 @@ bool (__fastcall* g_halo3UnitInVehicle)(int32_t) = nullptr;
 void VR_DualWieldObserveOwner(GameTitle,uint32_t,uint32_t,const uint32_t[2]) noexcept {}
 int ResolveEquippedWeaponSlot(uint32_t, uint32_t, uint32_t, bool, bool);
 uint64_t VR_WeaponHapticToken(GameTitle, uint32_t, bool) noexcept;
+void VR_NotifyWeaponRecoilShot(GameTitle, uint32_t, bool, float) noexcept {}
 bool VR_PulseWeaponHaptics(GameTitle, uint32_t, bool, bool, float, uint64_t) noexcept;
 bool VR_GetSupportGripRelationship(SupportGripRelationshipSnapshot&) noexcept;
 bool VR_IsTwoHandAiming() noexcept;

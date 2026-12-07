@@ -89,6 +89,8 @@ bool Capture(int32_t user,uint32_t tag,float scale,const void* definition,uintpt
             if(runtime.voices[i].age>runtime.voices[chosen].age)chosen=i;}
         runtime.voices[chosen]=pending;
     } __finally {runtime.writer.clear(std::memory_order_release);}
+    VR_NotifyWeaponRecoilShot(GameTitle::Halo4, pending.owner.generation,
+        pending.owner.slot == 1, pending.scale);
     ++runtime.captured;return true;
 }
 void EnqueueBody(int32_t user,uint32_t tag,float scale,const void* definition,uintptr_t caller) {

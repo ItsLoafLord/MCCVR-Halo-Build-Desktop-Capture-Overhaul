@@ -50,6 +50,9 @@ void PublishMuzzlePalette(const Scope& owner,const FirstPersonBinding& binding,
                     context.tracking.controllers.primaryAim,context.unitsPerMeter,context.positional,visual)) continue;
             neutral=visual;auto neutralRig=context.tracking.controllers;
             neutralRig.visualPitchDeg=neutralRig.visualYawDeg=neutralRig.visualRollDeg=0;
+            neutralRig.visualRecoilPitchDeg=neutralRig.visualRecoilYawDeg=
+                neutralRig.visualRecoilRollDeg=neutralRig.visualRecoilForwardM=
+                neutralRig.visualRecoilUpM=0;
             if (!ApplyVisualMount(context.tracking.controllers,context.unitsPerMeter,true,visual) ||
                 !ApplyVisualMount(neutralRig,context.unitsPerMeter,true,neutral)) continue;
             const float visualBasis[]{visual.forward.x,visual.forward.y,visual.forward.z,

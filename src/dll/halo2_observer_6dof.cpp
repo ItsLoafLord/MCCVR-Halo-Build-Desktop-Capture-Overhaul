@@ -3276,10 +3276,25 @@ namespace
                         const float classicForward=classicConsumer?g_config.halo2_classic_gun_forward_m:0.0f;
                         const float classicRight=classicConsumer?g_config.halo2_classic_gun_right_m:0.0f;
                         const float classicUp=classicConsumer?g_config.halo2_classic_gun_up_m:0.0f;
-                        if (Halo2ApplyCarrierTrim(rightCarrier,pitch+rp,yaw+ry,
-                                classicRoll+rr,classicForward,classicRight,classicUp,Game_GetWorldScale(),trimmedRight) &&
-                            Halo2ApplyCarrierTrim(leftCarrier,pitch+lp,yaw+ly,
-                                classicRoll+lr,classicForward,classicRight,classicUp,Game_GetWorldScale(),trimmedLeft)) {
+                        visual_weapon_recoil::VisualRecoilOffset rightRecoil{}, leftRecoil{};
+                        (void)VR_GetVisualRecoil(0, rightRecoil);
+                        (void)VR_GetVisualRecoil(1, leftRecoil);
+                        if (Halo2ApplyCarrierTrim(rightCarrier,
+                                pitch+rp+rightRecoil.pitchDeg,
+                                yaw+ry+rightRecoil.yawDeg,
+                                classicRoll+rr+rightRecoil.rollDeg,
+                                classicForward+rightRecoil.forwardM,
+                                classicRight,
+                                classicUp+rightRecoil.upM,
+                                Game_GetWorldScale(),trimmedRight) &&
+                            Halo2ApplyCarrierTrim(leftCarrier,
+                                pitch+lp+leftRecoil.pitchDeg,
+                                yaw+ly+leftRecoil.yawDeg,
+                                classicRoll+lr+leftRecoil.rollDeg,
+                                classicForward+leftRecoil.forwardM,
+                                classicRight,
+                                classicUp+leftRecoil.upM,
+                                Game_GetWorldScale(),trimmedLeft)) {
                             rightCarrier=trimmedRight;leftCarrier=trimmedLeft;
                             g_classicTrimApplied.fetch_add(1,std::memory_order_relaxed);
                         } else g_classicTrimRefused.fetch_add(1,std::memory_order_relaxed);

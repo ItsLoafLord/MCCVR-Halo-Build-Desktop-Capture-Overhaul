@@ -8060,9 +8060,11 @@ namespace
         memcpy(neutralBasis,mounted,sizeof(neutralBasis));
         float defaultYaw=0,defaultPitch=0,defaultRoll=0;
         VR_LegacyDefaultVisualAngles(left,false,defaultYaw,defaultPitch,defaultRoll);
-        const float visualYaw=g_config.barrel_yaw_deg+defaultYaw;
-        const float visualPitch=g_config.barrel_pitch_deg+defaultPitch;
-        const float visualRoll=g_config.barrel_roll_deg+defaultRoll;
+        visual_weapon_recoil::VisualRecoilOffset recoil{};
+        const bool haveRecoil=VR_GetVisualRecoil(left ? 1 : 0, recoil);
+        const float visualYaw=g_config.barrel_yaw_deg+defaultYaw+(haveRecoil?recoil.yawDeg:0.0f);
+        const float visualPitch=g_config.barrel_pitch_deg+defaultPitch+(haveRecoil?recoil.pitchDeg:0.0f);
+        const float visualRoll=g_config.barrel_roll_deg+defaultRoll+(haveRecoil?recoil.rollDeg:0.0f);
         if (visualPitch != 0.0f ||
                  visualYaw != 0.0f ||
                  visualRoll != 0.0f)
@@ -8086,6 +8088,18 @@ namespace
         BoneMatrix neutral=out;
         memcpy(neutral.rotation,neutralBasis,sizeof(neutralBasis));
         if(left) ApplyH3SecondaryMotion(out,neutral);
+        if (haveRecoil && (recoil.forwardM != 0.0f || recoil.upM != 0.0f))
+        {
+            const float worldScale = g_worldScale.load(std::memory_order_relaxed);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const float delta =
+                    out.rotation[axis] * (recoil.forwardM * worldScale) +
+                    out.rotation[6 + axis] * (recoil.upM * worldScale);
+                if (isfinite(delta))
+                    out.translation[axis] += delta;
+            }
+        }
         const BoneMatrix beforeCollision=out;
         (void)LegacyApplyWorldCollision(
             TitleAdapter_GetActiveTitle(), left ? 0 : 1, out, collisionCorrection);
@@ -31457,9 +31471,11 @@ static constexpr bool kOdstMappedFpEnabled = false;
         float neutralBasis[9];memcpy(neutralBasis,basis,sizeof(neutralBasis));
         float defaultYaw=0,defaultPitch=0,defaultRoll=0;
         if(!left)VR_ReachDefaultVisualAngles(defaultYaw,defaultPitch,defaultRoll);
-        const float visualYaw=g_config.barrel_yaw_deg+defaultYaw;
-        const float visualPitch=g_config.barrel_pitch_deg+defaultPitch;
-        const float visualRoll=g_config.barrel_roll_deg+defaultRoll;
+        visual_weapon_recoil::VisualRecoilOffset recoil{};
+        const bool haveRecoil=!left && VR_GetVisualRecoil(0, recoil);
+        const float visualYaw=g_config.barrel_yaw_deg+defaultYaw+(haveRecoil?recoil.yawDeg:0.0f);
+        const float visualPitch=g_config.barrel_pitch_deg+defaultPitch+(haveRecoil?recoil.pitchDeg:0.0f);
+        const float visualRoll=g_config.barrel_roll_deg+defaultRoll+(haveRecoil?recoil.rollDeg:0.0f);
         if (left)
         {
             float mount[9],trimmed[9];
@@ -31551,6 +31567,16 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 for(int i=0;i<3;++i) neutralVisual->translation[i]+=
                     (neutralBasis[i]-basis[i])*standoff+(neutralBasis[3+i]-basis[3+i])*rightOff+
                     (neutralBasis[6+i]-basis[6+i])*upOff;
+            }
+        }
+        if (haveRecoil && (recoil.forwardM!=0.0f || recoil.upM!=0.0f))
+        {
+            for (int axis=0;axis<3;++axis)
+            {
+                const float delta=basis[axis]*(recoil.forwardM*scale)+
+                    basis[6+axis]*(recoil.upM*scale);
+                if (isfinite(delta))
+                    out.translation[axis]+=delta;
             }
         }
         meshScale=left
@@ -46406,6 +46432,8 @@ static constexpr bool kOdstMappedFpEnabled = false;
         float gunPitchDeg=0.0f;
         float gunRollDeg=0.0f;
         float visualPitchDeg=0.0f,visualYawDeg=0.0f,visualRollDeg=0.0f;
+        float visualRecoilPitchDeg=0.0f,visualRecoilYawDeg=0.0f,visualRecoilRollDeg=0.0f;
+        float visualRecoilForwardM=0.0f,visualRecoilUpM=0.0f;
         bool twoHandAimActive=false;
     };
 
@@ -46449,6 +46477,17 @@ static constexpr bool kOdstMappedFpEnabled = false;
         frame.visualPitchDeg=g_config.barrel_pitch_deg;
         frame.visualYawDeg=g_config.barrel_yaw_deg+VR_DefaultWeaponVisualYaw();
         frame.visualRollDeg=g_config.barrel_roll_deg;
+        {
+            visual_weapon_recoil::VisualRecoilOffset h4Recoil{};
+            if (VR_GetVisualRecoil(0, h4Recoil))
+            {
+                frame.visualRecoilPitchDeg=h4Recoil.pitchDeg;
+                frame.visualRecoilYawDeg=h4Recoil.yawDeg;
+                frame.visualRecoilRollDeg=h4Recoil.rollDeg;
+                frame.visualRecoilForwardM=h4Recoil.forwardM;
+                frame.visualRecoilUpM=h4Recoil.upM;
+            }
+        }
         frame.twoHandAimActive=g_halo4RigTracking.twoHandAimActive;
         for (float value : frame.common.trackingOriginPosition)
             if (!isfinite(value)) return false;
@@ -46468,7 +46507,10 @@ static constexpr bool kOdstMappedFpEnabled = false;
             isfinite(frame.gunPitchDeg) &&
             isfinite(frame.gunRollDeg) &&
             isfinite(frame.visualPitchDeg) && isfinite(frame.visualYawDeg) &&
-            isfinite(frame.visualRollDeg);
+            isfinite(frame.visualRollDeg) &&
+            isfinite(frame.visualRecoilPitchDeg) && isfinite(frame.visualRecoilYawDeg) &&
+            isfinite(frame.visualRecoilRollDeg) && isfinite(frame.visualRecoilForwardM) &&
+            isfinite(frame.visualRecoilUpM);
     }
 
     // Build one physical controller carrier from the immutable prepared
@@ -46501,19 +46543,24 @@ static constexpr bool kOdstMappedFpEnabled = false;
 
         Halo4ControllerWorldPose controller{};
         if (!Halo4BuildControllerWorldPose(input,controller)) return false;
-        if (!left && (frame.visualPitchDeg!=0.0f || frame.visualYawDeg!=0.0f ||
-                      frame.visualRollDeg!=0.0f))
+        if (!left)
         {
-            // The accepted floating-palette path does not use the older
-            // Halo4PlaceFirstPersonHands trim. Apply visual alignment here,
-            // before the authored hand attachment, on this frozen pair only.
-            float mount[9],trimmed[9];
-            BasisFromAngles(-frame.visualYawDeg*0.0174533f,
-                             frame.visualPitchDeg*0.0174533f,
-                            -frame.visualRollDeg*0.0174533f,mount);
-            MultiplyBases(controller.basis,mount,trimmed);
-            for(float value:trimmed) if(!isfinite(value)) return false;
-            memcpy(controller.basis,trimmed,sizeof(trimmed));
+            const float effPitch = frame.visualPitchDeg + frame.visualRecoilPitchDeg;
+            const float effYaw = frame.visualYawDeg + frame.visualRecoilYawDeg;
+            const float effRoll = frame.visualRollDeg + frame.visualRecoilRollDeg;
+            if (effPitch!=0.0f || effYaw!=0.0f || effRoll!=0.0f)
+            {
+                // The accepted floating-palette path does not use the older
+                // Halo4PlaceFirstPersonHands trim. Apply visual alignment here,
+                // before the authored hand attachment, on this frozen pair only.
+                float mount[9],trimmed[9];
+                BasisFromAngles(-effYaw*0.0174533f,
+                                 effPitch*0.0174533f,
+                                -effRoll*0.0174533f,mount);
+                MultiplyBases(controller.basis,mount,trimmed);
+                for(float value:trimmed) if(!isfinite(value)) return false;
+                memcpy(controller.basis,trimmed,sizeof(trimmed));
+            }
         }
         // These are Blender hand-control bases, not Halo wrist rotations.  The
         // exported attachment positions are expressed in those control-local
@@ -46552,12 +46599,18 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 frame.gunYawDeg,frame.gunPitchDeg,frame.gunRollDeg,carrier))
             return false;
         {
+            const float recoilForwardOff =
+                !left ? (frame.visualRecoilForwardM * input.worldScale) : 0.0f;
+            const float recoilUpOff =
+                !left ? (frame.visualRecoilUpM * input.worldScale) : 0.0f;
             const float rightOff=
                 weapon_alignment::Right(false,(left?g_config.left_gun_right_m:g_config.gun_right_m))*input.worldScale;
             const float upOff=
-                weapon_alignment::Up(left?g_config.left_gun_up_m:g_config.gun_up_m)*input.worldScale;
+                weapon_alignment::Up(left?g_config.left_gun_up_m:g_config.gun_up_m)*input.worldScale +
+                recoilUpOff;
             for (int axis=0;axis<3;++axis)
                 carrier.translation[axis]+=
+                    carrier.rotation[axis]*recoilForwardOff +
                     carrier.rotation[3+axis]*rightOff +
                     carrier.rotation[6+axis]*upOff;
             if (!Halo4FloatingTransformValid(carrier)) return false;
@@ -46682,6 +46735,9 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 false,targetFrame,g_halo4FloatingPair.rightTargetWorld);
         auto neutralFrame=targetFrame;
         neutralFrame.visualPitchDeg=neutralFrame.visualYawDeg=neutralFrame.visualRollDeg=0;
+        neutralFrame.visualRecoilPitchDeg=neutralFrame.visualRecoilYawDeg=
+            neutralFrame.visualRecoilRollDeg=neutralFrame.visualRecoilForwardM=
+            neutralFrame.visualRecoilUpM=0;
         g_halo4FloatingPair.aimVisual=g_halo4FloatingPair.rightTargetWorld;
         g_halo4FloatingPair.aimNeutralValid=frameValid &&
             Halo4BuildFloatingWorldTarget(false,neutralFrame,g_halo4FloatingPair.aimNeutral);
@@ -47918,14 +47974,19 @@ static constexpr bool kOdstMappedFpEnabled = false;
         // Mesh-only barrel trim (per title profile): rotate the hands/gun
         // rig about the controller in its OWN frame (OpenXR: +X right,
         // +Y up, -Z forward). The aim ray and crosshair never read this.
-        if (g_config.barrel_pitch_deg != 0.0f ||
-            g_config.barrel_yaw_deg != 0.0f ||
-            g_config.barrel_roll_deg != 0.0f)
+        visual_weapon_recoil::VisualRecoilOffset recoil{};
+        const bool haveRecoil = VR_GetVisualRecoil(0, recoil);
+        const float effPitch = g_config.barrel_pitch_deg + (haveRecoil ? recoil.pitchDeg : 0.0f);
+        const float effYaw = g_config.barrel_yaw_deg + (haveRecoil ? recoil.yawDeg : 0.0f);
+        const float effRoll = g_config.barrel_roll_deg + (haveRecoil ? recoil.rollDeg : 0.0f);
+        if (effPitch != 0.0f ||
+            effYaw != 0.0f ||
+            effRoll != 0.0f)
         {
             constexpr float kHalfRadians = 0.5f * 0.0174533f;
-            const float hp = g_config.barrel_pitch_deg * kHalfRadians;
-            const float hy = g_config.barrel_yaw_deg * kHalfRadians;
-            const float hr = g_config.barrel_roll_deg * kHalfRadians;
+            const float hp = effPitch * kHalfRadians;
+            const float hy = effYaw * kHalfRadians;
+            const float hr = effRoll * kHalfRadians;
             const float qPitch[4] = {sinf(hp), 0.0f, 0.0f, cosf(hp)};   // about +X
             const float qYaw[4] = {0.0f, sinf(hy), 0.0f, cosf(hy)};     // about +Y
             const float qRoll[4] = {0.0f, 0.0f, -sinf(hr), cosf(hr)};   // about -Z (forward)
@@ -47939,8 +48000,8 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 memcpy(placement.controllerOrientation, trimmed, sizeof(trimmed));
         }
         placement.worldScale = g_worldScale.load(std::memory_order_relaxed);
-        placement.forwardTrim = g_config.halo4_hand_forward_m;
-        placement.verticalTrim = g_config.halo4_hand_vertical_m;
+        placement.forwardTrim = g_config.halo4_hand_forward_m + (haveRecoil ? recoil.forwardM : 0.0f);
+        placement.verticalTrim = g_config.halo4_hand_vertical_m + (haveRecoil ? recoil.upM : 0.0f);
         placement.lateralTrim = g_config.halo4_hand_lateral_m;
         placement.mirrored = g_config.halo4_hands_mirrored;
 

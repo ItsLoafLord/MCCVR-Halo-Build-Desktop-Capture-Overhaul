@@ -10,6 +10,7 @@
 #include "../common/support_grip_logic.h"
 #include "../common/controller_finger_input.h"
 #include "../common/grenade_throw_gesture_logic.h"
+#include "../common/visual_weapon_recoil_logic.h"
 
 struct IDXGISwapChain;
 struct Halo2CameraRectangle;
@@ -936,6 +937,12 @@ bool VR_GetPresentedReticleAimPoseWithSupportProvenance(
     uint64_t& outSupportEpoch, bool& outSupportTrusted,
     uint64_t& outSolveSerial);
 bool VR_IsTwoHandAiming();
+
+// Purely visual, multiplayer-safe weapon recoil across all 6 Halo titles & Reclaimer.
+// Lock-free: VR_NotifyWeaponRecoilShot enqueues impulses from weapon haptics workers;
+// VR_GetVisualRecoil reads frozen per-prepared-frame offsets in hot render/rig paths.
+void VR_NotifyWeaponRecoilShot(GameTitle title, uint32_t generation, bool secondary, float intensity) noexcept;
+bool VR_GetVisualRecoil(int slot, visual_weapon_recoil::VisualRecoilOffset& out) noexcept;
 
 // ---- T-2 sparse shot events: bounded presentation-state snapshot ----
 // One lock-free read of already-published shared state for the firing-path

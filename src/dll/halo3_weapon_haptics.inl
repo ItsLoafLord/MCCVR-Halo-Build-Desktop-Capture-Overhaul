@@ -342,6 +342,10 @@ void Halo3WeaponHapticWorkerBody(uint32_t owner, int32_t user, uint32_t datum,
     if (candidate && queue && !feature.faulted.load(std::memory_order_acquire))
     {
         volatile bool postFault = false;
+        bool recoilShotCaptured = false;
+        uint32_t recoilShotGen = 0;
+        bool recoilShotSecondary = false;
+        float recoilShotScale = 0.0f;
         if (feature.writer.test_and_set(std::memory_order_acquire))
             ++feature.fallback;
         else
@@ -417,6 +421,10 @@ void Halo3WeaponHapticWorkerBody(uint32_t owner, int32_t user, uint32_t datum,
                     // native eviction while routing only the captured pulse.
                     *reinterpret_cast<uint32_t*>(record) = UINT32_MAX;
                     feature.voices[freeSlot] = pending;
+                    recoilShotCaptured = true;
+                    recoilShotGen = pending.generation;
+                    recoilShotSecondary = (pending.slot == 1);
+                    recoilShotScale = pending.scale;
                     ++feature.captured;
                     ++feature.retired;
                 }
@@ -431,6 +439,11 @@ void Halo3WeaponHapticWorkerBody(uint32_t owner, int32_t user, uint32_t datum,
             {
                 feature.faulted.store(true, std::memory_order_release);
                 ++feature.faults;
+            }
+            else if (recoilShotCaptured)
+            {
+                VR_NotifyWeaponRecoilShot(GameTitle::Halo3, recoilShotGen,
+                    recoilShotSecondary, recoilShotScale);
             }
     }
 }

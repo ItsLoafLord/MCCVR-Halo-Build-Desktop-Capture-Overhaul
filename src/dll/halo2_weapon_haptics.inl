@@ -79,7 +79,9 @@ bool Capture(int32_t user,uint32_t effect,int32_t row,float scale,uintptr_t call
         if(voices[i].age>voices[selected].age)selected=i;
     }
     voices[selected]=pending;
-    writer.clear(std::memory_order_release);++captured;return true;
+    writer.clear(std::memory_order_release);
+    VR_NotifyWeaponRecoilShot(GameTitle::Halo2, pending.generation, pending.slot == 1, pending.scale);
+    ++captured;return true;
 }
 void EvaluateVoices() {
     if(writer.test_and_set(std::memory_order_acquire))return;
