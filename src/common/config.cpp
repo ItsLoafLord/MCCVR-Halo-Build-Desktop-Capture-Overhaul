@@ -2050,6 +2050,34 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
             continue;
         }
+        if (!strcmp(key, "desktop_capture_crosshair"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_capture_crosshair);
+            continue;
+        }
+        if (!strcmp(key, "visor_hud_customize")) {
+            ParseBoolSetting(key,val,g_config.visor_hud_customize);
+            continue;
+        }
+        if (!strncmp(key,"visor_hud_",10)) {
+            for (int i=0;i<4;++i) {
+                char name[48];
+                snprintf(name,sizeof(name),"visor_hud_%d_visible",i);
+                if (!strcmp(key,name)) ParseBoolSetting(key,val,g_config.visor_hud_visible[i]);
+                snprintf(name,sizeof(name),"visor_hud_%d_x",i);
+                if (!strcmp(key,name)) ParseFloatSetting(key,val,g_config.visor_hud_x[i]);
+                snprintf(name,sizeof(name),"visor_hud_%d_y",i);
+                if (!strcmp(key,name)) ParseFloatSetting(key,val,g_config.visor_hud_y[i]);
+                g_config.visor_hud_x[i]=std::clamp(g_config.visor_hud_x[i],-80.f,80.f);
+                g_config.visor_hud_y[i]=std::clamp(g_config.visor_hud_y[i],-80.f,80.f);
+            }
+            continue;
+        }
+        if (!strcmp(key, "desktop_capture_hud"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_capture_hud);
+            continue;
+        }
         if (!strcmp(key, "desktop_mirror_match_eye"))
         {
             ParseBoolSetting(key, val, g_config.desktop_mirror_match_eye);
@@ -3820,6 +3848,14 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "desktop_capture_crosshair = %d\n", g_config.desktop_capture_crosshair ? 1 : 0);
+    fprintf(f,"visor_hud_customize = %d\n",g_config.visor_hud_customize);
+    for (int i=0;i<4;++i) {
+        fprintf(f,"visor_hud_%d_visible = %d\n",i,g_config.visor_hud_visible[i]);
+        fprintf(f,"visor_hud_%d_x = %.2f\n",i,g_config.visor_hud_x[i]);
+        fprintf(f,"visor_hud_%d_y = %.2f\n",i,g_config.visor_hud_y[i]);
+    }
+    fprintf(f, "desktop_capture_hud = %d\n", g_config.desktop_capture_hud ? 1 : 0);
     fprintf(f, "desktop_mirror_match_eye = %d\n\n", g_config.desktop_mirror_match_eye ? 1 : 0);
     fprintf(f, "# Force exact 16:9 framing for desktop viewer recording (adds black bars on non-16:9\n");
     fprintf(f, "# windows without changing headset rendering). 1 = on, 0 = match window. (default %d)\n",

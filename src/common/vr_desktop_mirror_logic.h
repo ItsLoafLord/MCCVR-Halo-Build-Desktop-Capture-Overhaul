@@ -641,9 +641,13 @@ struct alignas(16) ShaderConstants
     float historyRow0[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanX
     float historyRow1[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanY
     float sourceUv[4] = {1, 1, 0, 0}; // scale.xy, offset.xy within the captured eye
+    // Quad origin in its own basis relative to the eye, and axes in eye space.
+    struct ReticlePlane { float right[4]{}, up[4]{}, normal[4]{}, origin[4]{}; };
     float historyRow2[4]{}; // xyz = rotation row, w = exposure weight
+    ReticlePlane reticles[2]{};
+    float overlays[4]{}; // reticle opacity, brightness, HUD horizontal sampling scale, reserved
 };
-static_assert(sizeof(ShaderConstants) == 192, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 336, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {

@@ -552,6 +552,35 @@ void TestComposedFrameMotionBlurShaderPath()
           "Moving foreground gets a short exposure without changing stationary world pixels");
 }
 
+void TestIndependentOverlays()
+{
+    constexpr UINT size=32;
+    const auto desc=Descriptor(size,size,DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto scene=Texture(desc), art=Texture(desc), hud=Texture(desc), target=Texture(desc);
+    PaintSlice(scene.Get(),size,size,0,0xff000000);
+    PaintSlice(art.Get(),size,size,0,0xff0000ff);
+    PaintSlice(hud.Get(),size,size,0,0xff00ff00);
+    ComPtr<ID3D11ShaderResourceView> artView,hudView;
+    Check(SUCCEEDED(g_device->CreateShaderResourceView(art.Get(),nullptr,&artView)) &&
+          SUCCEEDED(g_device->CreateShaderResourceView(hud.Get(),nullptr,&hudView)), "overlay texture views");
+    Check(CaptureDesktopViewerEyeSlice(scene.Get(),0,desc.Format),"overlay fixture captures scene");
+    vr_desktop_mirror::ShaderConstants c{};
+    auto& p=c.reticles[0];
+    p.right[0]=p.up[1]=p.normal[2]=1;
+    p.right[3]=p.up[3]=2;
+    p.origin[0]=0.5f; p.origin[2]=-1;
+    c.overlays[0]=c.overlays[1]=c.overlays[2]=1;
+    for (int flags=0;flags<4;++flags) {
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy,g_desktopMirrorEyeSrv,desc.Format,
+            target.Get(),desc,c,nullptr,false,nullptr,flags&1 ? artView.Get():nullptr,
+            flags&2 ? hudView.Get():nullptr),"draw independent overlay combination");
+        const auto pixels=Pixels(target.Get());
+        const uint32_t background=flags&2 ? 0xff00ff00u : 0xff000000u;
+        Check(pixels.size()==size*size && pixels[16*size+16]==background &&
+              pixels[16*size+24]==(flags&1 ? 0xff0000ffu : background),
+              "reticle stays on off-centre aim with HUD on or off");
+    }
+}
 void TestSixteenByNineViewportAndLetterbox()
 {
     const uint32_t fillColor = 0xff336699u;
@@ -628,6 +657,7 @@ int main()
     TestMotionBlurShaderPath();
     TestComposedFrameMotionBlurShaderPath();
     TestSixteenByNineViewportAndLetterbox();
+    TestIndependentOverlays();
 
     context->ClearState();
     ReleaseDesktopViewerResources();

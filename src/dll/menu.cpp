@@ -3544,6 +3544,20 @@ namespace
 
         if (CategorySection section{Cat_Hud}; section.visible)
         {
+        if (SectionHeader("Visor layout##section", ImGuiTreeNodeFlags_None))
+        {
+        changed |= ImGui::Checkbox("Customize visor HUD regions (Halo 3 / Reclaimer)", &g_config.visor_hud_customize);
+        if (g_config.visor_hud_customize) {
+            static int region=0;
+            const char* regions[]{"Upper left (grenades)","Upper centre (shields)",
+                                  "Upper right (ammo)","Lower left (radar)"};
+            ImGui::Combo("Visor region",&region,regions,4);
+            changed |= ImGui::Checkbox("Show region",&g_config.visor_hud_visible[region]);
+            changed |= vr_menu::SliderFloat("Visor horizontal offset",&g_config.visor_hud_x[region],-80.f,80.f,"%+.0f%%");
+            changed |= vr_menu::SliderFloat("Visor vertical offset",&g_config.visor_hud_y[region],-80.f,80.f,"%+.0f%%");
+            ImGui::TextDisabled("Moves all artwork in the selected region. Positive offsets move right and down.");
+        }
+        }
         if (SectionHeader("Motion tracker##section", ImGuiTreeNodeFlags_None))
         {
         changed |= ImGui::Checkbox("Motion tracker follows your head", &g_config.tracker_follows_head);
@@ -4022,6 +4036,8 @@ namespace
             changed |= ImGui::RadioButton("Right eye", &g_config.desktop_mirror_eye, 1);
             eyeTip();
         }
+        changed |= ImGui::Checkbox("Show crosshair in capture", &g_config.desktop_capture_crosshair);
+        changed |= ImGui::Checkbox("Independent 16:9 HUD (Halo 3 / Reclaimer)", &g_config.desktop_capture_hud);
         changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Fit the complete submitted eye in the recording. Head rotation follows the eye directly. Viewer motion blur remains available.");

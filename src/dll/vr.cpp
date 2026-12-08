@@ -3050,6 +3050,7 @@ namespace
     #include "haloce_desktop_mirror.inl"
     #include "../common/vr_desktop_mirror_logic.h"
     #include "vr_desktop_mirror.inl"
+    #include "vr_capture_overlays.inl"
     #include "vr_spectator_window.inl"
 
     // Image-quality pipeline. Compiles the resolve/AA/sharpen pixel shaders and
@@ -9132,6 +9133,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
     // put the sliders' scale on it.
     void FinishReticleImage(uint32_t index)
     {
+        if (index < g_reticleImages.size()) SaveDesktopReticle(0, g_reticleImages[index]);
         if (g_layerColorScaleExt.load(std::memory_order_acquire) == 1)
             return;
         g_reticleTintApplied[0] = g_reticleTintApplied[1] = 1.0f;
@@ -9275,6 +9277,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 }
             g_context->UpdateSubresource(g_dualReticleImages[g_dualReticleIndex],0,nullptr,pixels.data(),kReticleSize*4,0);
         }
+        if (valid) SaveDesktopReticle(1, g_dualReticleImages[g_dualReticleIndex]);
         const XrResult released=xrReleaseSwapchainImage(g_dualReticleChain,&release);
         g_dualReticleAcquired=false;
         if(!valid || released!=XR_SUCCESS) {
@@ -18733,6 +18736,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             }
         }
 
+        ID3D11ShaderResourceView* desktopReticle = nullptr;
+        ID3D11ShaderResourceView* desktopHud = nullptr;
         bool spectatorTier1Ready = false;
         vr_desktop_mirror::ShaderConstants spectatorConstants{};
         long spectatorMainWinW = 0, spectatorMainWinH = 0;
@@ -19441,6 +19446,24 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     static_cast<uint32_t>(desktopMirrorEye),
                                     static_cast<DXGI_FORMAT>(g_xrFormat),
                                     keepBlurHistory ? desktopMirrorSourceTime : 0);
+                            }
+                        }
+                        if (everyEyeUploaded && !theaterProjectionAttempted && TitleAdapter_GetActiveTitle()==GameTitle::Halo3) {
+                            for (uint32_t eye=0;eye<2;++eye) {
+                                const auto& hud=g_captureHudEyes[monoFrame ? monoEye : eye];
+                                if (!hud.srv || hud.serial!=g_preparedFrame.serial) continue;
+                                CompositeVisorHud(GetStereoRtv(idx,eye),hud);
+                                if (eye==static_cast<uint32_t>(desktopMirrorEye) && desktopMirrorCaptured) {
+                                    if (g_config.desktop_capture_hud) {
+                                        desktopHud=hud.srv.Get();
+                                        g_captureHudAspect=float(hud.width)/hud.height;
+                                    } else {
+                                        // The viewer follows the visor layout when independent composition is off.
+                                        // Refresh only mip zero; history was advanced once before the visor draw.
+                                        g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy,0,0,0,0,
+                                            g_stereoImages[idx],D3D11CalcSubresource(0,eye,1),nullptr);
+                                    }
+                                }
                             }
                         }
                         const XrResult stereoRelease =
@@ -21353,6 +21376,30 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 }
                             }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
+                            auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c, float aspect) {
+                                if (desktopMirrorAimFrame) return;
+                                if (desktopHud) c.overlays[2] = aspect / g_captureHudAspect;
+                                if (!g_config.desktop_capture_crosshair) return;
+                                XrPosef eye = projectionViews[desktopMirrorEye].pose;
+                                eye.orientation = desktopMirrorSourceOrientation;
+                                if (monoFrame && projectionViews.size() == 2) {
+                                    const auto& a = projectionViews[0].pose.position;
+                                    const auto& b = projectionViews[1].pose.position;
+                                    eye.position = {(a.x+b.x)*0.5f,(a.y+b.y)*0.5f,(a.z+b.z)*0.5f};
+                                }
+                                int i = 0;
+                                for (auto* quad : {&reticleQuad, &secondaryReticleQuad}) {
+                                    if (std::find(layers.begin(), layers.end(),
+                                        reinterpret_cast<XrCompositionLayerBaseHeader*>(quad)) == layers.end() ||
+                                        quad->space != g_localSpace) continue;
+                                    const bool dual = quad->subImage.swapchain == g_dualReticleChain;
+                                    desktopReticle = g_captureReticles[dual].srv.Get();
+                                    SetDesktopReticlePlane(c.reticles[i++], eye, *quad);
+                                    const bool preTinted = dual && g_layerColorScaleExt.load() != 1;
+                                    c.overlays[0] = preTinted ? 1.f : std::clamp(g_config.crosshair_opacity,0.f,2.f);
+                                    c.overlays[1] = preTinted ? 1.f : std::clamp(g_config.crosshair_brightness,0.f,2.f);
+                                }
+                            };
                             const uint32_t titleGen = TitleAdapter_GetGeneration(mirrorTitle);
                             const uint64_t modeBits = static_cast<uint64_t>(TitleAdapter_GetRuntimeMode());
                             const uint64_t contextEpoch =
@@ -21395,6 +21442,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         viewerParams, spectatorConstants, spectatorFrustum,
                                         g_desktopMirrorHistoryTimeNs))
                                 {
+                                    setOverlays(spectatorConstants, contentAspect > 0 ? contentAspect : float(wantSpec.width)/wantSpec.height);
                                     spectatorTier1Ready = true;
                                 }
                                 else
@@ -21419,16 +21467,20 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 vr_desktop_mirror::ContainViewerContent(contentAspect, mainVp);
                                 const D3D11_VIEWPORT mainD3dVp{
                                     mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
-                                desktopMirrorDrawn =
-                                    (desktopMirrorAimFrame || vr_desktop_mirror::StepDesktopViewer(
+                                const bool viewerReady =
+                                    desktopMirrorAimFrame || vr_desktop_mirror::StepDesktopViewer(
                                         g_desktopMirrorSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
                                         coverHalfX, coverHalfY,
                                         mainVp.frustumWidth, mainVp.frustumHeight,
-                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs)) &&
-                                    DrawDesktopViewer(
+                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs);
+                                if (viewerReady) {
+                                    setOverlays(shaderConstants, contentAspect > 0 ? contentAspect :
+                                        float(mainVp.frustumWidth)/mainVp.frustumHeight);
+                                    desktopMirrorDrawn = DrawDesktopViewer(
                                         g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                                         backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
-                                        g_desktopMirrorHistorySrv);
+                                        g_desktopMirrorHistorySrv, desktopReticle, desktopHud);
+                                }
                             }
 
                             if (desktopMirrorAimFrame)
@@ -21881,7 +21933,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         ResetPreparedFrame();
         PresentSpectatorWindowFrame(sc, spectatorTier1Ready, spectatorConstants,
-                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect);
+                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect, desktopReticle, desktopHud);
         spectatorPresented = true;
         if (XR_FAILED(r))
         {
@@ -23296,6 +23348,7 @@ void VR_ReleaseSwapchainHolds()
     ResetVisualWeaponRecoil();
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ResetDesktopHudLayers();
     ReleaseDesktopViewerResources();
     ReleaseSpectatorWindow();
     ReleaseSourceViews();
@@ -23349,6 +23402,7 @@ void VR_BeforePresent(IDXGISwapChain* sc)
     // engine's targets names nothing it will bind, and while it stands nothing of this engine's would be learned.
     if (g_forgetEngineTargets.exchange(false, std::memory_order_acq_rel))
     {
+        ResetDesktopHudLayers();
         ReleaseDesktopViewerResources();
         ReleaseSpectatorFlatCopy();
         ReleaseSourceViews();
@@ -23847,6 +23901,7 @@ bool VR_OnResizeBuffers(IDXGISwapChain* sc)
 {
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ResetDesktopHudLayers();
     ReleaseDesktopViewerResources();
     ReleaseSpectatorFlatCopy();
 #if HALOMCCVR_HALO2_STEREO6DOF
@@ -24141,6 +24196,7 @@ void VR_DetachGamePresentation()
     ResetVisualWeaponRecoil();
     HaloCE_ForgetPresentationTexture();
     ReleaseCeDesktopMirror();
+    ResetDesktopHudLayers();
     ReleaseDesktopViewerResources();
     ReleaseSpectatorFlatCopy();
     ReleaseSourceViews();
@@ -24539,6 +24595,25 @@ bool VR_IsEyeRasterActive(ID3D11DeviceContext* context) noexcept
         g_rasterOwnerThread.load(std::memory_order_acquire)==GetCurrentThreadId();
 }
 
+ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11RenderTargetView* original,
+                                            ID3D11BlendState** captureBlend)
+{
+    if (!VR_IsEyeRasterActive(context) || !g_preparedFrame.begun || g_reticleCaptureState.active ||
+        TitleAdapter_GetActiveTitle()!=GameTitle::Halo3 || TitleAdapter_GetRuntimeMode()!=RuntimeMode::Gameplay ||
+        Game_IsAimFramePass() || Game_IsScopeRendering()) return nullptr;
+    const int eye=g_rasterEye.load(std::memory_order_relaxed);
+    auto& layer=g_captureHudEyes[eye];
+    if (original!=g_eyeCacheRtvs[eye] || !original || !layer.rtv ||
+        layer.width!=g_eyeCacheDesc.Width || layer.height!=g_eyeCacheDesc.Height) return nullptr;
+    if (layer.serial!=g_preparedFrame.serial) {
+        const float clear[4]{};
+        context->ClearRenderTargetView(layer.rtv.Get(),clear);
+        layer.serial=g_preparedFrame.serial;
+    }
+    *captureBlend=g_hudCollectBlend.Get();
+    return layer.rtv.Get();
+}
+
 void VR_BeginRasterEye(int eye)
 {
 #if HALOMCCVR_HALO2_STEREO6DOF
@@ -24571,6 +24646,16 @@ void VR_BeginRasterEye(int eye)
     // Eye caches are created lazily when Halo binds its final scene-color RTV.
     // That RTV's typed view format (not the swapchain resource format) controls
     // the required sRGB conversion.
+    if ((g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) &&
+        TitleAdapter_GetActiveTitle()==GameTitle::Halo3 && g_eyeCache[eye] &&
+        !EnsureCaptureHudEye(eye,g_eyeCacheDesc.Width,g_eyeCacheDesc.Height)) {
+        static uint64_t nextReport=0;
+        const uint64_t now=GetTickCount64();
+        if (now>=nextReport) {
+            LOG("Desktop HUD: isolated target unavailable; native HUD stays on this eye");
+            nextReport=now+10000;
+        }
+    }
     g_rasterEye.store(eye, std::memory_order_release);
     g_rasterOwnerThread.store(GetCurrentThreadId(), std::memory_order_release);
     g_eyeGpuTiming.Begin(g_context, VR_DlssWantsEyeCamera(),

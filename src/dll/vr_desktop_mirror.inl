@@ -216,7 +216,9 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
                        const vr_desktop_mirror::ShaderConstants& constants,
                        const D3D11_VIEWPORT* customViewport = nullptr,
                        bool clearBlackOutsideViewport = false,
-                       ID3D11ShaderResourceView* historySrv = nullptr)
+                       ID3D11ShaderResourceView* historySrv = nullptr,
+                       ID3D11ShaderResourceView* reticleSrv = nullptr,
+                       ID3D11ShaderResourceView* hudSrv = nullptr)
 {
     if (!g_device || !g_context || !eyeTexture || !eyeSrv || !backbuffer || backbuffer == eyeTexture ||
         !backbufferDesc.Width || !backbufferDesc.Height ||
@@ -250,6 +252,9 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
         static constexpr char kShaderSource[] = R"(
 Texture2D image : register(t0);
 Texture2D historyImage : register(t1);
+Texture2D reticleImage : register(t2);
+Texture2D hudImage : register(t3);
+struct Plane { float4 right, up, normal, origin; };
 SamplerState imageSampler : register(s0);
 cbuffer ViewerConstants : register(b0)
 {
@@ -265,6 +270,8 @@ cbuffer ViewerConstants : register(b0)
     float4 historyRow1;
     float4 sourceUv;
     float4 historyRow2;
+    Plane planes[2];
+    float4 overlays;
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 float DecodeSrgbComponent(float x)
@@ -311,7 +318,7 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
     }
     return sum / max(wSum, 1e-5);
 }
-float4 SampleViewer(float2 uv)
+float4 SampleScene(float2 uv)
 {
     uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
@@ -359,6 +366,35 @@ float4 SampleViewer(float2 uv)
         }
     }
     return float4(lerp(color.rgb, previous, historyRow2.w), color.a);
+}
+float4 SampleViewer(float2 uv)
+{
+    float4 scene = SampleScene(uv);
+    if (overlays.z > 0) {
+        float2 p = float2((uv.x - 0.5) * overlays.z + 0.5, uv.y);
+        if (all(p >= 0) && all(p <= 1)) {
+            float4 hud = hudImage.SampleLevel(imageSampler, p, 0);
+            scene.rgb = scene.rgb * (1 - hud.a) + hud.rgb;
+        }
+    }
+    if (planes[0].right.w <= 0) return scene;
+    uv = uv * sourceUv.xy + sourceUv.zw;
+    uv.y -= rotRow0.w;
+    float3 view = float3((2*uv.x-1)*frustum.x, (1-2*uv.y)*frustum.y, -1);
+    float3 ray = float3(dot(rotRow0.xyz,view), dot(rotRow1.xyz,view), dot(rotRow2.xyz,view));
+    [unroll] for (int j=0; j<2; ++j) {
+        Plane p = planes[j];
+        float denominator = dot(ray, p.normal.xyz);
+        if (p.right.w <= 0 || abs(denominator) < 1e-6) continue;
+        float depth = p.origin.z / denominator;
+        float2 art = 0.5 + (depth * float2(dot(ray,p.right.xyz),dot(ray,p.up.xyz)) - p.origin.xy)
+                               * float2(p.right.w, -p.up.w);
+        if (depth > 0 && all(art >= 0) && all(art <= 1)) {
+            float4 ink = reticleImage.SampleLevel(imageSampler, art, 0);
+            scene.rgb = lerp(scene.rgb, ink.rgb * overlays.y, saturate(ink.a * overlays.x));
+        }
+    }
+    return scene;
 }
 float4 copy(Varying i) : SV_Target { return SampleViewer(i.uv); }
 float4 decode(Varying i) : SV_Target
@@ -422,6 +458,8 @@ float4 encode(Varying i) : SV_Target
     auto drawConstants = constants;
     if (!historySrv)
         drawConstants.historyRow2[3] = 0.0f;
+    if (!reticleSrv) drawConstants.reticles[0].right[3] = 0;
+    if (!hudSrv) drawConstants.overlays[2] = 0;
     g_context->UpdateSubresource(g_desktopViewerCb, 0, nullptr, &drawConstants, 0, 0);
 
     D3DStateBackup backup;
@@ -439,6 +477,9 @@ float4 encode(Varying i) : SV_Target
     ID3D11Buffer* savedPsCb0 = nullptr;
     g_context->PSGetConstantBuffers(0, 1, &savedPsCb0);
     ID3D11ShaderResourceView* savedHistorySrv = nullptr;
+    ID3D11ShaderResourceView* savedOverlays[2]{};
+    ID3D11ShaderResourceView* overlays[2]{reticleSrv, hudSrv};
+    if (reticleSrv || hudSrv) g_context->PSGetShaderResources(2, 2, savedOverlays);
     const bool useHistory = drawConstants.historyRow2[3] > 0.0f;
     if (useHistory)
         g_context->PSGetShaderResources(1, 1, &savedHistorySrv);
@@ -470,6 +511,7 @@ float4 encode(Varying i) : SV_Target
     g_context->PSSetShaderResources(0, 1, &eyeSrv);
     if (useHistory)
         g_context->PSSetShaderResources(1, 1, &historySrv);
+    if (reticleSrv || hudSrv) g_context->PSSetShaderResources(2, 2, overlays);
     g_context->PSSetSamplers(0, 1, &g_blitSampler);
     g_context->Draw(3, 0);
 
@@ -489,6 +531,10 @@ float4 encode(Varying i) : SV_Target
         g_context->PSSetShaderResources(1, 1, &savedHistorySrv);
         if (savedHistorySrv)
             savedHistorySrv->Release();
+    }
+    if (reticleSrv || hudSrv) {
+        g_context->PSSetShaderResources(2, 2, savedOverlays);
+        for (auto* view : savedOverlays) if (view) view->Release();
     }
     if (hadNoViewports)
         g_context->RSSetViewports(0, nullptr);

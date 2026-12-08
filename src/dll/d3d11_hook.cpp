@@ -160,6 +160,7 @@ static HRESULT STDMETHODCALLTYPE CreateTexture2DHook(ID3D11Device* device,
 }
 typedef void(STDMETHODCALLTYPE* OMSetRenderTargetsFn)(ID3D11DeviceContext*, UINT,
     ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+static OMSetRenderTargetsFn g_origOMSetRenderTargets = nullptr;
 typedef void(STDMETHODCALLTYPE* PSSetSamplersFn)(ID3D11DeviceContext*, UINT, UINT,
     ID3D11SamplerState* const*);
 static PSSetSamplersFn g_origPSSetSamplers = nullptr;
@@ -511,6 +512,52 @@ static void TraceDesktopHudDraw(ID3D11DeviceContext* context, UINT elements, boo
     if (target) target->Release();
 }
 
+// Only redirect a single, depth-free straight-alpha draw matching the captured Halo 3 HUD.
+class DesktopHudDrawScope
+{
+    ID3D11DeviceContext* ctx_{};
+    ID3D11RenderTargetView* target_{};
+    ID3D11BlendState* blend_{};
+    FLOAT factor_[4]{};
+    UINT mask_{};
+public:
+    explicit DesktopHudDrawScope(ID3D11DeviceContext* ctx) {
+        if (hud_visibility::drawSource==hud_visibility::DrawSource::None ||
+            !(g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) ||
+            !g_origOMSetRenderTargets || !VR_IsEyeRasterActive(ctx)) return;
+        ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+        ID3D11DepthStencilView* depth=nullptr;
+        ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,targets,&depth);
+        target_=targets[0];
+        bool single=!depth && target_;
+        if (depth) depth->Release();
+        for (UINT i=1;i<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;++i)
+            if (targets[i]) { single=false; targets[i]->Release(); }
+        if (!single) return;
+        ctx->OMGetBlendState(&blend_,factor_,&mask_);
+        if (!blend_) return;
+        D3D11_BLEND_DESC desc{};
+        blend_->GetDesc(&desc);
+        const auto& t=desc.RenderTarget[0];
+        if (!t.BlendEnable || t.SrcBlend!=D3D11_BLEND_SRC_ALPHA || t.DestBlend!=D3D11_BLEND_INV_SRC_ALPHA ||
+            t.BlendOp!=D3D11_BLEND_OP_ADD || t.RenderTargetWriteMask!=D3D11_COLOR_WRITE_ENABLE_ALL) return;
+        ID3D11BlendState* capture=nullptr;
+        auto* layer=VR_CaptureHudTarget(ctx,target_,&capture);
+        if (!layer) return;
+        ctx_=ctx;
+        g_origOMSetRenderTargets(ctx,1,&layer,nullptr);
+        ctx->OMSetBlendState(capture,factor_,mask_);
+    }
+    ~DesktopHudDrawScope() {
+        if (ctx_) {
+            g_origOMSetRenderTargets(ctx_,1,&target_,nullptr);
+            ctx_->OMSetBlendState(blend_,factor_,mask_);
+        }
+        if (target_) target_->Release();
+        if (blend_) blend_->Release();
+    }
+};
+
 // Exact shader identities keep this hook out of world/weapon/menu draws.
 // Stage 3F removes Stage 3E's disproven native-CHUD TLS conjunction and
 // mutates the actual context that reaches Draw/DrawIndexed. Every changed
@@ -541,6 +588,7 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
 #endif
     TraceDesktopHudDraw(context, indexCount, true);
     {
+        DesktopHudDrawScope hud(context);
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
         g_origHalo2DrawIndexed(context, indexCount, startIndex, baseVertex);
@@ -573,6 +621,7 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
 #endif
     TraceDesktopHudDraw(context, vertexCount, false);
     {
+        DesktopHudDrawScope hud(context);
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
         g_origHalo2Draw(context, vertexCount, startVertex);
@@ -915,7 +964,7 @@ void D3D_GetHalo2HudTelemetry(
 static PresentFn g_origPresent = nullptr;
 static Present1Fn g_origPresent1 = nullptr;
 static ResizeBuffersFn g_origResizeBuffers = nullptr;
-static OMSetRenderTargetsFn g_origOMSetRenderTargets = nullptr;
+
 #if HALOMCCVR_EXPERIMENTAL_REACH_RENDER_CANDIDATE
 static DrawIndexedFn g_origDrawIndexed = nullptr;
 // The July 26 HUD-discovery detour performed synchronous GPU readback and
