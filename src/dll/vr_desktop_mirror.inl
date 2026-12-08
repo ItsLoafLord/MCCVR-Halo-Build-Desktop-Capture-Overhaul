@@ -284,9 +284,8 @@ float2 ProjectUvMat(float3 r0, float3 r1, float3 r2, float2 uv)
     float invNegZ = 1.0 / max(-r.z, 1e-5);
     return float2(0.5 + (r.x * invNegZ) * frustum.z, 0.5 - (r.y * invNegZ) * frustum.w);
 }
-float4 SampleCurrentViewer(float2 uv)
+float4 SampleCurrentViewer(float2 uv, float2 uv0)
 {
-    float2 uv0 = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
     if (blurParams.x <= 0.5)
         return image.SampleLevel(imageSampler, uv0, 0.0);
     float2 uvEnd = ProjectUvMat(blurRow0.xyz, blurRow1.xyz, blurRow2.xyz, uv);
@@ -316,7 +315,8 @@ float4 SampleViewer(float2 uv)
 {
     uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
-    float4 color = SampleCurrentViewer(uv);
+    float2 currentUv = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
+    float4 color = SampleCurrentViewer(uv, currentUv);
     [branch]
     if (historyRow2.w <= 0.0)
         return color;
@@ -328,6 +328,36 @@ float4 SampleViewer(float2 uv)
     if (any(historyUv < 0.0) || any(historyUv > 1.0))
         return color;
     float3 previous = historyImage.SampleLevel(imageSampler, historyUv, 0.0).rgb;
+    // Rotation is already accounted for in historyUv. Estimate the remaining
+    // displacement normal to moving edges (arms, weapons, or the world).
+    // Use the unblurred centre for motion detection, so camera blur alone
+    // cannot trigger another exposure on stationary detail.
+    float3 centre = image.SampleLevel(imageSampler, currentUv, 0.0).rgb;
+    float3 change = previous - centre;
+    [branch]
+    if (max(abs(change.r), max(abs(change.g), abs(change.b))) > 0.025)
+    {
+        uint width, height;
+        image.GetDimensions(width, height);
+        float2 pixel = 1.0 / float2(width, height);
+        float3 dx = 0.5 * (image.SampleLevel(imageSampler, currentUv + float2(pixel.x, 0), 0).rgb
+                         - image.SampleLevel(imageSampler, currentUv - float2(pixel.x, 0), 0).rgb);
+        float3 dy = 0.5 * (image.SampleLevel(imageSampler, currentUv + float2(0, pixel.y), 0).rgb
+                         - image.SampleLevel(imageSampler, currentUv - float2(0, pixel.y), 0).rgb);
+        float2 travel = float2(dot(change, dx), dot(change, dy)) /
+                        (dot(dx, dx) + dot(dy, dy) + 0.001);
+        float distancePx = length(travel);
+        if (distancePx > 0.5)
+        {
+            travel *= min(1.0, 8.0 / distancePx);
+            float2 stepUv = pixel * travel;
+            // Sample along the exposure interval. Fall back to the original
+            // temporal blend when there is no measurable edge direction.
+            float3 early = image.SampleLevel(imageSampler, currentUv + stepUv / 3.0, 0).rgb;
+            float3 late = image.SampleLevel(imageSampler, currentUv + 2.0 * stepUv / 3.0, 0).rgb;
+            color.rgb = lerp(color.rgb, (early + late) * 0.5, historyRow2.w);
+        }
+    }
     return float4(lerp(color.rgb, previous, historyRow2.w), color.a);
 }
 float4 copy(Varying i) : SV_Target { return SampleViewer(i.uv); }

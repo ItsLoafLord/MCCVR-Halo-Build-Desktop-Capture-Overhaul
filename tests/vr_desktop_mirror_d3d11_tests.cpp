@@ -545,6 +545,8 @@ void TestComposedFrameMotionBlurShaderPath()
 
     const auto px = Pixels(target.Get());
     const auto redAt = [&](UINT x) { return px[(height / 2) * width + x] & 255u; };
+    Check(redAt(80) + 20 < redAt(88) && redAt(80) > 70,
+          "A moving foreground edge receives directional blur with the headset still");
     Check(redAt(40) >= 80 && redAt(40) <= 100 && redAt(88) >= 155 && redAt(88) <= 175 &&
               redAt(64) == 255 && redAt(12) == 0,
           "Moving foreground gets a short exposure without changing stationary world pixels");
