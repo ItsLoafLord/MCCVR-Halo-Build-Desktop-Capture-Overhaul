@@ -3825,6 +3825,9 @@ namespace
         {
             // What its Native read is given: no larger than its display while fitting is on, and its display's own
             // size in exclusive fullscreen (d3d11_hook.cpp, HostEnumDisplaySettingsShim).
+            changed |= ImGui::Checkbox("Reclaimer Halo 3 DLSS Quality (restart required)", &g_config.reclaimer_dlss_quality);
+            ImGui::TextDisabled("Uses a smaller game canvas for this launch, including menus. Halo 3 stereo gameplay "
+                                "reconstructs each eye with DLSS Quality. Requires nvngx_dlss.dll beside the mod.");
             changed |= ImGui::Checkbox("Show later games in the headset",&g_config.reclaimer_share_device);
             if(ImGui::IsItemHovered())
                 ImGui::SetTooltip("Lets a game Project Reclaimer starts after the first (ODST, after Halo 3's menu) "

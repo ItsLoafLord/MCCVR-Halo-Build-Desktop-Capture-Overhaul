@@ -1605,6 +1605,7 @@ struct Config
     float desktop_mirror_vertical_framing_percent = 0.0f; // Positive looks higher within the rendered eye.
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
+    bool reclaimer_dlss_quality = false;
     bool desktop_capture_crosshair = true;
     bool visor_hud_customize = false;
     bool visor_hud_visible[4]{true,true,true,true};

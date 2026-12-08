@@ -1,5 +1,6 @@
 // The Project Reclaimer decisions the launcher and the relay share (src/common/reclaimer_host_logic.h).
 #include "../src/common/reclaimer_host_logic.h"
+#include "../src/common/reclaimer_dlss_quality.h"
 #include <cmath>
 #include <cstdio>
 
@@ -672,6 +673,13 @@ int main()
                   NativeAnswer::Display &&
               w == 2560 && h == 1440);
     }
+
+    const auto quality = reclaimer_dlss::QualityPlan(3816, 2752);
+    CHECK(quality.dlss && quality.renderW == 2544 && quality.renderH == 1836);
+    CHECK(quality.outputW == 3816 && quality.outputH == 2754);
+    CHECK(quality.mode == dlss::Quality::MaxQuality);
+    CHECK(!reclaimer_dlss::QualityPlan(0, 2752).dlss);
+    CHECK(!reclaimer_dlss::QualityPlan(640, 480).dlss);
 
     if (g_failed)
         std::printf("%d check(s) failed\n", g_failed);

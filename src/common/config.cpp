@@ -2050,6 +2050,11 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
             continue;
         }
+        if (!strcmp(key, "reclaimer_dlss_quality"))
+        {
+            ParseBoolSetting(key, val, g_config.reclaimer_dlss_quality);
+            continue;
+        }
         if (!strcmp(key, "desktop_capture_crosshair"))
         {
             ParseBoolSetting(key, val, g_config.desktop_capture_crosshair);
@@ -3848,6 +3853,7 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "reclaimer_dlss_quality = %d\n", g_config.reclaimer_dlss_quality);
     fprintf(f, "desktop_capture_crosshair = %d\n", g_config.desktop_capture_crosshair ? 1 : 0);
     fprintf(f,"visor_hud_customize = %d\n",g_config.visor_hud_customize);
     for (int i=0;i<4;++i) {

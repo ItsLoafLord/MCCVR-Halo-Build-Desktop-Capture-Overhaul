@@ -20,6 +20,7 @@
 #include "game.h"
 #include "vr.h"
 #include "../common/dlss_logic.h"
+#include "../common/reclaimer_dlss_quality.h"
 #include "../common/dlss_sampler_logic.h"
 #include "../common/live_resize_logic.h"
 #include "haloce_stereo_core.h"
@@ -1133,6 +1134,8 @@ void D3D_ObserveRuntimeResolutionScale(unsigned percent)
     }
 }
 
+static bool HostSwapchainForced();
+
 static void InitRenderPlan()
 {
     if (g_hostOwnsRenderSize && LogDirectory() && *LogDirectory() &&
@@ -1183,6 +1186,20 @@ static void InitRenderPlan()
     g_planRenderW = g_planOutputW.load();
     g_planRenderH = g_planOutputH.load();
     g_planDlss = false;
+    if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer && g_config.reclaimer_dlss_quality) {
+        if (HostSwapchainForced() && g_planDlssRuntimePresent)
+            reclaimer_dlss::launch = reclaimer_dlss::QualityPlan(g_planOutputW.load(),g_planOutputH.load());
+        const auto& quality = reclaimer_dlss::launch;
+        if (quality.dlss) {
+            g_planRenderW = quality.renderW; g_planRenderH = quality.renderH;
+            g_planOutputW = quality.outputW; g_planOutputH = quality.outputH;
+            HostWantRenderSize(quality.renderW,quality.renderH,true);
+            LOG("Reclaimer DLSS Quality: startup game canvas %dx%d, reconstruction %dx%d; awaiting verified game device",
+                quality.renderW,quality.renderH,quality.outputW,quality.outputH);
+            return;
+        }
+        LOG("Reclaimer DLSS Quality: startup request unavailable (version, render dimensions or optional nvngx_dlss.dll); native sizing");
+    }
     LOG("render plan: game renders %ux%u, headset picture %ux%u (%s%s)",
         g_planRenderW.load(), g_planRenderH.load(), g_planOutputW.load(), g_planOutputH.load(),
         worldPlan.dlss ? "shell full-size; world DLSS " : "",
@@ -1239,7 +1256,7 @@ D3DRenderPlanResult D3D_RequestRenderPlan(
     // Native render resolution, which the mod answers (HostEnumDisplaySettingsShim).
     if (g_hostOwnsRenderSize)
     {
-        HostWantRenderSize(outputW, outputH, false);
+        if (!reclaimer_dlss::launch.dlss) HostWantRenderSize(outputW, outputH, false);
         return D3DRenderPlanResult::Unchanged;
     }
     static bool loggedLoadingDeferral = false;
@@ -1477,6 +1494,13 @@ static void AdoptHostRenderSize(UINT width, UINT height, const char* when)
 {
     if (!g_hostOwnsRenderSize || !width || !height)
         return;
+    if (reclaimer_dlss::launch.dlss) {
+        g_planRenderW = width;
+        g_planRenderH = height;
+        g_planDlss = width == static_cast<unsigned>(reclaimer_dlss::launch.renderW) &&
+                     height == static_cast<unsigned>(reclaimer_dlss::launch.renderH);
+        return;
+    }
     if (g_planRenderW == width && g_planRenderH == height && g_planOutputW == width && g_planOutputH == height)
         return;
     g_planRenderW = width;
@@ -2449,7 +2473,8 @@ static HRESULT CreateSwapChainForHwndBody(IDXGIFactory2* self, IUnknown* device,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreen, IDXGIOutput* restrictOut,
     IDXGISwapChain1** ppSwapChain)
 {
-    if (pDesc && g_forcedRenderW && g_forcedRenderH && !g_forcedMainSwapchain)
+    if (pDesc && g_forcedRenderW && g_forcedRenderH && !g_forcedMainSwapchain &&
+        (!reclaimer_dlss::launch.dlss || !HostTokenSwapchain(pDesc->Width, pDesc->Height, hwnd)))
     {
         g_forcedMainSwapchain = true;
         g_gameHwnd = hwnd;
@@ -2512,7 +2537,8 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndHook(IDXGIFactory2* self,
 static HRESULT CreateSwapChainBody(IDXGIFactory* self, IUnknown* device,
     DXGI_SWAP_CHAIN_DESC* pDesc, IDXGISwapChain** ppSwapChain)
 {
-    if (pDesc && g_forcedRenderW && g_forcedRenderH && !g_forcedMainSwapchain)
+    if (pDesc && g_forcedRenderW && g_forcedRenderH && !g_forcedMainSwapchain &&
+        (!reclaimer_dlss::launch.dlss || !HostTokenSwapchain(pDesc->BufferDesc.Width, pDesc->BufferDesc.Height, pDesc->OutputWindow)))
     {
         g_forcedMainSwapchain = true;
         g_gameHwnd = pDesc->OutputWindow;
