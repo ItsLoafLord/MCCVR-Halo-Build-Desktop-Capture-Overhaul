@@ -4131,6 +4131,9 @@ namespace
             changed |= ImGui::Checkbox("Hide marked visor borders in capture", &g_config.desktop_capture_hide_visor);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Mark artwork in HUD > Visor layout > Choose visor border artwork.");
+            if (!g_config.desktop_capture_hide_visor)
+                changed |= vr_menu::SliderFloat("Marked visor size in capture", &g_config.desktop_capture_visor_scale,
+                                                50.0f, 200.0f, "%.0f%%");
         }
         changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);
         if (ImGui::IsItemHovered())

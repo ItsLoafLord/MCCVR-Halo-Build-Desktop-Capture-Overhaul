@@ -614,8 +614,9 @@ public:
             draw();
         }
         if (recording_ && !(border_ && g_config.desktop_capture_hide_visor)) {
-            const float scale = group_ < 0 ? 1.0f : std::min(3.0f,
-                0.0001f * g_config.desktop_capture_hud_scale * g_config.desktop_capture_hud_region_scale[group_]);
+            const float scale = halo3_presentation::CaptureScale(group_, border_,
+                g_config.desktop_capture_hud_scale, g_config.desktop_capture_hud_region_scale,
+                g_config.desktop_capture_visor_scale);
             ApplyLayout(recording_, halo3_presentation::Layout(
                 group_, float(width_), float(height_), true, scale, 0, 0));
             draw();

@@ -2126,6 +2126,12 @@ void ConfigLoad(const wchar_t* path)
                 g_config.desktop_capture_hud_scale = std::clamp(g_config.desktop_capture_hud_scale, 50.0f, 200.0f);
             continue;
         }
+        if (!strcmp(key, "desktop_capture_visor_scale"))
+        {
+            if (ParseFloatSetting(key, val, g_config.desktop_capture_visor_scale))
+                g_config.desktop_capture_visor_scale = std::clamp(g_config.desktop_capture_visor_scale, 50.0f, 200.0f);
+            continue;
+        }
         if (!strncmp(key, "desktop_capture_hud_region_", 27))
         {
             for (int region = 0; region < 5; ++region)
@@ -3936,6 +3942,7 @@ void ConfigSave()
     fprintf(f, "desktop_capture_hud = %d\n", g_config.desktop_capture_hud ? 1 : 0);
     fprintf(f, "desktop_capture_hide_visor = %d\ndesktop_capture_hud_scale = %.2f\n",
             g_config.desktop_capture_hide_visor ? 1 : 0, g_config.desktop_capture_hud_scale);
+    fprintf(f, "desktop_capture_visor_scale = %.2f\n", g_config.desktop_capture_visor_scale);
     for (int region = 0; region < 5; ++region)
         fprintf(f, "desktop_capture_hud_region_%d_scale = %.2f\n",
                 region, g_config.desktop_capture_hud_region_scale[region]);

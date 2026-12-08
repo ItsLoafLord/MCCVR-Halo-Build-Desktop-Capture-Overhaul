@@ -19585,6 +19585,29 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         if (wide.serial==g_preparedFrame.serial) desktopHud=wide.srv.Get();
                                         else g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy,0,0,0,0,
                                             g_stereoImages[idx],D3D11CalcSubresource(0,eye,1),nullptr);
+                                        const auto& regions = g_config.desktop_capture_hud_region_scale;
+                                        const std::array<float, 7> scale{
+                                            g_config.desktop_capture_hud_scale, g_config.desktop_capture_visor_scale,
+                                            regions[0], regions[1], regions[2], regions[3], regions[4]};
+                                        const int route = desktopHud ? 1 : 2;
+                                        static int lastRoute = 0;
+                                        static std::array<float, 7> lastScale{};
+                                        static bool lastHideVisor = false;
+                                        static uint64_t lastReportMs = 0;
+                                        const uint64_t now = GetTickCount64();
+                                        if (now - lastReportMs >= 1000 && (lastRoute != route || scale != lastScale ||
+                                            lastHideVisor != g_config.desktop_capture_hide_visor))
+                                        {
+                                            lastReportMs = now;
+                                            lastRoute = route;
+                                            lastScale = scale;
+                                            lastHideVisor = g_config.desktop_capture_hide_visor;
+                                            LOG("Desktop HUD: %s eye %u, master %.0f%%, visor %.0f%% (%s), "
+                                                "regions %.0f/%.0f/%.0f/%.0f/%.0f%%",
+                                                desktopHud ? "independent capture" : "headset fallback", eye,
+                                                scale[0], scale[1], lastHideVisor ? "marked artwork hidden" : "visible",
+                                                scale[2], scale[3], scale[4], scale[5], scale[6]);
+                                        }
                                     } else {
                                         // The viewer follows the visor layout when independent composition is off.
                                         // Refresh only mip zero; history was advanced once before the visor draw.

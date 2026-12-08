@@ -7,10 +7,16 @@
 #include <limits>
 int main() {
 
+    using halo3_presentation::CaptureScale;
     using halo3_presentation::Group;
     using halo3_presentation::Layout;
     using halo3_presentation::ZoomTime;
     using halo3_presentation::anchors;
+    const float regionSizes[]{100, 125, 100, 100, 200};
+    assert(std::fabs(CaptureScale(-1, false, 200, regionSizes, 100) - 2.0f) < .001f);
+    assert(std::fabs(CaptureScale(-1, true, 200, regionSizes, 75) - 1.5f) < .001f);
+    assert(std::fabs(CaptureScale(1, false, 200, regionSizes, 75) - 2.5f) < .001f);
+    assert(CaptureScale(4, false, 200, regionSizes, 75) == 3.0f);
     assert(Group(10)==4 && Group(11)==4 && Group(29)==4 && Group(30)==4);
     assert(Group(22)==-1 && Group(13)==-1 && Group(-1)==-1);
     assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));

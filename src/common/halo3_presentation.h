@@ -35,6 +35,13 @@ inline Transform Layout(int group, float w, float h, bool capture, float scale, 
     }
     return {scale,scale,w*(a.x*(1-scale)+x),h*(a.y*(1-scale)+y)};
 }
+inline float CaptureScale(int group, bool visor, float master, const float (&regions)[5],
+                          float visorScale) noexcept
+{
+    const float element = visor ? visorScale : group >= 0 && group < 5 ? regions[group] : 100.0f;
+    return std::min(0.0001f * master * element, 3.0f);
+}
+
 inline float ZoomTime(float factor, float msAt2x, float maxMs) {
     return .001f*std::min(maxMs, msAt2x*std::log2(std::clamp(factor,1.f,32.f)));
 }
