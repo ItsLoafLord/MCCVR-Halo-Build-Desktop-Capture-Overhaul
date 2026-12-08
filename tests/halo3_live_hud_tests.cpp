@@ -7,7 +7,10 @@
 #include <limits>
 int main() {
 
-    using namespace halo3_presentation;
+    using halo3_presentation::Group;
+    using halo3_presentation::Layout;
+    using halo3_presentation::ZoomTime;
+    using halo3_presentation::anchors;
     assert(Group(10)==4 && Group(11)==4 && Group(29)==4 && Group(30)==4);
     assert(Group(22)==-1 && Group(13)==-1 && Group(-1)==-1);
     assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));
