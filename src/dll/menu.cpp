@@ -968,7 +968,10 @@ namespace
             { D3D_CancelQueuedLiveResize();return 0; }
             // Fit first, suppress intermediate WM_SIZE notifications, then
             // deliver one admitted render-size change on the window thread.
-            g_liveResizeBatch.Apply(hwnd,[&]{if(D3D_FitActive()) FitGameWindow(hwnd);},[&]{
+            g_liveResizeBatch.Apply(hwnd, [&]{
+                if (D3D_HostFitWindow()) FitHostWindow(hwnd);
+                else if (D3D_FitActive()) FitGameWindow(hwnd);
+            }, [&]{
                 struct ClientSizeScope {
                     ClientSizeScope(){D3D_SetForcedClientLie(true);}
                     ~ClientSizeScope(){D3D_SetForcedClientLie(false);}
@@ -1061,7 +1064,7 @@ namespace
                 if (fw && fh)
                     return CallWindowProcW(g_origWndProc, hwnd, msg, wp, MAKELPARAM((WORD)fw, (WORD)fh));
             }
-            if (D3D_CanLiveResize() && wp != SIZE_MINIMIZED)
+            if (!g_hostOwnsRenderSize && D3D_CanLiveResize() && wp != SIZE_MINIMIZED)
             {
                 // The window is smaller than the render. Tell MCC its client is
                 // still the full render size so it keeps drawing the full frame
@@ -3948,8 +3951,23 @@ namespace
                     "If a game's depth or camera data is unavailable, the ordinary full-resolution view is restored.");
         }
         else if (reclaimer && reclaimer_dlss::launch.dlss)
-            ImGui::TextWrapped("DLSS is off. This launch keeps its game canvas. Restart Project Reclaimer to restore "
-                               "the ordinary render size.");
+        {
+            const auto& native = reclaimer_dlss::nativeCanvas;
+            VrDlssRenderPlan current{};
+            VR_GetDlssRenderPlan(current);
+            if (reclaimer_dlss::MatchesCanvas(native, current.liveRenderW, current.liveRenderH))
+                ImGui::TextDisabled("DLSS is off. Headset picture restored to %d x %d per eye.",
+                                    native.renderW, native.renderH);
+            else if (!D3D_CanLiveResize() || resizeState == 3)
+            {
+                ImGui::TextWrapped("DLSS is off. Restart Project Reclaimer to restore the headset picture size.");
+                if (resizeState == 3 && ImGui::Button("Retry headset resolution"))
+                    D3D_RetryLiveResize();
+            }
+            else
+                ImGui::TextWrapped("DLSS is off. Restoring the headset picture size to %d x %d per eye.",
+                                   native.renderW, native.renderH);
+        }
         ImGui::Separator();
         }
         if (SectionHeader("Image quality (applies live, every title)##section", ImGuiTreeNodeFlags_None))

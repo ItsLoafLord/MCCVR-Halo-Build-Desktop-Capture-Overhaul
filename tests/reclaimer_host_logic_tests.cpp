@@ -697,6 +697,11 @@ int main()
         CHECK(capped.renderW == dlss::ScaleRender(capped.outputW, scale));
         CHECK(capped.renderH == dlss::ScaleRender(capped.outputH, scale));
     }
+    const auto native = reclaimer_dlss::NativeCanvas(3816, 2752);
+    CHECK(!native.dlss && native.renderW == native.outputW && native.renderH == native.outputH);
+    CHECK(reclaimer_dlss::MatchesCanvas(native, 3816, 2752));
+    CHECK(!reclaimer_dlss::MatchesCanvas(native, 1728, 1248));
+    CHECK(!reclaimer_dlss::MatchesCanvas(reclaimer_dlss::NativeCanvas(0, 0), 0, 0));
     const auto largeEye = Plan(1920, 1080, dlss::Quality::MaxQuality, 2112, 2304);
     CHECK(largeEye.dlss && largeEye.outputW == 1920 && largeEye.outputH == 1080);
     const auto maximum = Plan(8000, 5000, dlss::Quality::UltraPerformance);

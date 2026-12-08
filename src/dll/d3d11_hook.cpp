@@ -1085,7 +1085,8 @@ static std::atomic<UINT> g_forcedRenderW{0};
 static std::atomic<UINT> g_forcedRenderH{0};
 static bool g_forcedMainSwapchain = false; // only force the game's own (first) swapchain
 static HWND g_gameHwnd = nullptr;          // captured at swapchain creation
-static bool g_renderSizeActive = false; // complete resize hooks, independent of desktop fitting
+static bool g_renderSizeActive = false; // MCC resize hooks, independent of desktop fitting
+static bool g_reclaimerDlssResizeActive = false;
 // Set on the game's UI thread ONLY while it synchronously processes a WM_SIZE we
 // rewrote to the full render size, so GetClientRectHook feeds MCC's own resize
 // code the full size on exactly that call stack -- never on the render thread's
@@ -1103,7 +1104,10 @@ bool D3D_FitActive()
     return g_renderSizeActive && g_config.fit_desktop_window;
 }
 
-bool D3D_CanLiveResize() { return g_renderSizeActive; }
+bool D3D_CanLiveResize()
+{
+    return g_renderSizeActive || (g_reclaimerDlssResizeActive && lifted::Active());
+}
 
 // PROJECT RECLAIMER 0.10'S WINDOW, FITTED. 0.10 takes its picture's size from the WM_SIZE it is sent and sizes its
 // window from the monitor it is told of, the Picture panel's size (GetMonitorInfoWHook), so its window was larger than
@@ -1296,6 +1300,8 @@ static void InitRenderPlan()
     {
         if (HostSwapchainForced() && g_planDlssRuntimePresent)
         {
+            reclaimer_dlss::nativeCanvas = reclaimer_dlss::NativeCanvas(
+                g_planOutputW.load(), g_planOutputH.load());
             const auto mode = dlss::ModeFromConfig(g_config.reclaimer_dlss_mode);
             reclaimer_dlss::launchLimitOutput = g_config.reclaimer_dlss_limit_output;
             const unsigned budgetWidth = reclaimer_dlss::measuredHeadset
@@ -1374,12 +1380,15 @@ D3DRenderPlanResult D3D_RequestRenderPlan(
 {
     if (!renderW || !renderH || !outputW || !outputH)
         return D3DRenderPlanResult::Unchanged;
-    // The host draws at its own size: nothing is queued. Project Reclaimer's follows the Picture panel through its
-    // Native render resolution, which the mod answers (HostEnumDisplaySettingsShim).
     if (g_hostOwnsRenderSize)
     {
-        if (!reclaimer_dlss::launch.dlss) HostWantRenderSize(outputW, outputH, false);
-        return D3DRenderPlanResult::Unchanged;
+        if (!reclaimer_dlss::launch.dlss)
+        {
+            HostWantRenderSize(outputW, outputH, false);
+            return D3DRenderPlanResult::Unchanged;
+        }
+        if (!D3D_CanLiveResize())
+            return D3DRenderPlanResult::RestartNeeded;
     }
     static bool loggedLoadingDeferral = false;
     if (!dlss::CanDispatchLiveResize(TitleAdapter_GetRuntimeMode()))
@@ -1396,7 +1405,7 @@ D3DRenderPlanResult D3D_RequestRenderPlan(
         return D3DRenderPlanResult::Unchanged;
     // Do not publish a queued plan through window metrics. The UI consumer
     // checks lifecycle admission again before making the new size visible.
-    if (g_renderSizeActive && (renderW != g_forcedRenderW || renderH != g_forcedRenderH))
+    if (D3D_CanLiveResize() && (renderW != g_forcedRenderW || renderH != g_forcedRenderH))
     {
         if (g_liveResizeFailedSize.Matches(renderW,renderH))
             return D3DRenderPlanResult::Unchanged;
@@ -1412,7 +1421,7 @@ D3DRenderPlanResult D3D_RequestRenderPlan(
     g_planOutputW = outputW;
     g_planOutputH = outputH;
     g_planDlss = dlss;
-    if (!g_renderSizeActive)
+    if (!D3D_CanLiveResize())
     {
         // A missing required hook cannot be repaired by resizing the window.
         static bool logged = false;
@@ -1455,8 +1464,9 @@ bool D3D_BeginLiveResize(unsigned& renderW, unsigned& renderH)
     g_planOutputW = outputW;
     g_planOutputH = outputH;
     g_planDlss = dlss;
-    LOG("live resize: asking MCC to render %ux%u instead of %ux%u "
+    LOG("live resize: asking %s to render %ux%u instead of %ux%u "
         "(headset picture %ux%u%s); waiting for its swapchain resize",
+        g_hostOwnsRenderSize ? "Project Reclaimer" : "MCC",
         renderW, renderH, g_forcedRenderW.load(), g_forcedRenderH.load(), outputW, outputH,
         dlss ? ", DLSS" : "");
     g_liveResizeRequestedW = renderW;
@@ -1464,8 +1474,11 @@ bool D3D_BeginLiveResize(unsigned& renderW, unsigned& renderH)
     g_liveResizeRequestMs = GetTickCount64();
     g_forcedRenderW = renderW;
     g_forcedRenderH = renderH;
-    g_planRenderW = renderW;
-    g_planRenderH = renderH;
+    if (!g_hostOwnsRenderSize)
+    {
+        g_planRenderW = renderW;
+        g_planRenderH = renderH;
+    }
     g_liveResizeDispatch.Applied();
     return true;
 }
@@ -1509,16 +1522,16 @@ static void CheckLiveResize(IDXGISwapChain* sc)
     if (d.BufferDesc.Width == g_liveResizeRequestedW &&
         d.BufferDesc.Height == g_liveResizeRequestedH)
     {
-        LOG("live resize: MCC now renders %ux%u", d.BufferDesc.Width,
-            d.BufferDesc.Height);
+        LOG("live resize: %s now renders %ux%u", g_hostOwnsRenderSize ? "Project Reclaimer" : "MCC",
+            d.BufferDesc.Width, d.BufferDesc.Height);
         g_liveResizeDispatch.Complete();
         return;
     }
     if (GetTickCount64() - g_liveResizeRequestMs < kLiveResizeTimeoutMs)
         return;
-    LOG("live resize: MCC did not resize its swapchain to %ux%u within %llu ms "
+    LOG("live resize: %s did not resize its swapchain to %ux%u within %llu ms "
         "(still %ux%u); keeping the real size; retry is available in Picture settings",
-        g_liveResizeRequestedW, g_liveResizeRequestedH,
+        g_hostOwnsRenderSize ? "Project Reclaimer" : "MCC", g_liveResizeRequestedW, g_liveResizeRequestedH,
         static_cast<unsigned long long>(kLiveResizeTimeoutMs),
         d.BufferDesc.Width, d.BufferDesc.Height);
     g_liveResizeFailedSize.Record(g_liveResizeRequestedW,g_liveResizeRequestedH);
@@ -1619,8 +1632,8 @@ static void AdoptHostRenderSize(UINT width, UINT height, const char* when)
     if (reclaimer_dlss::launch.dlss) {
         g_planRenderW = width;
         g_planRenderH = height;
-        g_planDlss = width == static_cast<unsigned>(reclaimer_dlss::launch.renderW) &&
-                     height == static_cast<unsigned>(reclaimer_dlss::launch.renderH);
+        g_planDlss = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss &&
+            reclaimer_dlss::MatchesCanvas(reclaimer_dlss::launch, width, height);
         return;
     }
     if (g_planRenderW == width && g_planRenderH == height && g_planOutputW == width && g_planOutputH == height)
@@ -4373,7 +4386,7 @@ static HRESULT ResizeBuffersBody(IDXGISwapChain* sc, UINT bufferCount, UINT widt
         {
             // Revert the metrics at this edge, before another WM_SIZE can
             // observe dimensions that DXGI rejected.
-            if (g_renderSizeActive)
+            if (D3D_CanLiveResize())
             {
                 g_forcedRenderW = actual.BufferDesc.Width;
                 g_forcedRenderH = actual.BufferDesc.Height;
@@ -4804,6 +4817,8 @@ bool InstallD3D11Hooks()
         // are in place. If either failed, we leave the window at full size (the
         // previous overflow behavior) rather than risk shrinking it into a crop.
         g_renderSizeActive = forceHookOk && clientRectHookOk && !g_hostOwnsRenderSize;
+        g_reclaimerDlssResizeActive = forceHookOk && clientRectHookOk && g_hostOwnsRenderSize &&
+            reclaimer_dlss::launch.dlss && reclaimer_dlss::nativeCanvas.renderW > 0;
         if (g_hostOwnsRenderSize && !HostSwapchainForced()) {
             g_forcedRenderW=0;g_forcedRenderH=0;
         } else if (g_hostOwnsRenderSize) {

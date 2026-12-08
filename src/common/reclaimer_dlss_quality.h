@@ -6,6 +6,22 @@ namespace reclaimer_dlss
 {
     // The host's input dimensions are chosen before its swapchain exists.
     inline dlss::RenderPlan launch{};
+    inline dlss::RenderPlan nativeCanvas{};
+
+    inline dlss::RenderPlan NativeCanvas(unsigned width, unsigned height) noexcept
+    {
+        if (!reclaimer_host::FitNativeRenderSize(width, height))
+            return {};
+        const int w = static_cast<int>(width);
+        const int h = static_cast<int>(height);
+        return {w, h, w, h, dlss::Quality::Dlaa, false};
+    }
+
+    inline bool MatchesCanvas(const dlss::RenderPlan& plan, unsigned width, unsigned height) noexcept
+    {
+        return width && height && width == static_cast<unsigned>(plan.renderW) &&
+            height == static_cast<unsigned>(plan.renderH);
+    }
     inline bool launchLimitOutput = false;
     inline bool measuredHeadset = false;
 

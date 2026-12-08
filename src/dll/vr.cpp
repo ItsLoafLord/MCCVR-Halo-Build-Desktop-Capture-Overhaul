@@ -4752,8 +4752,28 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
 
     void TickRenderPlan()
     {
-        // Reclaimer reads its raster size at launch. Never submit an MCC live-resize request.
-        if (reclaimer_dlss::launch.dlss) return;
+        if (reclaimer_dlss::launch.dlss)
+        {
+            const int upscaler = g_config.reclaimer_dlss_upscaler;
+            static int lastUpscaler = upscaler;
+            if (upscaler != lastUpscaler)
+            {
+                D3D_RetryLiveResize();
+                lastUpscaler = upscaler;
+            }
+            const auto& want = upscaler == dlss::kUpscalerDlss
+                ? reclaimer_dlss::launch : reclaimer_dlss::nativeCanvas;
+            unsigned rw = 0, rh = 0, ow = 0, oh = 0;
+            bool dlss = false, runtimePresent = false;
+            D3D_GetRenderPlan(rw, rh, ow, oh, dlss, runtimePresent);
+            if (reclaimer_dlss::MatchesCanvas(want, rw, rh) && want.dlss == dlss &&
+                static_cast<unsigned>(want.outputW) == ow && static_cast<unsigned>(want.outputH) == oh)
+                return;
+            if (D3D_RequestRenderPlan(want.renderW, want.renderH, want.outputW, want.outputH,
+                                      want.dlss) == D3DRenderPlanResult::Requested)
+                Menu_PostLiveResize();
+            return;
+        }
         // A mode/model/size/debug change is an explicit retry. A persistent
         // failure otherwise remains at full resolution until the player makes
         // one of those changes or toggles DLSS off and on.
@@ -24412,7 +24432,9 @@ bool VR_DlssWantsEyeCamera()
     if (reclaimer_dlss::launch.dlss) {
         if (g_config.reclaimer_dlss_upscaler != dlss::kUpscalerDlss ||
             TitleAdapter_GetActiveTitle() != GameTitle::Halo3 || !Dlss_IsAvailable() ||
-            g_config.dlss_debug_view || !dlss::UsesWorldRender(DlssPresentationMode()))
+            g_config.dlss_debug_view || !dlss::UsesWorldRender(DlssPresentationMode()) ||
+            (g_gameBackbufferDescValid && !reclaimer_dlss::MatchesCanvas(
+                reclaimer_dlss::launch, g_gameBackbufferDesc.Width, g_gameBackbufferDesc.Height)))
             return false;
         int level = -1;
         // Aim Frame Zoom owns the camera and native scope reticle while zoomed.
