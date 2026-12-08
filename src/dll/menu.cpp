@@ -42,6 +42,7 @@
 #include "../common/menu_mirror.h"
 #include "../common/roomscale_recenter_logic.h"
 #include "../common/reclaimer_host_logic.h"
+#include "../common/reclaimer_dlss_quality.h"
 #include "../common/weapon_interaction_logic.h"
 #include "../common/vr_action_passthrough.h"
 #include "../common/grenade_throw_gesture_logic.h"
@@ -3857,9 +3858,6 @@ namespace
         {
             // What its Native read is given: no larger than its display while fitting is on, and its display's own
             // size in exclusive fullscreen (d3d11_hook.cpp, HostEnumDisplaySettingsShim).
-            changed |= ImGui::Checkbox("Reclaimer Halo 3 DLSS Quality (restart required)", &g_config.reclaimer_dlss_quality);
-            ImGui::TextDisabled("Uses a smaller game canvas for this launch, including menus. Halo 3 stereo gameplay "
-                                "reconstructs each eye with DLSS Quality. Requires nvngx_dlss.dll beside the mod.");
             changed |= ImGui::Checkbox("Show later games in the headset",&g_config.reclaimer_share_device);
             if(ImGui::IsItemHovered())
                 ImGui::SetTooltip("Lets a game Project Reclaimer starts after the first (ODST, after Halo 3's menu) "
@@ -3890,7 +3888,8 @@ namespace
             else if(clientMode==reclaimer_host::ClientDisplayMode::Windowed||
                     clientMode==reclaimer_host::ClientDisplayMode::ExclusiveFullscreen)
                 ImGui::TextWrapped("It renders %u x %u now.",renderPlan.liveRenderW,renderPlan.liveRenderH);
-            else if(renderPlan.liveRenderW!=hostW||renderPlan.liveRenderH!=hostH)
+            else if (!reclaimer_dlss::launch.dlss &&
+                     (renderPlan.liveRenderW != hostW || renderPlan.liveRenderH != hostH))
             {
                 ImGui::TextColored(Rgb(kWarning),"Restart Project Reclaimer to apply this resolution.");
                 ImGui::TextWrapped("It renders %u x %u now. It takes the size above when it starts in Borderless "
@@ -3915,18 +3914,40 @@ namespace
         }
         if (SectionHeader("Optional temporal upscaling##section", ImGuiTreeNodeFlags_None))
         {
-        changed|=Combo("Upscaler",&g_config.upscaler,"Off\0NVIDIA DLSS (experimental)\0");
-        if(g_config.upscaler)
+        const bool reclaimer = g_hostIsProjectReclaimer && g_hostOwnsRenderSize;
+        int& upscaler = reclaimer ? g_config.reclaimer_dlss_upscaler : g_config.upscaler;
+        int& quality = reclaimer ? g_config.reclaimer_dlss_mode : g_config.dlss_mode;
+        changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
+        if (upscaler == dlss::kUpscalerDlss)
         {
-            changed|=Combo("DLSS quality",&g_config.dlss_mode,"DLAA\0Quality\0Balanced\0Performance\0Ultra Performance\0");
+            changed |= Combo("DLSS quality", &quality, "DLAA\0Quality\0Balanced\0Performance\0Ultra Performance\0");
             changed|=Combo("DLSS model",&g_config.dlss_preset,"Runtime default\0F (CNN)\0J\0K\0L\0M\0E (CNN)\0");
             changed|=ImGui::Checkbox("Temporal jitter",&g_config.dlss_jitter);
             char status[512]{};VR_GetDlssStatus(status,sizeof(status));
             ImGui::TextWrapped("%s",status);
-            ImGui::TextWrapped("Requires a compatible NVIDIA GPU. Camera-based motion can leave trails on moving objects. "
-                "Available across all six games, including both CE and Halo 2 graphics modes. "
-                "If a game's depth or camera data is unavailable, the ordinary full-resolution view is restored.");
+            if (reclaimer)
+            {
+                changed |= ImGui::Checkbox("Limit DLSS output to headset pixel count", &g_config.reclaimer_dlss_limit_output);
+                const auto& plan = reclaimer_dlss::launch;
+                if (!plan.dlss || plan.mode != dlss::ModeFromConfig(quality) ||
+                    reclaimer_dlss::launchLimitOutput != g_config.reclaimer_dlss_limit_output ||
+                    (g_config.reclaimer_dlss_limit_output && !reclaimer_dlss::measuredHeadset))
+                    ImGui::TextWrapped("Restart Project Reclaimer to apply the selection. The output limit uses "
+                                       "the OpenXR eye size saved when VR starts.");
+                if (plan.dlss)
+                    ImGui::TextDisabled("This launch: %s, %d x %d to %d x %d per eye",
+                                        dlss::QualityName(plan.mode), plan.renderW, plan.renderH, plan.outputW, plan.outputH);
+                ImGui::TextWrapped("DLSS runs in Halo 3 stereo gameplay and requires nvngx_dlss.dll beside the mod. "
+                                   "Turning it off stops DLSS immediately.");
+            }
+            else
+                ImGui::TextWrapped("Requires a compatible NVIDIA GPU. Camera-based motion can leave trails on moving objects. "
+                    "Available across all six games, including both CE and Halo 2 graphics modes. "
+                    "If a game's depth or camera data is unavailable, the ordinary full-resolution view is restored.");
         }
+        else if (reclaimer && reclaimer_dlss::launch.dlss)
+            ImGui::TextWrapped("DLSS is off. This launch keeps its game canvas. Restart Project Reclaimer to restore "
+                               "the ordinary render size.");
         ImGui::Separator();
         }
         if (SectionHeader("Image quality (applies live, every title)##section", ImGuiTreeNodeFlags_None))

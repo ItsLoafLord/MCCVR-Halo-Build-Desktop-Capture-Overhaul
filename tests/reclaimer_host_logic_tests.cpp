@@ -674,12 +674,33 @@ int main()
               w == 2560 && h == 1440);
     }
 
-    const auto quality = reclaimer_dlss::QualityPlan(3816, 2752);
+    using reclaimer_dlss::Plan;
+    const auto quality = Plan(3816, 2752, dlss::Quality::MaxQuality);
     CHECK(quality.dlss && quality.renderW == 2544 && quality.renderH == 1836);
     CHECK(quality.outputW == 3816 && quality.outputH == 2754);
     CHECK(quality.mode == dlss::Quality::MaxQuality);
-    CHECK(!reclaimer_dlss::QualityPlan(0, 2752).dlss);
-    CHECK(!reclaimer_dlss::QualityPlan(640, 480).dlss);
+    CHECK(!Plan(0, 2752, dlss::Quality::MaxQuality).dlss);
+    CHECK(!Plan(640, 480, dlss::Quality::MaxQuality).dlss);
+    for (int configuredMode = 0; configuredMode <= dlss::kModeMax; ++configuredMode)
+    {
+        const auto mode = dlss::ModeFromConfig(configuredMode);
+        const auto full = Plan(3816, 2752, mode);
+        const auto capped = Plan(3816, 2752, mode, 2112, 2304);
+        CHECK(full.dlss && full.mode == mode);
+        CHECK(capped.dlss && capped.mode == mode);
+        CHECK(capped.outputW * capped.outputH <= 2112 * 2304);
+        CHECK(capped.outputW < full.outputW && capped.outputH < full.outputH);
+        CHECK(std::abs(static_cast<double>(capped.outputW) / capped.outputH -
+                       3816.0 / 2752.0) < 0.01);
+        const float scale = 1.0f / dlss::ModeRatio(mode);
+        CHECK(capped.renderW % 2 == 0 && capped.renderH % 2 == 0);
+        CHECK(capped.renderW == dlss::ScaleRender(capped.outputW, scale));
+        CHECK(capped.renderH == dlss::ScaleRender(capped.outputH, scale));
+    }
+    const auto largeEye = Plan(1920, 1080, dlss::Quality::MaxQuality, 2112, 2304);
+    CHECK(largeEye.dlss && largeEye.outputW == 1920 && largeEye.outputH == 1080);
+    const auto maximum = Plan(8000, 5000, dlss::Quality::UltraPerformance);
+    CHECK(maximum.dlss && maximum.outputW <= 7680 && maximum.outputH <= 4320);
 
     if (g_failed)
         std::printf("%d check(s) failed\n", g_failed);

@@ -133,6 +133,7 @@ void D3D_GetRenderPlan(unsigned& renderW, unsigned& renderH,
 enum class D3DRenderPlanResult { Unchanged, Requested, RestartNeeded, Deferred };
 float D3D_GetConfiguredResolutionScale();
 void D3D_ObserveRuntimeResolutionScale(unsigned percent);
+void D3D_ObserveRuntimeEyeSize(unsigned width, unsigned height);
 
 D3DRenderPlanResult D3D_RequestRenderPlan(
     unsigned renderW, unsigned renderH, unsigned outputW, unsigned outputH,

@@ -2923,8 +2923,10 @@ namespace
                 LOG("VRAM: process local usage %.1f MiB / budget %.1f MiB; render %ux%u; DLSS %s, preset %s",
                     double(memory.CurrentUsage) / 1048576.0, double(memory.Budget) / 1048576.0,
                     g_gameBackbufferDesc.Width, g_gameBackbufferDesc.Height,
-                    reclaimer_dlss::launch.dlss ? "Reclaimer Quality requested (see eye counters)" :
-                    g_config.upscaler == dlss::kUpscalerDlss ? "on" : "off",
+                    g_hostOwnsRenderSize
+                        ? (g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss
+                            ? "Reclaimer selected (see eye counters)" : "off")
+                        : (g_config.upscaler == dlss::kUpscalerDlss ? "on" : "off"),
                     dlss::PresetName(g_config.dlss_preset));
         }
 
@@ -5124,7 +5126,10 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
 
         const float ratio = static_cast<float>(out.width) / static_cast<float>(srcDesc.Width);
         dlss::Quality order[5];
-        const int count = dlss::QualitySearchOrder(dlss::QualityForRatio(ratio), order);
+        const int count = reclaimer_dlss::launch.dlss
+            ? 1 : dlss::QualitySearchOrder(dlss::QualityForRatio(ratio), order);
+        if (reclaimer_dlss::launch.dlss)
+            order[0] = reclaimer_dlss::launch.mode;
         int quality = -1;
         DlssFeatureDesc cachedFeature{};
         if (Dlss_GetFeatureDesc(eye, cachedFeature) &&
@@ -5133,7 +5138,6 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             quality = cachedFeature.quality; // shape already admitted; NGX queries belong to resize
         for (int i = 0; i < count && quality < 0; ++i)
         {
-            if (reclaimer_dlss::launch.dlss && order[i] != dlss::Quality::MaxQuality) continue;
             uint32_t minW = 0, minH = 0, maxW = 0, maxH = 0, optW = 0, optH = 0;
             if (!Dlss_QueryRenderRange(out.width, out.height, static_cast<int>(order[i]),
                                        minW, minH, maxW, maxH, optW, optH))
@@ -5144,8 +5148,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         if (g_config.dlss_debug_view)
             quality = static_cast<int>(dlss::Quality::Dlaa);
         if (quality < 0)
-            return fallback("the render size fits no DLSS range for this picture; "
-                            "change DLSS mode or Resolution scale to retry live");
+            return fallback(reclaimer_dlss::launch.dlss
+                ? "the runtime rejected the launch size for this DLSS mode; use another mode and restart"
+                : "the render size fits no DLSS range for this picture; change DLSS mode or Resolution scale to retry live");
 
         DlssFeatureDesc desc{};
         desc.renderWidth = srcDesc.Width;
@@ -5218,8 +5223,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             }
             if (reclaimer_dlss::launch.dlss) {
                 if (++g_reclaimerEyeEvaluations[eye] == 1)
-                    LOG("Reclaimer DLSS Quality: %s eye first successful NGX evaluation %ux%u -> %ux%u",
-                        eye ? "right" : "left",srcDesc.Width,srcDesc.Height,out.width,out.height);
+                    LOG("Reclaimer DLSS %s: %s eye first successful NGX evaluation %ux%u -> %ux%u",
+                        dlss::QualityName(reclaimer_dlss::launch.mode), eye ? "right" : "left",
+                        srcDesc.Width, srcDesc.Height, out.width, out.height);
                 g_reclaimerLastEvalSerial[eye] = g_preparedFrame.serial;
                 g_reclaimerHistorySerial[eye] = g_preparedFrame.serial;
             }
@@ -5442,7 +5448,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             [](DlssDepthViewEntry& entry) { if(entry.view) entry.view->Release(); }));
         if(g_dlssDepthViewCount<kDlssDepthViewSlots)
             g_dlssDepthViewTableFull=false;
-        if (reclaimer_dlss::launch.dlss && TitleAdapter_GetActiveTitle() == GameTitle::Halo3) {
+        if (reclaimer_dlss::launch.dlss && g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss &&
+            TitleAdapter_GetActiveTitle() == GameTitle::Halo3) {
             const auto serial = g_preparedFrame.serial;
             if (serial && g_reclaimerLastEvalSerial[0] == serial && g_reclaimerLastEvalSerial[1] == serial)
                 ++g_reclaimerEvaluatedPairFrames;
@@ -5450,8 +5457,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             const uint64_t now = GetTickCount64();
             if (now >= g_reclaimerNextReportMs) {
                 g_reclaimerNextReportMs = now + 5000;
-                LOG("Reclaimer DLSS Quality: NGX success totals left=%u right=%u both-eyes-same-frame=%u; "
+                LOG("Reclaimer DLSS %s: NGX success totals left=%u right=%u both-eyes-same-frame=%u; "
                     "game=%ux%u output=%dx%d NGX=%s last fallback=%s",
+                    dlss::QualityName(reclaimer_dlss::launch.mode),
                     g_reclaimerEyeEvaluations[0],g_reclaimerEyeEvaluations[1],g_reclaimerEvaluatedPairFrames,
                     g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height,reclaimer_dlss::launch.outputW,
                     reclaimer_dlss::launch.outputH,Dlss_IsAvailable()?"ready":"unavailable",
@@ -5479,14 +5487,25 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             }
             g_dlssJitterArmed = false;
             g_dlssEyesResolvedThisFrame = 0;
+            if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer)
+            {
+                const int reason = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerOff ? 0 :
+                    !reclaimer_dlss::launch.dlss ? 1 : Dlss_IsAvailable() ? 2 : 3;
+                if (reason != lastDisabledReason)
+                {
+                    lastDisabledReason = reason;
+                    SetDlssStatus(reason == 0 ? "off" :
+                        reason == 1 ? "Reclaimer DLSS needs a supported launch size, runtime and restart" :
+                        reason == 2 ? "Reclaimer DLSS: waiting for unzoomed Halo 3 stereo gameplay" : Dlss_StatusText());
+                }
+                return;
+            }
             const int disabledReason = g_config.upscaler != dlss::kUpscalerDlss ? 0 :
                 (!dlss::TitleHasCameraContract(TitleAdapter_GetActiveTitle()) ? 2 : 1);
             if (disabledReason != lastDisabledReason)
             {
                 lastDisabledReason = disabledReason;
-                SetDlssStatus(reclaimer_dlss::launch.dlss
-                    ? (Dlss_IsAvailable() ? "Reclaimer Quality: waiting for Halo 3 world stereo (disable motion debug)" : Dlss_StatusText())
-                    : disabledReason == 2
+                SetDlssStatus(disabledReason == 2
                     ? "not running: this title has no verified DLSS camera adapter; full-size VR resolve"
                     : disabledReason == 1
                         ? "unavailable: optional nvngx_dlss.dll missing; normal VR resolve"
@@ -5506,8 +5525,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
                 g_dlssBatchSuppressed = true;
                 ReleaseDlssResources();
                 if (reclaimer_dlss::launch.dlss) {
-                    LOG("Reclaimer DLSS Quality: repeated incomplete stereo evaluations; using spatial resolve at the startup canvas");
-                    SetDlssStatus("Reclaimer Quality: incomplete stereo evaluations; spatial resolve");
+                    LOG("Reclaimer DLSS: repeated incomplete stereo evaluations; using spatial resolve at the startup canvas");
+                    SetDlssStatus("Reclaimer DLSS: incomplete stereo evaluations; spatial resolve");
                 } else {
                 LOG("DLSS: eye resolve failed for 16 consecutive admitted "
                     "frames; releasing it and requesting the full-resolution "
@@ -16794,9 +16813,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             return false;
         }
 
-        if (reclaimer_dlss::launch.dlss) {
+        if (reclaimer_dlss::launch.dlss && g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss) {
             const bool ready = Dlss_EnsureInitialized(g_device);
-            LOG("Reclaimer DLSS Quality: NGX on accepted game device before first XR frame: %s (%s)",
+            LOG("Reclaimer DLSS: NGX on accepted game device before first XR frame: %s (%s)",
                 ready ? "ready" : "unavailable", Dlss_StatusText());
         }
 
@@ -16841,6 +16860,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         for (uint32_t i = 0; i < viewCount; i++)
             LOG("M2: eye %u recommended render size %ux%u", i,
                 g_viewConfigs[i].recommendedImageRectWidth, g_viewConfigs[i].recommendedImageRectHeight);
+
+        if (g_hostIsProjectReclaimer && viewCount > 0)
+            D3D_ObserveRuntimeEyeSize(g_viewConfigs[0].recommendedImageRectWidth,
+                                      g_viewConfigs[0].recommendedImageRectHeight);
 
         // Pick the image format for our XR swapchains, preferring sRGB
         // variants so colors in the headset match the monitor.
@@ -24387,11 +24410,13 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
 bool VR_DlssWantsEyeCamera()
 {
     if (reclaimer_dlss::launch.dlss) {
-        int level=-1;
-        if (g_config.aim_frame_zoom && Game_ReadZoomLevel(level) && level>=0)
-            return false; // the zoom frame owns this camera, including its native scope reticle
-        return TitleAdapter_GetActiveTitle() == GameTitle::Halo3 && Dlss_IsAvailable() &&
-            !g_config.dlss_debug_view && dlss::UsesWorldRender(DlssPresentationMode());
+        if (g_config.reclaimer_dlss_upscaler != dlss::kUpscalerDlss ||
+            TitleAdapter_GetActiveTitle() != GameTitle::Halo3 || !Dlss_IsAvailable() ||
+            g_config.dlss_debug_view || !dlss::UsesWorldRender(DlssPresentationMode()))
+            return false;
+        int level = -1;
+        // Aim Frame Zoom owns the camera and native scope reticle while zoomed.
+        return !g_config.aim_frame_zoom || !Game_ReadZoomLevel(level) || level < 0;
     }
     // Other host-owned render sizes retain the native resolve.
     if (g_config.upscaler != dlss::kUpscalerDlss || g_hostOwnsRenderSize ||

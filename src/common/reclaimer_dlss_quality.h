@@ -4,23 +4,57 @@
 
 namespace reclaimer_dlss
 {
-    // Published during D3D startup before installing the game hooks. A live settings
-    // edit affects the next launch, never the dimensions of a running host window.
+    // The host's input dimensions are chosen before its swapchain exists.
     inline dlss::RenderPlan launch{};
-    inline dlss::RenderPlan QualityPlan(unsigned width, unsigned height) noexcept
+    inline bool launchLimitOutput = false;
+    inline bool measuredHeadset = false;
+
+    inline unsigned AlignedOutput(unsigned output, unsigned maximum, dlss::Quality mode) noexcept
     {
-        if (!reclaimer_host::FitNativeRenderSize(width, height)) return {};
-        // A multiple of six gives Quality an even, exact 2:3 input.
-        auto align = [](unsigned value) { return (value + 3) / 6 * 6; };
-        width = align(width);
-        height = align(height);
-        unsigned w = width / 3 * 2, h = height / 3 * 2;
-        if (!reclaimer_host::FitNativeRenderSize(w,h) || w*3 != width*2 || h*3 != height*2) return {};
-        dlss::RenderPlan plan{};
-        plan.outputW = static_cast<int>(width); plan.outputH = static_cast<int>(height);
-        plan.renderW = static_cast<int>(w); plan.renderH = static_cast<int>(h);
-        plan.mode = dlss::Quality::MaxQuality;
-        plan.dlss = true;
-        return plan;
+        // Reclaimer requires even input dimensions; NGX can require the exact
+        // rounded input for an output size, especially in Ultra Performance.
+        constexpr int offsets[]{0, 2, -2, 4, -4};
+        for (int offset : offsets)
+        {
+            const int candidate = static_cast<int>(output) + offset;
+            if (candidate <= 0 || static_cast<unsigned>(candidate) > maximum)
+                continue;
+            const int input = dlss::ScaleRender(candidate, 1.0f / dlss::ModeRatio(mode));
+            if (input > 0 && input % 2 == 0)
+                return static_cast<unsigned>(candidate);
+        }
+        return 0;
+    }
+
+    inline dlss::RenderPlan Plan(unsigned width, unsigned height, dlss::Quality mode,
+                                 unsigned headsetWidth = 0, unsigned headsetHeight = 0) noexcept
+    {
+        if (!reclaimer_host::FitNativeRenderSize(width, height))
+            return {};
+
+        unsigned maxWidth = reclaimer_host::kNativeRenderMaxWidth;
+        unsigned maxHeight = reclaimer_host::kNativeRenderMaxHeight;
+        const double headsetPixels = static_cast<double>(headsetWidth) * headsetHeight;
+        const double outputPixels = static_cast<double>(width) * height;
+        if (headsetPixels > 0 && headsetPixels < outputPixels)
+        {
+            // The game uses a landscape raster and stretches into the XR eye.
+            // Cap total pixels while preserving the game's raster aspect.
+            const double scale = std::sqrt(headsetPixels / outputPixels);
+            maxWidth = width = static_cast<unsigned>(width * scale) & ~1u;
+            maxHeight = height = static_cast<unsigned>(height * scale) & ~1u;
+        }
+
+        width = AlignedOutput(width, maxWidth, mode);
+        height = AlignedOutput(height, maxHeight, mode);
+        const float scale = 1.0f / dlss::ModeRatio(mode);
+        const unsigned inputWidth = dlss::ScaleRender(static_cast<int>(width), scale);
+        const unsigned inputHeight = dlss::ScaleRender(static_cast<int>(height), scale);
+        if (inputWidth < reclaimer_host::kNativeRenderMinWidth ||
+            inputHeight < reclaimer_host::kNativeRenderMinHeight)
+            return {};
+
+        return {static_cast<int>(width), static_cast<int>(height),
+                static_cast<int>(inputWidth), static_cast<int>(inputHeight), mode, true};
     }
 }

@@ -1127,6 +1127,8 @@ void ConfigLoad(const wchar_t* path)
         ConfigSave();
         return;
     }
+    bool legacyReclaimerDlssQuality = false;
+    bool loadedReclaimerDlssUpscaler = false;
     bool reachNumericKeyLoaded[kReachVehicleTrimSlots] = {};
     char line[512];
     int loadedConfigVersion = 1;
@@ -2052,7 +2054,23 @@ void ConfigLoad(const wchar_t* path)
         }
         if (!strcmp(key, "reclaimer_dlss_quality"))
         {
-            ParseBoolSetting(key, val, g_config.reclaimer_dlss_quality);
+            ParseBoolSetting(key, val, legacyReclaimerDlssQuality);
+            continue;
+        }
+        if (!strcmp(key, "reclaimer_dlss_upscaler"))
+        {
+            g_config.reclaimer_dlss_upscaler = std::clamp(atoi(val), dlss::kUpscalerOff, dlss::kUpscalerMax);
+            loadedReclaimerDlssUpscaler = true;
+            continue;
+        }
+        if (!strcmp(key, "reclaimer_dlss_mode"))
+        {
+            g_config.reclaimer_dlss_mode = std::clamp(atoi(val), 0, dlss::kModeMax);
+            continue;
+        }
+        if (!strcmp(key, "reclaimer_dlss_limit_output"))
+        {
+            ParseBoolSetting(key, val, g_config.reclaimer_dlss_limit_output);
             continue;
         }
         if (!strcmp(key, "desktop_capture_crosshair"))
@@ -2477,6 +2495,8 @@ void ConfigLoad(const wchar_t* path)
             LOG("config: unknown key '%s' ignored", key);
     }
     fclose(f);
+    if (!loadedReclaimerDlssUpscaler && legacyReclaimerDlssQuality)
+        g_config.reclaimer_dlss_upscaler = dlss::kUpscalerDlss;
     // A file from before input presets. A remapping player's Automatic rows meant the fixed VR layout, and Automatic
     // now follows the game's own: write that layout out so nothing moves under them.
     if (!loadedInputPreset && g_config.vr_action_mapping)
@@ -3872,7 +3892,8 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
-    fprintf(f, "reclaimer_dlss_quality = %d\n", g_config.reclaimer_dlss_quality);
+    fprintf(f, "reclaimer_dlss_upscaler = %d\nreclaimer_dlss_mode = %d\nreclaimer_dlss_limit_output = %d\n",
+            g_config.reclaimer_dlss_upscaler, g_config.reclaimer_dlss_mode, g_config.reclaimer_dlss_limit_output);
     fprintf(f, "desktop_capture_crosshair = %d\n", g_config.desktop_capture_crosshair ? 1 : 0);
     fprintf(f,"visor_hud_customize = %d\n",g_config.visor_hud_customize);
     fprintf(f,"zoom_smoothing = %d\nzoom_smoothing_ms = %.2f\nzoom_smoothing_max_ms = %.2f\n",

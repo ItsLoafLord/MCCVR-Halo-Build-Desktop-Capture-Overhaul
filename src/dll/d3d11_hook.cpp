@@ -1184,6 +1184,8 @@ static bool DlssRuntimeBesideMod()
 
 static std::atomic<unsigned> g_runtimeResolutionPercent{0};
 static wchar_t g_runtimeResolutionCache[MAX_PATH]{};
+static unsigned g_cachedRuntimeEyeWidth = 0;
+static unsigned g_cachedRuntimeEyeHeight = 0;
 
 float D3D_GetConfiguredResolutionScale()
 {
@@ -1207,6 +1209,23 @@ void D3D_ObserveRuntimeResolutionScale(unsigned percent)
     }
 }
 
+void D3D_ObserveRuntimeEyeSize(unsigned width, unsigned height)
+{
+    if (!g_runtimeResolutionCache[0] || !width || !height)
+        return;
+    if (width == g_cachedRuntimeEyeWidth && height == g_cachedRuntimeEyeHeight)
+        return;
+    wchar_t value[32]{};
+    swprintf_s(value, L"%ux%u", width, height);
+    if (WritePrivateProfileStringW(L"OpenXR", L"EyeSize", value, g_runtimeResolutionCache))
+    {
+        g_cachedRuntimeEyeWidth = width;
+        g_cachedRuntimeEyeHeight = height;
+    }
+    else
+        LOG("Reclaimer DLSS: could not save the OpenXR eye size for the next start");
+}
+
 static bool HostSwapchainForced();
 
 static void InitRenderPlan()
@@ -1218,6 +1237,16 @@ static void InitRenderPlan()
             L"OpenXR", L"ScalePercent", 0, g_runtimeResolutionCache);
         if (cached >= 35 && cached <= 275)
             g_runtimeResolutionPercent.store(cached, std::memory_order_relaxed);
+        wchar_t eyeSize[32]{};
+        GetPrivateProfileStringW(L"OpenXR", L"EyeSize", L"", eyeSize, 32, g_runtimeResolutionCache);
+        unsigned width = 0, height = 0;
+        if (swscanf_s(eyeSize, L"%ux%u", &width, &height) == 2 &&
+            width && height && width <= 16384 && height <= 16384)
+        {
+            g_cachedRuntimeEyeWidth = width;
+            g_cachedRuntimeEyeHeight = height;
+            reclaimer_dlss::measuredHeadset = true;
+        }
     }
     g_planDlssRuntimePresent = DlssRuntimeBesideMod();
     int nativeW = 0, nativeH = 0;
@@ -1259,19 +1288,36 @@ static void InitRenderPlan()
     g_planRenderW = g_planOutputW.load();
     g_planRenderH = g_planOutputH.load();
     g_planDlss = false;
-    if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer && g_config.reclaimer_dlss_quality) {
+    if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer &&
+        g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss)
+    {
         if (HostSwapchainForced() && g_planDlssRuntimePresent)
-            reclaimer_dlss::launch = reclaimer_dlss::QualityPlan(g_planOutputW.load(),g_planOutputH.load());
-        const auto& quality = reclaimer_dlss::launch;
-        if (quality.dlss) {
-            g_planRenderW = quality.renderW; g_planRenderH = quality.renderH;
-            g_planOutputW = quality.outputW; g_planOutputH = quality.outputH;
-            HostWantRenderSize(quality.renderW,quality.renderH,true);
-            LOG("Reclaimer DLSS Quality: startup game canvas %dx%d, reconstruction %dx%d; awaiting verified game device",
-                quality.renderW,quality.renderH,quality.outputW,quality.outputH);
+        {
+            const auto mode = dlss::ModeFromConfig(g_config.reclaimer_dlss_mode);
+            reclaimer_dlss::launchLimitOutput = g_config.reclaimer_dlss_limit_output;
+            const unsigned budgetWidth = reclaimer_dlss::measuredHeadset
+                ? g_cachedRuntimeEyeWidth : kNativeRenderWidth;
+            const unsigned budgetHeight = reclaimer_dlss::measuredHeadset
+                ? g_cachedRuntimeEyeHeight : kNativeRenderHeight;
+            reclaimer_dlss::launch = reclaimer_dlss::Plan(
+                g_planOutputW.load(), g_planOutputH.load(), mode,
+                reclaimer_dlss::launchLimitOutput ? budgetWidth : 0,
+                reclaimer_dlss::launchLimitOutput ? budgetHeight : 0);
+        }
+        const auto& hostPlan = reclaimer_dlss::launch;
+        if (hostPlan.dlss)
+        {
+            g_planRenderW = hostPlan.renderW;
+            g_planRenderH = hostPlan.renderH;
+            g_planOutputW = hostPlan.outputW;
+            g_planOutputH = hostPlan.outputH;
+            HostWantRenderSize(hostPlan.renderW, hostPlan.renderH, true);
+            LOG("Reclaimer DLSS %s: startup game canvas %dx%d, reconstruction %dx%d, cached XR eye %ux%u, limit %s",
+                dlss::QualityName(hostPlan.mode), hostPlan.renderW, hostPlan.renderH, hostPlan.outputW, hostPlan.outputH,
+                g_cachedRuntimeEyeWidth, g_cachedRuntimeEyeHeight, reclaimer_dlss::launchLimitOutput ? (reclaimer_dlss::measuredHeadset ? "OpenXR" : "nominal") : "off");
             return;
         }
-        LOG("Reclaimer DLSS Quality: startup request unavailable (version, render dimensions or optional nvngx_dlss.dll); native sizing");
+        LOG("Reclaimer DLSS: startup request unavailable (version, render dimensions or optional nvngx_dlss.dll); native sizing");
     }
     LOG("render plan: game renders %ux%u, headset picture %ux%u (%s%s)",
         g_planRenderW.load(), g_planRenderH.load(), g_planOutputW.load(), g_planOutputH.load(),
