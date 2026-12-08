@@ -3953,15 +3953,17 @@ namespace
         else if (reclaimer && reclaimer_dlss::launch.dlss)
         {
             const auto& native = reclaimer_dlss::nativeCanvas;
+            unsigned actualWidth = 0, actualHeight = 0;
+            const int nativeResizeState = D3D_LiveResizeState(actualWidth, actualHeight);
             VrDlssRenderPlan current{};
             VR_GetDlssRenderPlan(current);
             if (reclaimer_dlss::MatchesCanvas(native, current.liveRenderW, current.liveRenderH))
                 ImGui::TextDisabled("DLSS is off. Headset picture restored to %d x %d per eye.",
                                     native.renderW, native.renderH);
-            else if (!D3D_CanLiveResize() || resizeState == 3)
+            else if (!D3D_CanLiveResize() || nativeResizeState == 3)
             {
                 ImGui::TextWrapped("DLSS is off. Restart Project Reclaimer to restore the headset picture size.");
-                if (resizeState == 3 && ImGui::Button("Retry headset resolution"))
+                if (nativeResizeState == 3 && ImGui::Button("Retry headset resolution"))
                     D3D_RetryLiveResize();
             }
             else
