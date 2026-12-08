@@ -2,9 +2,27 @@
 #undef NDEBUG
 #endif
 #include "../src/common/halo3_live_hud_layout.h"
+#include "../src/common/halo3_presentation.h"
 #include <cassert>
 #include <limits>
 int main() {
+
+    using namespace halo3_presentation;
+    assert(Group(10)==4 && Group(11)==4 && Group(29)==4 && Group(30)==4);
+    assert(Group(22)==-1 && Group(13)==-1 && Group(-1)==-1);
+    assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));
+    assert(std::fabs(ZoomTime(32,25,80)-.08f)<1e-6f);
+    for (auto dims : {std::pair<int,int>{3816,2752}, {2544,1836}}) {
+        for (int i=0;i<5;++i) {
+            const auto anchor=anchors[i];
+            auto canvas=Layout(i,float(dims.first),float(dims.second),true,1,0,0);
+            assert(canvas.sx==canvas.sy);
+            assert(std::fabs(anchor.x*dims.first*canvas.sx+canvas.dx-anchor.screenX*1920)<.001f);
+            assert(std::fabs(anchor.y*dims.second*canvas.sy+canvas.dy-anchor.screenY*1080)<.001f);
+            auto visor=Layout(i,float(dims.first),float(dims.second),false,1.5f,.1f,0);
+            assert(std::fabs(anchor.x*dims.first*visor.sx+visor.dx-(anchor.x+.1f)*dims.first)<.001f);
+        }
+    }
     using namespace halo3_live_hud;
     Record r{};r.flags=1;r.fov=.034906585f;r.aspect=1.2f;r.depth=-.95f;r.width=1280;r.height=720;
     r.fields[0]=55;r.fields[1]=661;r.fields[2]=58;r.fields[3]=4;

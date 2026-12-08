@@ -8,6 +8,7 @@ namespace hud_visibility
 inline thread_local unsigned depth=0;
 inline bool Hidden() noexcept { return depth!=0; }
 enum class DrawSource : unsigned char { None, Widget, MotionTracker };
+inline thread_local int anchor=-1, widget=-1;
 inline thread_local DrawSource drawSource = DrawSource::None;
 
 }

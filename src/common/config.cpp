@@ -2060,12 +2060,28 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.desktop_capture_crosshair);
             continue;
         }
+        if (!strcmp(key,"zoom_smoothing")) { ParseBoolSetting(key,val,g_config.zoom_smoothing); continue; }
+        if (!strcmp(key,"zoom_smoothing_ms") || !strcmp(key,"zoom_smoothing_max_ms")) {
+            float& setting=!strcmp(key,"zoom_smoothing_ms") ? g_config.zoom_smoothing_ms : g_config.zoom_smoothing_max_ms;
+            ParseFloatSetting(key,val,setting);
+            setting=std::clamp(setting,0.f,200.f);
+            continue;
+        }
+        if (!strcmp(key,"visor_hide_borders")) { ParseBoolSetting(key,val,g_config.visor_hide_borders); continue; }
+        if (!strncmp(key,"visor_border_widget_",19)) {
+            for (int i=0;i<12;++i) {
+                char name[48];
+                snprintf(name,sizeof(name),"visor_border_widget_%d",i);
+                if (!strcmp(key,name)) ParseIntSetting(key,val,0,2147483647,g_config.visor_border_widgets[i]);
+            }
+            continue;
+        }
         if (!strcmp(key, "visor_hud_customize")) {
             ParseBoolSetting(key,val,g_config.visor_hud_customize);
             continue;
         }
         if (!strncmp(key,"visor_hud_",10)) {
-            for (int i=0;i<4;++i) {
+            for (int i=0;i<5;++i) {
                 char name[48];
                 snprintf(name,sizeof(name),"visor_hud_%d_visible",i);
                 if (!strcmp(key,name)) ParseBoolSetting(key,val,g_config.visor_hud_visible[i]);
@@ -2073,6 +2089,9 @@ void ConfigLoad(const wchar_t* path)
                 if (!strcmp(key,name)) ParseFloatSetting(key,val,g_config.visor_hud_x[i]);
                 snprintf(name,sizeof(name),"visor_hud_%d_y",i);
                 if (!strcmp(key,name)) ParseFloatSetting(key,val,g_config.visor_hud_y[i]);
+                snprintf(name,sizeof(name),"visor_hud_%d_scale",i);
+                if (!strcmp(key,name)) ParseFloatSetting(key,val,g_config.visor_hud_scale[i]);
+                g_config.visor_hud_scale[i]=std::clamp(g_config.visor_hud_scale[i],25.f,250.f);
                 g_config.visor_hud_x[i]=std::clamp(g_config.visor_hud_x[i],-80.f,80.f);
                 g_config.visor_hud_y[i]=std::clamp(g_config.visor_hud_y[i],-80.f,80.f);
             }
@@ -3856,7 +3875,12 @@ void ConfigSave()
     fprintf(f, "reclaimer_dlss_quality = %d\n", g_config.reclaimer_dlss_quality);
     fprintf(f, "desktop_capture_crosshair = %d\n", g_config.desktop_capture_crosshair ? 1 : 0);
     fprintf(f,"visor_hud_customize = %d\n",g_config.visor_hud_customize);
-    for (int i=0;i<4;++i) {
+    fprintf(f,"zoom_smoothing = %d\nzoom_smoothing_ms = %.2f\nzoom_smoothing_max_ms = %.2f\n",
+            g_config.zoom_smoothing,g_config.zoom_smoothing_ms,g_config.zoom_smoothing_max_ms);
+    fprintf(f,"visor_hide_borders = %d\n",g_config.visor_hide_borders);
+    for (int i=0;i<12;++i) fprintf(f,"visor_border_widget_%d = %d\n",i,g_config.visor_border_widgets[i]);
+    for (int i=0;i<5;++i) {
+        fprintf(f,"visor_hud_%d_scale = %.2f\n",i,g_config.visor_hud_scale[i]);
         fprintf(f,"visor_hud_%d_visible = %d\n",i,g_config.visor_hud_visible[i]);
         fprintf(f,"visor_hud_%d_x = %.2f\n",i,g_config.visor_hud_x[i]);
         fprintf(f,"visor_hud_%d_y = %.2f\n",i,g_config.visor_hud_y[i]);

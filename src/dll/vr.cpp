@@ -127,6 +127,7 @@
 #include "../common/reach_chud_logic.h"
 #include "../common/log.h"
 #include "../common/config.h"
+#include "../common/halo3_presentation.h"
 #include "../common/cutscene_theater_logic.h"
 #include "../common/frame_pacing_logic.h"
 #include "../common/halo4_render_logic.h"
@@ -1014,6 +1015,7 @@ namespace
     // render size, rather than stretching the reduced DLSS input forever.
     unsigned g_reclaimerEyeEvaluations[2]{}, g_reclaimerEvaluatedPairFrames{};
     uint64_t g_reclaimerLastEvalSerial[2]{}, g_reclaimerNextReportMs{};
+    uint64_t g_reclaimerHistorySerial[2]{};
     bool g_dlssBatchAttemptedThisFrame = false;
     uint32_t g_dlssBatchFailedFrames = 0;
     bool g_dlssBatchSuppressed = false;
@@ -5172,7 +5174,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             g_context->CopyResource(state.colorIn, src);
             colorInput = state.colorIn;
         }
-        const bool reset = recreated || state.resetPending ||
+        const bool missedFrame=reclaimer_dlss::launch.dlss &&
+            g_reclaimerHistorySerial[eye]+1!=g_preparedFrame.serial;
+        const bool reset = recreated || state.resetPending || missedFrame ||
             dlss::ShouldReset(state.current, state.previous);
         const dlss::CameraSample& previous = reset ? state.current : state.previous;
         // The active image-motion backend consumes shared colour directly.
@@ -5217,6 +5221,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
                     LOG("Reclaimer DLSS Quality: %s eye first successful NGX evaluation %ux%u -> %ux%u",
                         eye ? "right" : "left",srcDesc.Width,srcDesc.Height,out.width,out.height);
                 g_reclaimerLastEvalSerial[eye] = g_preparedFrame.serial;
+                g_reclaimerHistorySerial[eye] = g_preparedFrame.serial;
             }
             g_dlssKicked[eye].Publish(g_preparedFrame.serial,
                 {state.output, state.outputDesc});
@@ -15471,6 +15476,19 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         auto& runtime = g_handSmoothing;
         const bool on = g_config.hand_smoothing;
         const int hands = std::clamp(g_config.hand_smoothing_hands, 0, 2);
+        float zoomTime=0;
+        if (g_config.zoom_smoothing && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay) {
+            int level=-1;
+            float factor=1;
+            if (VR_IsScopeActive()) factor=VR_GetScopeZoom();
+            else if (Game_ReadZoomLevel(level) && level>=0) {
+                factor=halo3_presentation::magnification.load(std::memory_order_relaxed);
+                if (Game_AimFrameZoomOwnsZoom() && !VR_DlssWantsEyeCamera())
+                    factor*=g_config.aim_frame_strength[level>0 ? 1 : 0];
+            }
+            zoomTime=halo3_presentation::ZoomTime(factor,g_config.zoom_smoothing_ms,g_config.zoom_smoothing_max_ms);
+        }
         if (runtime.reportedOn != (on ? 1 : 0) || runtime.reportedHands != hands)
         {
             runtime.reportedOn = on ? 1 : 0;
@@ -15497,7 +15515,19 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         {
             hand_smoothing::State& state = runtime.state[hand];
             const bool isAimHand = (hand == 0) == g_config.left_handed;
-            if (!on || !aimValid[hand] || !hand_smoothing::HandWanted(hands, isAimHand))
+            const bool baseWanted=on && hand_smoothing::HandWanted(hands,isAimHand);
+            const bool zoomWanted=zoomTime>0 && (isAimHand || g_twoHandLatched.load(std::memory_order_relaxed));
+            auto handParams=params;
+            if (zoomWanted) {
+                auto slower=[&](float hz) {
+                    const float tau=baseWanted && hz>0 ? 1.f/(6.2831853f*hz) : 0.f;
+                    return 1.f/(6.2831853f*(tau+zoomTime));
+                };
+                handParams.posMinHz=slower(params.posMinHz);
+                handParams.rotMinHz=slower(params.rotMinHz);
+                handParams.posBeta=handParams.rotBeta=0;
+            }
+            if (!aimValid[hand] || (!baseWanted && !zoomWanted))
             {
                 state.have = false;
                 continue;
@@ -15515,7 +15545,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 state.have = false;
                 continue;
             }
-            const bool stepped = hand_smoothing::Step(state, rawPos, rawRot, static_cast<int64_t>(time), params);
+            const bool stepped = hand_smoothing::Step(state, rawPos, rawRot, static_cast<int64_t>(time), handParams);
             const float shift[3]{state.pos[0] - rawPos[0], state.pos[1] - rawPos[1], state.pos[2] - rawPos[2]};
             pose.position.x += shift[0];
             pose.position.y += shift[1];
@@ -19508,8 +19538,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 CompositeVisorHud(GetStereoRtv(idx,eye),hud);
                                 if (eye==static_cast<uint32_t>(desktopMirrorEye) && desktopMirrorCaptured) {
                                     if (g_config.desktop_capture_hud) {
-                                        desktopHud=hud.srv.Get();
-                                        g_captureHudAspect=float(hud.width)/hud.height;
+                                        const auto& wide=g_recordingHud[monoFrame ? monoEye : eye];
+                                        if (wide.serial==g_preparedFrame.serial) desktopHud=wide.srv.Get();
+                                        else g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy,0,0,0,0,
+                                            g_stereoImages[idx],D3D11CalcSubresource(0,eye,1),nullptr);
                                     } else {
                                         // The viewer follows the visor layout when independent composition is off.
                                         // Refresh only mip zero; history was advanced once before the visor draw.
@@ -21431,7 +21463,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
                             auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c, float aspect) {
                                 if (desktopMirrorAimFrame) return;
-                                if (desktopHud) c.overlays[2] = aspect / g_captureHudAspect;
+                                if (desktopHud && aspect>0) {
+                                    const float ratio=aspect/(16.f/9.f);
+                                    c.overlays[2]=std::max(1.f,ratio);
+                                    c.overlays[3]=std::max(1.f,1.f/ratio);
+                                }
                                 if (!g_config.desktop_capture_crosshair) return;
                                 XrPosef eye = projectionViews[desktopMirrorEye].pose;
                                 eye.orientation = desktopMirrorSourceOrientation;
@@ -24350,9 +24386,13 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
 
 bool VR_DlssWantsEyeCamera()
 {
-    if (reclaimer_dlss::launch.dlss)
+    if (reclaimer_dlss::launch.dlss) {
+        int level=-1;
+        if (g_config.aim_frame_zoom && Game_ReadZoomLevel(level) && level>=0)
+            return false; // the zoom frame owns this camera, including its native scope reticle
         return TitleAdapter_GetActiveTitle() == GameTitle::Halo3 && Dlss_IsAvailable() &&
             !g_config.dlss_debug_view && dlss::UsesWorldRender(DlssPresentationMode());
+    }
     // Other host-owned render sizes retain the native resolve.
     if (g_config.upscaler != dlss::kUpscalerDlss || g_hostOwnsRenderSize ||
         !dlss::TitleHasCameraContract(TitleAdapter_GetActiveTitle()))
@@ -24652,7 +24692,7 @@ bool VR_IsEyeRasterActive(ID3D11DeviceContext* context) noexcept
 }
 
 ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11RenderTargetView* original,
-                                            ID3D11BlendState** captureBlend)
+                                            ID3D11BlendState** captureBlend, ID3D11RenderTargetView** recording, UINT* width, UINT* height)
 {
     if (!VR_IsEyeRasterActive(context) || !g_preparedFrame.begun || g_reticleCaptureState.active ||
         TitleAdapter_GetActiveTitle()!=GameTitle::Halo3 || TitleAdapter_GetRuntimeMode()!=RuntimeMode::Gameplay ||
@@ -24665,6 +24705,19 @@ ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11
         const float clear[4]{};
         context->ClearRenderTargetView(layer.rtv.Get(),clear);
         layer.serial=g_preparedFrame.serial;
+    }
+    *width=layer.width;
+    *height=layer.height;
+    auto& wide=g_recordingHud[eye];
+    if (g_config.desktop_mirror && g_config.desktop_capture_hud &&
+        (g_config.mono_rendering || eye==std::clamp(g_config.desktop_mirror_eye,0,1)) &&
+        EnsureCaptureHudEye(wide,eye,1920,1080,true)) {
+        if (wide.serial!=g_preparedFrame.serial) {
+            const float clear[4]{};
+            context->ClearRenderTargetView(wide.rtv.Get(),clear);
+            wide.serial=g_preparedFrame.serial;
+        }
+        *recording=wide.rtv.Get();
     }
     *captureBlend=g_hudCollectBlend.Get();
     return layer.rtv.Get();
@@ -24704,7 +24757,7 @@ void VR_BeginRasterEye(int eye)
     // the required sRGB conversion.
     if ((g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) &&
         TitleAdapter_GetActiveTitle()==GameTitle::Halo3 && g_eyeCache[eye] &&
-        !EnsureCaptureHudEye(eye,g_eyeCacheDesc.Width,g_eyeCacheDesc.Height)) {
+        !EnsureCaptureHudEye(g_captureHudEyes[eye],eye,g_eyeCacheDesc.Width,g_eyeCacheDesc.Height)) {
         static uint64_t nextReport=0;
         const uint64_t now=GetTickCount64();
         if (now>=nextReport) {

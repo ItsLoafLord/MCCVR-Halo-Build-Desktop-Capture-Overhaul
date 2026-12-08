@@ -371,7 +371,7 @@ float4 SampleViewer(float2 uv)
 {
     float4 scene = SampleScene(uv);
     if (overlays.z > 0) {
-        float2 p = float2((uv.x - 0.5) * overlays.z + 0.5, uv.y);
+        float2 p = (uv - 0.5) * float2(overlays.z, max(1.0,overlays.w)) + 0.5;
         if (all(p >= 0) && all(p <= 1)) {
             float4 hud = hudImage.SampleLevel(imageSampler, p, 0);
             scene.rgb = scene.rgb * (1 - hud.a) + hud.rgb;

@@ -40,6 +40,7 @@
 #include "../common/halo4_screen_effect_shader_logic.h"
 #endif
 #include "../common/config.h"
+#include "../common/halo3_presentation.h"
 #include "../common/coop_probe_logic.h"
 #include "../common/log.h"
 #include "../common/runtime_types.h"
@@ -520,12 +521,35 @@ class DesktopHudDrawScope
     ID3D11RenderTargetView* target_{};
     ID3D11BlendState* blend_{};
     FLOAT factor_[4]{};
-    UINT mask_{};
+    UINT mask_{}, width_{}, height_{}, viewportCount_{1}, scissorCount_{};
+    D3D11_VIEWPORT vp_{};
+    D3D11_RECT scissors_[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    ID3D11RenderTargetView* visor_{};
+    ID3D11RenderTargetView* recording_{};
+    int group_{-1};
+    bool border_{}, changedRaster_{};
+    void ApplyLayout(ID3D11RenderTargetView* layer, const halo3_presentation::Transform& t) {
+        g_origOMSetRenderTargets(ctx_,1,&layer,nullptr);
+        D3D11_VIEWPORT vp=vp_;
+        vp.TopLeftX=vp.TopLeftX*t.sx+t.dx; vp.TopLeftY=vp.TopLeftY*t.sy+t.dy;
+        vp.Width*=t.sx; vp.Height*=t.sy;
+        g_origRSSetViewports(ctx_,1,&vp);
+        if (scissorCount_) {
+            D3D11_RECT mapped[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+            for (UINT i=0;i<scissorCount_;++i) {
+                const auto& r=scissors_[i];
+                mapped[i]={static_cast<LONG>(std::floor(r.left*t.sx+t.dx)),static_cast<LONG>(std::floor(r.top*t.sy+t.dy)),
+                           static_cast<LONG>(std::ceil(r.right*t.sx+t.dx)),static_cast<LONG>(std::ceil(r.bottom*t.sy+t.dy))};
+            }
+            g_origRSSetScissorRects(ctx_,scissorCount_,mapped);
+        }
+        changedRaster_=true;
+    }
 public:
     explicit DesktopHudDrawScope(ID3D11DeviceContext* ctx) {
         if (hud_visibility::drawSource==hud_visibility::DrawSource::None ||
             !(g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) ||
-            !g_origOMSetRenderTargets || !VR_IsEyeRasterActive(ctx)) return;
+            !g_origOMSetRenderTargets || !g_origRSSetViewports || !g_origRSSetScissorRects || !VR_IsEyeRasterActive(ctx)) return;
         ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         ID3D11DepthStencilView* depth=nullptr;
         ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,targets,&depth);
@@ -543,14 +567,63 @@ public:
         if (!t.BlendEnable || t.SrcBlend!=D3D11_BLEND_SRC_ALPHA || t.DestBlend!=D3D11_BLEND_INV_SRC_ALPHA ||
             t.BlendOp!=D3D11_BLEND_OP_ADD || t.RenderTargetWriteMask!=D3D11_COLOR_WRITE_ENABLE_ALL) return;
         ID3D11BlendState* capture=nullptr;
-        auto* layer=VR_CaptureHudTarget(ctx,target_,&capture);
-        if (!layer) return;
+        ctx->RSGetViewports(&viewportCount_,nullptr);
+        if (viewportCount_!=1) return;
+        ctx->RSGetViewports(&viewportCount_,&vp_);
+        visor_=VR_CaptureHudTarget(ctx,target_,&capture,&recording_,&width_,&height_);
+        if (!visor_) return;
         ctx_=ctx;
-        g_origOMSetRenderTargets(ctx,1,&layer,nullptr);
+        scissorCount_=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+        ctx->RSGetScissorRects(&scissorCount_,scissors_);
+        const bool radar=hud_visibility::drawSource==hud_visibility::DrawSource::MotionTracker;
+        group_=radar ? 3 : halo3_presentation::Group(hud_visibility::anchor);
+        if (g_config.visor_hud_customize && !radar && hud_visibility::widget>=0) {
+            // The texture view disambiguates artwork sharing an engine widget index.
+            ID3D11ShaderResourceView* srv=nullptr;
+            ctx->PSGetShaderResources(0,1,&srv);
+            UINT w=0,h=0;
+            if (srv) {
+                ID3D11Resource* resource=nullptr;
+                srv->GetResource(&resource);
+                D3D11_RESOURCE_DIMENSION kind{};
+                resource->GetType(&kind);
+                if (kind==D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+                    D3D11_TEXTURE2D_DESC td{};
+                    static_cast<ID3D11Texture2D*>(resource)->GetDesc(&td);
+                    w=td.Width; h=td.Height;
+                }
+                resource->Release(); srv->Release();
+            }
+            int key=halo3_presentation::WidgetKey(hud_visibility::anchor,hud_visibility::widget,w,h);
+            halo3_presentation::Observe(key,hud_visibility::anchor,hud_visibility::widget);
+            const auto& marks=g_config.visor_border_widgets;
+            border_=std::find(std::begin(marks),std::end(marks),key)!=std::end(marks);
+            if (border_) group_=-1; // marked artwork stays fixed when the player moves a HUD group
+        }
         ctx->OMSetBlendState(capture,factor_,mask_);
+    }
+    template<class Draw> void Render(Draw draw) {
+        if (!ctx_) { draw(); return; }
+        if (border_ && g_config.visor_hide_borders) return;
+        const bool customize=group_>=0 && g_config.visor_hud_customize;
+        if (!customize || g_config.visor_hud_visible[group_]) {
+            if (customize) {
+                ApplyLayout(visor_,halo3_presentation::Layout(group_,float(width_),float(height_),false,
+                    .01f*g_config.visor_hud_scale[group_],.01f*g_config.visor_hud_x[group_],.01f*g_config.visor_hud_y[group_]));
+            } else g_origOMSetRenderTargets(ctx_,1,&visor_,nullptr);
+            draw();
+        }
+        if (recording_) {
+            ApplyLayout(recording_,halo3_presentation::Layout(group_,float(width_),float(height_),true,1,0,0));
+            draw();
+        }
     }
     ~DesktopHudDrawScope() {
         if (ctx_) {
+            if (changedRaster_) {
+                g_origRSSetViewports(ctx_,1,&vp_);
+                if (scissorCount_) g_origRSSetScissorRects(ctx_,scissorCount_,scissors_);
+            }
             g_origOMSetRenderTargets(ctx_,1,&target_,nullptr);
             ctx_->OMSetBlendState(blend_,factor_,mask_);
         }
@@ -592,7 +665,7 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
         DesktopHudDrawScope hud(context);
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
-        g_origHalo2DrawIndexed(context, indexCount, startIndex, baseVertex);
+        hud.Render([&] { g_origHalo2DrawIndexed(context, indexCount, startIndex, baseVertex); });
     }
     EndHalo2HudDraw(context, mutation);
 }
@@ -625,7 +698,7 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
         DesktopHudDrawScope hud(context);
         BloomDrawScope bloom(context);
         HookCostNative native(cost);
-        g_origHalo2Draw(context, vertexCount, startVertex);
+        hud.Render([&] { g_origHalo2Draw(context, vertexCount, startVertex); });
     }
     EndHalo2HudDraw(context, mutation);
 }

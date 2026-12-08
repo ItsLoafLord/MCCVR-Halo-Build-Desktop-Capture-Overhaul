@@ -36,6 +36,7 @@
 #include "menu_stick_scroll.h"
 #include "../common/log.h"
 #include "../common/config.h"
+#include "../common/halo3_presentation.h"
 #include "../common/input_preset.h"
 #include "../common/default_controls.h"
 #include "../common/menu_mirror.h"
@@ -3270,6 +3271,11 @@ namespace
         {
         if (SectionHeader("Aim Frame Zoom (every game)##section", ImGuiTreeNodeFlags_None))
         {
+        changed |= ImGui::Checkbox("Steady weapon while zoomed (Halo 3 / Reclaimer)", &g_config.zoom_smoothing);
+        if (g_config.zoom_smoothing) {
+            changed |= vr_menu::SliderFloat("Smoothing per doubling of zoom", &g_config.zoom_smoothing_ms,0,200,"%.0f ms");
+            changed |= vr_menu::SliderFloat("Maximum zoom smoothing", &g_config.zoom_smoothing_max_ms,0,200,"%.0f ms");
+        }
         changed |= ImGui::Checkbox("Aim Frame Zoom##aimframe", &g_config.aim_frame_zoom);
         ImGui::TextDisabled("While the game is zoomed, the headset shows the game's zoomed picture as a frame "
                             "centred on your aim instead of the 3D view, like playing it on a flat screen. The "
@@ -3550,12 +3556,38 @@ namespace
         if (g_config.visor_hud_customize) {
             static int region=0;
             const char* regions[]{"Upper left (grenades)","Upper centre (shields)",
-                                  "Upper right (ammo)","Lower left (radar)"};
-            ImGui::Combo("Visor region",&region,regions,4);
+                                  "Upper right (ammo)","Lower left (radar)","Lower right (team scores)"};
+            ImGui::Combo("Visor region",&region,regions,5);
             changed |= ImGui::Checkbox("Show region",&g_config.visor_hud_visible[region]);
             changed |= vr_menu::SliderFloat("Visor horizontal offset",&g_config.visor_hud_x[region],-80.f,80.f,"%+.0f%%");
             changed |= vr_menu::SliderFloat("Visor vertical offset",&g_config.visor_hud_y[region],-80.f,80.f,"%+.0f%%");
-            ImGui::TextDisabled("Moves all artwork in the selected region. Positive offsets move right and down.");
+            changed |= vr_menu::SliderFloat("Element size",&g_config.visor_hud_scale[region],25.f,250.f,"%.0f%%");
+            changed |= ImGui::Checkbox("Hide marked visor borders",&g_config.visor_hide_borders);
+            if (ImGui::TreeNode("Choose visor border artwork")) {
+                ImGui::TextWrapped("In a match, select a widget to mark it as visor artwork. With Hide marked visor borders enabled, each selection disappears immediately. Select it again to undo.");
+                int index=0;
+                for (auto& slot : halo3_presentation::seen) {
+                    const uint64_t entry=slot.load(std::memory_order_relaxed);
+                    if (!entry) break;
+                    int key=static_cast<int>(entry & 0x7fffffffu);
+                    ++index;
+                    auto& marks=g_config.visor_border_widgets;
+                    auto end=std::end(marks);
+                    auto found=std::find(std::begin(marks),end,key);
+                    char label[64];
+                    snprintf(label,sizeof(label),"%d. Anchor %d / widget %u##%08X",index,
+                             int(entry>>48)-1,unsigned((entry>>32)&0xffffu),static_cast<unsigned>(key));
+                    if (ImGui::Selectable(label,found!=end)) {
+                        if (found!=end) { *found=0; changed=true; }
+                        else if (auto empty=std::find(std::begin(marks),end,0); empty!=end) { *empty=key; changed=true; }
+                    }
+                }
+                if (ImGui::Button("Clear marked borders")) {
+                    for (auto& id:g_config.visor_border_widgets) id=0;
+                    changed=true;
+                }
+                ImGui::TreePop();
+            }
         }
         }
         if (SectionHeader("Motion tracker##section", ImGuiTreeNodeFlags_None))

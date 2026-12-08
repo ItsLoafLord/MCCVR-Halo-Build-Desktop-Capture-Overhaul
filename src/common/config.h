@@ -1608,9 +1608,13 @@ struct Config
     bool reclaimer_dlss_quality = false;
     bool desktop_capture_crosshair = true;
     bool visor_hud_customize = false;
-    bool visor_hud_visible[4]{true,true,true,true};
-    float visor_hud_x[4]{}, visor_hud_y[4]{};
-    bool desktop_capture_hud = false;
+    bool visor_hud_visible[5]{true,true,true,true,true};
+    float visor_hud_x[5]{}, visor_hud_y[5]{}, visor_hud_scale[5]{100,100,100,100,100};
+    bool visor_hide_borders=false;
+    int visor_border_widgets[12]{};
+    bool zoom_smoothing=true;
+    float zoom_smoothing_ms=25, zoom_smoothing_max_ms=100;
+    bool desktop_capture_hud = true;
     bool desktop_mirror_match_eye = false;
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
     int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)

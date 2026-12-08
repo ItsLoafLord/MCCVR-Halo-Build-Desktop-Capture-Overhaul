@@ -53,34 +53,20 @@ struct CaptureHudSurface
     uint64_t serial{};
 };
 CaptureHudSurface g_captureHudEyes[2];
-float g_captureHudAspect = 1;
+CaptureHudSurface g_recordingHud[2];
 Microsoft::WRL::ComPtr<ID3D11BlendState> g_hudCollectBlend, g_hudOverBlend;
 Microsoft::WRL::ComPtr<ID3D11PixelShader> g_visorLayoutPs;
-Microsoft::WRL::ComPtr<ID3D11Buffer> g_visorLayoutCb;
+
 
 bool EnsureCaptureHudPipeline()
 {
-    if (g_visorLayoutCb) return true;
+    if (g_visorLayoutPs && g_hudCollectBlend && g_hudOverBlend) return true;
     if (!EnsureBlitPipeline()) return false;
-    // Offset lookup uses source regions, so pixels stay together when a group moves.
     static const char shader[] = R"(
 Texture2D artwork : register(t0);
 SamplerState linearClamp : register(s0);
-cbuffer Layout : register(b0) { float4 groups[4]; };
-int region(float2 uv) {
-    if (uv.y < 0.5) return uv.x < 0.36 ? 0 : (uv.x > 0.64 ? 2 : 1);
-    return uv.x < 0.5 ? 3 : -1;
-}
 float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
-    float4 color = region(uv)<0 ? artwork.SampleLevel(linearClamp,uv,0) : 0;
-    [unroll] for (int i=0;i<4;++i) {
-        float2 p=uv-groups[i].xy;
-        if (groups[i].z>0 && all(p>=0) && all(p<=1) && region(p)==i) {
-            float4 sampleColor=artwork.SampleLevel(linearClamp,p,0);
-            color = sampleColor + color*(1-sampleColor.a);
-        }
-    }
-    return color;
+    return artwork.SampleLevel(linearClamp,uv,0);
 })";
     Microsoft::WRL::ComPtr<ID3DBlob> code;
     if (FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_5_0",0,0,
@@ -97,14 +83,11 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     if (FAILED(g_device->CreateBlendState(&blend,g_hudCollectBlend.ReleaseAndGetAddressOf()))) return false;
     t.SrcBlend=D3D11_BLEND_ONE;
     if (FAILED(g_device->CreateBlendState(&blend,g_hudOverBlend.ReleaseAndGetAddressOf()))) return false;
-    D3D11_BUFFER_DESC cb{};
-    cb.ByteWidth=64; cb.Usage=D3D11_USAGE_DEFAULT; cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
-    return SUCCEEDED(g_device->CreateBuffer(&cb,nullptr,g_visorLayoutCb.GetAddressOf()));
+    return true;
 }
 
-bool EnsureCaptureHudEye(int eye, UINT w, UINT h)
+bool EnsureCaptureHudEye(CaptureHudSurface& layer, int eye, UINT w, UINT h, bool recording=false)
 {
-    auto& layer=g_captureHudEyes[eye];
     if (layer.rtv && layer.width==w && layer.height==h) return true;
     if (!w || !h || !EnsureCaptureHudPipeline()) return false;
     D3D11_TEXTURE2D_DESC desc{};
@@ -118,27 +101,15 @@ bool EnsureCaptureHudEye(int eye, UINT w, UINT h)
         FAILED(g_device->CreateRenderTargetView(texture.Get(),nullptr,next.rtv.GetAddressOf()))) return false;
     next.width=w; next.height=h;
     layer=std::move(next);
-    LOG("Desktop HUD: isolated Halo 3 eye %d at %ux%u",eye,w,h);
+    LOG("Desktop HUD: Halo 3 %s eye %d at %ux%u",recording ? "16:9 capture" : "visor",eye,w,h);
     return true;
 }
 
 void CompositeVisorHud(ID3D11RenderTargetView* target, const CaptureHudSurface& hud)
 {
     if (!target || !hud.srv || hud.serial!=g_preparedFrame.serial) return;
-    float layout[4][4]{};
-    for (int i=0;i<4;++i) {
-        layout[i][0]=g_config.visor_hud_x[i]*.01f;
-        layout[i][1]=g_config.visor_hud_y[i]*.01f;
-        layout[i][2]=g_config.visor_hud_visible[i]?1.f:0.f;
-    }
-    if (!g_config.visor_hud_customize) {
-        for (auto& group : layout) { group[0]=group[1]=0; group[2]=1; }
-    }
     D3DStateBackup backup;
     backup.Capture(g_context);
-    Microsoft::WRL::ComPtr<ID3D11Buffer> oldCb;
-    g_context->PSGetConstantBuffers(0,1,oldCb.GetAddressOf());
-    g_context->UpdateSubresource(g_visorLayoutCb.Get(),0,nullptr,layout,0,0);
     D3D11_VIEWPORT vp{0,0,float(g_stereoW),float(g_stereoH),0,1};
     g_context->OMSetRenderTargets(1,&target,nullptr);
     g_context->RSSetViewports(1,&vp);
@@ -150,17 +121,16 @@ void CompositeVisorHud(ID3D11RenderTargetView* target, const CaptureHudSurface& 
     g_context->VSSetShader(g_blitVs,nullptr,0);
     g_context->GSSetShader(nullptr,nullptr,0);
     g_context->PSSetShader(g_visorLayoutPs.Get(),nullptr,0);
-    g_context->PSSetConstantBuffers(0,1,g_visorLayoutCb.GetAddressOf());
     g_context->PSSetShaderResources(0,1,hud.srv.GetAddressOf());
     g_context->PSSetSamplers(0,1,&g_blitSampler);
     g_context->Draw(3,0);
-    g_context->PSSetConstantBuffers(0,1,oldCb.GetAddressOf());
     backup.Restore(g_context);
 }
 
 void ResetDesktopHudLayers()
 {
     for (auto& layer:g_captureHudEyes) layer={};
-    g_visorLayoutCb.Reset(); g_visorLayoutPs.Reset();
+    for (auto& layer:g_recordingHud) layer={};
+    g_visorLayoutPs.Reset();
     g_hudCollectBlend.Reset(); g_hudOverBlend.Reset();
 }

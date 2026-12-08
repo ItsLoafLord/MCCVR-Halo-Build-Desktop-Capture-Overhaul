@@ -701,7 +701,7 @@ bool VR_CaptureBackbufferEye(int eye);
 void VR_BeginRasterEye(int eye);
 // Exact immediate-context eye scope on its owning thread; no COM queries.
 ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11RenderTargetView* original,
-                                            ID3D11BlendState** captureBlend);
+                                            ID3D11BlendState** captureBlend, ID3D11RenderTargetView** recording, UINT* width, UINT* height);
 bool VR_IsEyeRasterActive(ID3D11DeviceContext* context) noexcept;
 void VR_EndRasterEye();
 // Halo 2 draw census (E-H2-8): counts every DrawIndexed/Draw the title

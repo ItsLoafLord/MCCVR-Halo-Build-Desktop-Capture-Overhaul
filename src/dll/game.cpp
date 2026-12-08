@@ -389,6 +389,7 @@ bool Halo4Type13LogInstall(uintptr_t base, size_t size, uint32_t generation);
 #include "../common/halo4_seat_converge_logic.h"
 #include "../common/log.h"
 #include "../common/config.h"
+#include "../common/halo3_presentation.h"
 #include "../common/cutscene_theater_logic.h"
 #include "../common/halo3_cinematic_facing.h"
 #include "../common/halo3_theater_logic.h"
@@ -3334,6 +3335,8 @@ namespace
                                        int anchorType, void* basis)
     {
         const bool outermost = t_halo3HudAnchorDepth++ == 0;
+        if (hud_visibility::drawSource == hud_visibility::DrawSource::Widget && anchorType != 12)
+            hud_visibility::anchor = anchorType;
 #if HALOMCCVR_DEV_DIAGNOSTICS
         if (t_halo3HudAnchorDepth > t_halo3HudAnchorDeepest)
             t_halo3HudAnchorDeepest = t_halo3HudAnchorDepth;
@@ -3402,12 +3405,17 @@ namespace
         if(hideHud) ++hud_visibility::depth;
         t_halo3ClassGateAsk = g_halo3LiftedClassGate;
         const auto previousDrawSource = hud_visibility::drawSource;
+        const int previousAnchor = hud_visibility::anchor, previousWidget = hud_visibility::widget;
+        hud_visibility::anchor = -1;
+        hud_visibility::widget = widgetIndex;
         hud_visibility::drawSource = hud_visibility::DrawSource::Widget;
         __try { g_realHudDrawWidget(userIndex, descriptor, widgetIndex,
                             useAlternatePath, drawState); }
         __finally
         {
             hud_visibility::drawSource = previousDrawSource;
+            hud_visibility::anchor = previousAnchor;
+            hud_visibility::widget = previousWidget;
             if(hideHud) --hud_visibility::depth;
             t_halo3ClassGateAsk = false;
         }
@@ -14692,6 +14700,18 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         AimFrame aimFrame{};
         float aimFrameNativeX = 0.0f, aimFrameNativeY = 0.0f;
         const bool aimFrameNative = Halo3NativeTangentsFor(camera, aimFrameNativeX, aimFrameNativeY);
+        if (aimFrameNative) {
+            static uint32_t lastGeneration=0;
+            static float hipTan=0;
+            const uint32_t generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
+            if (lastGeneration!=generation) { lastGeneration=generation; hipTan=0; }
+            int zoom=-1;
+            if (Game_ReadZoomLevel(zoom)) {
+                if (zoom<0) hipTan=aimFrameNativeX;
+                const float factor=zoom<0 ? 1.f : hipTan>0 ? hipTan/aimFrameNativeX : (zoom==0 ? 2.f : 4.f);
+                halo3_presentation::magnification.store(std::clamp(factor,1.f,32.f),std::memory_order_relaxed);
+            }
+        }
         const bool aimFrameFrame = !cutsceneTheater &&
             AimFrameThisFrame(GameTitle::Halo3, aimFrameNative, aimFrameNativeX, aimFrameNativeY,
                               reinterpret_cast<const float*>(saved + 0x18), aimFrame);
