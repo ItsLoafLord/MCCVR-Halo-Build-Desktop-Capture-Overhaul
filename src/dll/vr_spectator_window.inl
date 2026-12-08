@@ -36,6 +36,7 @@ uint32_t g_spectatorWidth = 0;
 uint32_t g_spectatorHeight = 0;
 UINT g_spectatorSwapFlags = 0;
 bool g_spectatorAllowTearing = false;
+bool g_spectatorPresentedEye = false;
 std::atomic<bool> g_spectatorUserClosed{false};
 vr_desktop_mirror::RotationSmootherState g_spectatorWindowSmoother{};
 
@@ -176,6 +177,7 @@ void ReleaseSpectatorWindow() noexcept
     g_spectatorHeight = 0;
     g_spectatorSwapFlags = 0;
     g_spectatorAllowTearing = false;
+    g_spectatorPresentedEye = false;
 
     if (g_spectatorHwnd)
         PostMessageW(g_spectatorHwnd, kSpectatorDestroyMsg, 0, 0);
@@ -493,10 +495,19 @@ bool CaptureMainBackbufferForSpectator(IDXGISwapChain* mainSc, long mainWinW, lo
     return true;
 }
 
+bool SpectatorCanReplaceMainMirror(uint32_t width, uint32_t height) noexcept
+{
+    return g_spectatorPresentedEye && g_spectatorDeviceOwner == g_device &&
+        g_spectatorWidth == width && g_spectatorHeight == height &&
+        !g_spectatorUserClosed.load(std::memory_order_acquire) &&
+        g_spectatorHwnd && IsWindowVisible(g_spectatorHwnd) && !IsIconic(g_spectatorHwnd);
+}
+
 void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
                                  const vr_desktop_mirror::ShaderConstants& tier1Constants,
                                  long mainWinW, long mainWinH, float contentAspect = 0.0f) noexcept
 {
+    g_spectatorPresentedEye = false;
     PollSpectatorWindowLifecycle();
     const auto want = vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
     if (!g_config.desktop_mirror || !want.dedicatedWindow)
@@ -553,6 +564,7 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
 
     const UINT presentFlags = g_spectatorAllowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     const HRESULT hr = g_spectatorSwapchain->Present(0, presentFlags);
+    g_spectatorPresentedEye = tier1Ready && hr == S_OK;
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
     {
         D3D_NoteDeviceLoss("Present of the spectator window swapchain", hr, g_device);

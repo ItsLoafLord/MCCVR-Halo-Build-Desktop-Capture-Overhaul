@@ -21293,6 +21293,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         wasKeepingHostDesktop = keepHostDesktop;
                     }
                     bool desktopMirrorDrawn = false;
+                    bool desktopMirrorRoutedToSpectator = false;
                     if (stereoWorldFrame && !keepHostDesktop)
                     {
                         const bool canDrawTier1 = g_config.desktop_mirror && desktopMirrorCaptured &&
@@ -21377,25 +21378,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     desktopMirrorSourceTime - lastMirrorSourceTime);
                             lastMirrorSourceTime = desktopMirrorSourceTime;
 
-                            if (vr_desktop_mirror::ComputeTargetViewport(
-                                    winW, winH, bd.Width, bd.Height,
-                                    g_config.desktop_mirror_aspect_16_9, mainVp))
-                            {
-                                vr_desktop_mirror::ContainViewerContent(contentAspect, mainVp);
-                                const D3D11_VIEWPORT mainD3dVp{
-                                    mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
-                                desktopMirrorDrawn =
-                                    (desktopMirrorAimFrame || vr_desktop_mirror::StepDesktopViewer(
-                                        g_desktopMirrorSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
-                                        coverHalfX, coverHalfY,
-                                        mainVp.frustumWidth, mainVp.frustumHeight,
-                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs)) &&
-                                    DrawDesktopViewer(
-                                        g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
-                                        backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
-                                        g_desktopMirrorHistorySrv);
-                            }
-
                             vr_desktop_mirror::FrustumResult spectatorFrustum{};
                             const auto wantSpec =
                                 vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
@@ -21425,11 +21407,35 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 g_spectatorWindowSmoother.Reset();
                             }
 
+                            desktopMirrorRoutedToSpectator = spectatorTier1Ready &&
+                                SpectatorCanReplaceMainMirror(wantSpec.width, wantSpec.height);
+                            if (desktopMirrorRoutedToSpectator)
+                                g_desktopMirrorSmoother.Reset();
+
+                            if (!desktopMirrorRoutedToSpectator && vr_desktop_mirror::ComputeTargetViewport(
+                                    winW, winH, bd.Width, bd.Height,
+                                    g_config.desktop_mirror_aspect_16_9, mainVp))
+                            {
+                                vr_desktop_mirror::ContainViewerContent(contentAspect, mainVp);
+                                const D3D11_VIEWPORT mainD3dVp{
+                                    mainVp.left, mainVp.top, mainVp.width, mainVp.height, 0.0f, 1.0f};
+                                desktopMirrorDrawn =
+                                    (desktopMirrorAimFrame || vr_desktop_mirror::StepDesktopViewer(
+                                        g_desktopMirrorSmoother, desktopMirrorSourceTime, contextEpoch, actualQ,
+                                        coverHalfX, coverHalfY,
+                                        mainVp.frustumWidth, mainVp.frustumHeight,
+                                        viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs)) &&
+                                    DrawDesktopViewer(
+                                        g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                        backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
+                                        g_desktopMirrorHistorySrv);
+                            }
+
                             if (desktopMirrorAimFrame)
                             {
                                 ResetDesktopViewerReadout();
                             }
-                            else if (spectatorTier1Ready)
+                            else if (desktopMirrorRoutedToSpectator || (spectatorTier1Ready && !desktopMirrorDrawn))
                             {
                                 g_desktopMirrorLastEffectiveHfov.store(
                                     spectatorFrustum.effectiveHorizontalFovDeg, std::memory_order_relaxed);
@@ -21448,7 +21454,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 ResetDesktopViewerReadout();
                             }
 
-                            static unsigned cameraBlurFrames = 0, historyBlendFrames = 0;
+                            static unsigned cameraBlurFrames = 0, historyBlendFrames = 0, spectatorOnlyFrames = 0;
+                            spectatorOnlyFrames += desktopMirrorRoutedToSpectator;
                             if (desktopMirrorDrawn)
                             {
                                 ++mirrorDraws;
@@ -21468,10 +21475,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         desktopMirrorEye, rect.offset.x, rect.offset.y, rect.extent.width,
                                         rect.extent.height, g_stereoW, g_stereoH);
                                 }
-                                LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, blur enabled %d, strength %.2f",
-                                    cameraBlurFrames, historyBlendFrames, g_config.desktop_mirror_motion_blur,
+                                LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, spectator-only %u frames, blur enabled %d, strength %.2f",
+                                    cameraBlurFrames, historyBlendFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
-                                cameraBlurFrames = historyBlendFrames = 0;
+                                cameraBlurFrames = historyBlendFrames = spectatorOnlyFrames = 0;
                                 mirrorReportMs = mirrorNowMs;
                                 mirrorDraws = mirrorFrames = mirrorRepeated = 0;
                                 longestMirrorSourceGap = 0;
@@ -21526,7 +21533,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             ResetDesktopViewerReadout();
                         }
 
-                        if (!desktopMirrorDrawn && ceImages && ceOwned)
+                        if (!desktopMirrorDrawn && !desktopMirrorRoutedToSpectator && ceImages && ceOwned)
                         {
                             const bool mirrored = MirrorCeDesktop(ceLease.pair, backbuffer, bd);
                             if (g_ceDesktopRtv)

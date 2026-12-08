@@ -652,7 +652,9 @@ struct RotationSmootherState
     int64_t lastTimeNs = 0;
     int lastEye = -1;
     uint64_t lastContextEpoch = 0;
+    Quat rotationTarget{};
     Quat smoothed{};
+    Quat horizonCorrection{};
     Quat prevViewOrientation{};
     Vec3 filteredAngularVel{};
     Quat prevSourceOrientation{};
@@ -736,7 +738,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     {
         dt = static_cast<float>(displayTimeNs - state.lastTimeNs) * 1.0e-9f;
         if (!std::isfinite(dt) || dt < 0.0f || dt > kMaxDtSec ||
-            AngleBetween(state.smoothed, qActual) > kSnapAngleRad)
+            AngleBetween(state.prevSourceOrientation, qActual) > kSnapAngleRad)
             snap = true;
     }
 
@@ -747,6 +749,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     Quat qRelSmooth{};
     if (!smoothingOn || snap)
     {
+        state.rotationTarget = qActual;
         state.smoothed = qActual;
         state.valid = true;
         qRelSmooth = Quat{};
@@ -754,8 +757,18 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     else
     {
         const float tau = kMinTauSec + s * s * (kMaxTauSec - kMinTauSec);
-        const float alpha = 1.0f - std::exp(-dt / tau);
-        const Quat qDesired = Slerp(state.smoothed, qActual, alpha);
+        const float leadTau = tau * 0.20f;
+        const float leadAlpha = 1.0f - std::exp(-dt / leadTau);
+        const Quat target = Slerp(state.rotationTarget, qActual, leadAlpha);
+        const Quat relativeTarget = ClampRelativeSmooth1D(
+            Normalize(Mul(Conjugate(qActual), target)), outFrustum.outTanX, outFrustum.outTanY,
+            outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
+        state.rotationTarget = Normalize(Mul(qActual, relativeTarget));
+
+        // The short first stage eases in and out of a pan. Keep both stages
+        // inside the eye cover so a turn cannot build up hidden lag.
+        const float alpha = 1.0f - std::exp(-dt / (tau - leadTau));
+        const Quat qDesired = Slerp(state.smoothed, state.rotationTarget, alpha);
         const Quat qRelRaw = Normalize(Mul(Conjugate(qActual), qDesired));
         qRelSmooth = ClampRelativeSmooth1D(qRelRaw, outFrustum.outTanX, outFrustum.outTanY,
                                            outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
@@ -766,10 +779,20 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     Quat qRelFinal = qRelSmooth;
     if (params.levelHorizon)
     {
-        const Quat qTarget = StripRoll(state.smoothed);
-        const Quat qRelLeveled = Normalize(Mul(Conjugate(qActual), qTarget));
-        qRelFinal = ClampRelativeRotationToCover(qRelSmooth, qRelLeveled, outFrustum.outTanX, outFrustum.outTanY,
-                                                 outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
+        const auto fitLevel = [&](const Quat& relative) {
+            return ClampRelativeRotationToCover(qRelSmooth, relative, outFrustum.outTanX,
+                outFrustum.outTanY, outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
+        };
+        const Quat leveled = Normalize(Mul(Conjugate(qActual), StripRoll(state.smoothed)));
+        const Quat available = fitLevel(leveled);
+        const Quat targetCorrection = Normalize(Mul(Conjugate(qRelSmooth), available));
+        // Return to level gradually when the crop has room again. If cover
+        // shrinks, keep only the correction that fits the current eye.
+        constexpr float kHorizonTauSec = 0.085f;
+        const Quat correction = snap ? targetCorrection : Slerp(state.horizonCorrection,
+            targetCorrection, 1.0f - std::exp(-dt / kHorizonTauSec));
+        qRelFinal = fitLevel(Normalize(Mul(qRelSmooth, correction)));
+        state.horizonCorrection = Normalize(Mul(Conjugate(qRelSmooth), qRelFinal));
     }
     else if (!FitsInCover(qRelFinal, outFrustum.outTanX, outFrustum.outTanY,
                           outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset))
@@ -777,6 +800,9 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
         qRelFinal = ClampRelativeRotationToCover(Quat{}, qRelFinal, outFrustum.outTanX, outFrustum.outTanY,
                                                  outFrustum.coverTanX, outFrustum.coverTanY, verticalOffset);
     }
+
+    if (!params.levelHorizon)
+        state.horizonCorrection = {};
 
     writeBaseConstants(qRelFinal);
 

@@ -310,6 +310,67 @@ void TestStepDesktopViewerBehavior()
     }
 }
 
+void TestRotationEasesAfterMotion()
+{
+    using namespace vr_desktop_mirror;
+    RotationSmootherState state{};
+    const ViewerParams params{0, 55.0f, 0.75f, false};
+    ShaderConstants constants{};
+    FrustumResult frustum{};
+    int64_t time = 1'000'000'000;
+    const auto step = [&](float degrees) {
+        time += 13'888'889;
+        StepDesktopViewer(state, time, 1, FromYawPitchRoll(degrees * kDegToRad, 0, 0),
+                          54 * kDegToRad, 55 * kDegToRad, 1920, 1080, params, constants, frustum);
+    };
+
+    step(0);
+    float maxStep = 0.0f;
+    for (int frame = 1; frame <= 60; ++frame)
+    {
+        const Quat previous = state.smoothed;
+        step(frame * 2.0f);
+        maxStep = std::max(maxStep, AngleBetween(state.smoothed, previous));
+    }
+    Check(maxStep < 3.0f * kDegToRad,
+          "Continuous fast turns at 75 percent smoothing do not snap as filter lag builds");
+    const auto finalPose = FromYawPitchRoll(120 * kDegToRad, 0, 0);
+    const float initialError = AngleBetween(state.smoothed, finalPose);
+    step(120);
+    Check(AngleBetween(state.smoothed, finalPose) > 0.85f * initialError,
+          "The viewer eases toward the stopped head pose over several frames");
+    for (int frame = 0; frame < 240; ++frame)
+        step(120);
+    Check(AngleBetween(state.smoothed, finalPose) < 0.05f * kDegToRad,
+          "Rotation smoothing settles after the turn");
+}
+
+void TestHorizonEasesWhenCropAllows()
+{
+    using namespace vr_desktop_mirror;
+    RotationSmootherState state{};
+    ViewerParams params{0, 120.0f, 0.0f, true};
+    const Quat tilted = FromYawPitchRoll(0, 0, 30 * kDegToRad);
+    ShaderConstants constants{};
+    FrustumResult frustum{};
+    int64_t time = 1'000'000'000;
+    const auto step = [&]() {
+        time += 13'888'889;
+        StepDesktopViewer(state, time, 1, tilted, 54 * kDegToRad, 55 * kDegToRad,
+                          1920, 1080, params, constants, frustum);
+        return Rotate(tilted, {constants.rotRow0[0], constants.rotRow1[0], constants.rotRow2[0]}).y;
+    };
+    const float limitedTilt = step();
+    Check(limitedTilt > 0.15f, "Wide crop limits horizon correction");
+    params.horizontalFovDeg = 65.0f;
+    const float firstTilt = step();
+    Check(firstTilt > 0.7f * limitedTilt && firstTilt < limitedTilt,
+          "Horizon recovers gradually when the crop grants room for correction");
+    for (int frame = 0; frame < 60; ++frame)
+        step();
+    Check(std::fabs(step()) < 0.01f, "Horizon settles after cover becomes available");
+}
+
 void TestResolveOutputResolution()
 {
     using namespace vr_desktop_mirror;
@@ -796,6 +857,8 @@ int main()
     TestStripRoll();
     TestAngleBetween();
     TestStepDesktopViewerBehavior();
+    TestRotationEasesAfterMotion();
+    TestHorizonEasesWhenCropAllows();
     TestMotionBlur();
     TestAimFrameContainment();
     TestVerticalFraming();

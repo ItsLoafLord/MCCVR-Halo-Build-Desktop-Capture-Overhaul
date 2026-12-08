@@ -4047,9 +4047,8 @@ namespace
                 changed = true;
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Smooths head rotation jitter on the monitor.\nSnaps immediately on stick turns or "
-                                  "scene transitions and stays inside the rendered eye cover so black borders never "
-                                  "appear. Live.");
+                ImGui::SetTooltip("Smooths head rotation in the viewer and eases into and out of turns. "
+                                  "Scene transitions reset the filter. Live.");
         }
         changed |= ImGui::Checkbox("Level horizon (reduce head tilt)", &g_config.desktop_mirror_level_horizon);
         if (ImGui::IsItemHovered())
@@ -4072,7 +4071,8 @@ namespace
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Select an independent 16:9 output resolution for OBS / video capture.\n"
                                   "1080p, 2K, and 4K open a separate \"Halo MCC VR - Spectator View\" window at that "
-                                  "exact resolution without changing your headset resolution or VSync pacing. Live.");
+                                  "exact resolution. During VR gameplay, the processed view goes to that window "
+                                  "while it is available. Select it with OBS Window Capture. Live.");
         }
         changed |= ImGui::Checkbox("Motion blur (viewer only)", &g_config.desktop_mirror_motion_blur);
         if (ImGui::IsItemHovered())
