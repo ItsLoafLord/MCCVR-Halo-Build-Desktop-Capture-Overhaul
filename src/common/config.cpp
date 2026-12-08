@@ -2115,6 +2115,33 @@ void ConfigLoad(const wchar_t* path)
             }
             continue;
         }
+        if (!strcmp(key, "desktop_capture_hide_visor"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_capture_hide_visor);
+            continue;
+        }
+        if (!strcmp(key, "desktop_capture_hud_scale"))
+        {
+            if (ParseFloatSetting(key, val, g_config.desktop_capture_hud_scale))
+                g_config.desktop_capture_hud_scale = std::clamp(g_config.desktop_capture_hud_scale, 50.0f, 200.0f);
+            continue;
+        }
+        if (!strncmp(key, "desktop_capture_hud_region_", 27))
+        {
+            for (int region = 0; region < 5; ++region)
+            {
+                char name[48];
+                snprintf(name, sizeof(name), "desktop_capture_hud_region_%d_scale", region);
+                if (strcmp(key, name) == 0)
+                {
+                    float& scale = g_config.desktop_capture_hud_region_scale[region];
+                    if (ParseFloatSetting(key, val, scale))
+                        scale = std::clamp(scale, 50.0f, 200.0f);
+                    break;
+                }
+            }
+            continue;
+        }
         if (!strcmp(key, "desktop_capture_hud"))
         {
             ParseBoolSetting(key, val, g_config.desktop_capture_hud);
@@ -3907,6 +3934,11 @@ void ConfigSave()
         fprintf(f,"visor_hud_%d_y = %.2f\n",i,g_config.visor_hud_y[i]);
     }
     fprintf(f, "desktop_capture_hud = %d\n", g_config.desktop_capture_hud ? 1 : 0);
+    fprintf(f, "desktop_capture_hide_visor = %d\ndesktop_capture_hud_scale = %.2f\n",
+            g_config.desktop_capture_hide_visor ? 1 : 0, g_config.desktop_capture_hud_scale);
+    for (int region = 0; region < 5; ++region)
+        fprintf(f, "desktop_capture_hud_region_%d_scale = %.2f\n",
+                region, g_config.desktop_capture_hud_region_scale[region]);
     fprintf(f, "desktop_mirror_match_eye = %d\n\n", g_config.desktop_mirror_match_eye ? 1 : 0);
     fprintf(f, "# Force exact 16:9 framing for desktop viewer recording (adds black bars on non-16:9\n");
     fprintf(f, "# windows without changing headset rendering). 1 = on, 0 = match window. (default %d)\n",

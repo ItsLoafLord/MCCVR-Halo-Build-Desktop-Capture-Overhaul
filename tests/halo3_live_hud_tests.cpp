@@ -22,6 +22,11 @@ int main() {
             assert(canvas.sx==canvas.sy);
             assert(std::fabs(anchor.x*dims.first*canvas.sx+canvas.dx-anchor.screenX*1920)<.001f);
             assert(std::fabs(anchor.y*dims.second*canvas.sy+canvas.dy-anchor.screenY*1080)<.001f);
+            const auto larger = Layout(i, float(dims.first), float(dims.second), true, 1.4f, 0, 0);
+            assert(std::fabs(larger.sx / canvas.sx - 1.4f) < .001f);
+            assert(larger.sx == larger.sy);
+            assert(std::fabs(anchor.x * dims.first * larger.sx + larger.dx - anchor.screenX * 1920) < .001f);
+            assert(std::fabs(anchor.y * dims.second * larger.sy + larger.dy - anchor.screenY * 1080) < .001f);
             auto visor=Layout(i,float(dims.first),float(dims.second),false,1.5f,.1f,0);
             assert(std::fabs(anchor.x*dims.first*visor.sx+visor.dx-(anchor.x+.1f)*dims.first)<.001f);
         }

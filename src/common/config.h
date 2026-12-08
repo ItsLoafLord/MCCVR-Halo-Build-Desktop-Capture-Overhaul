@@ -1617,6 +1617,9 @@ struct Config
     bool zoom_smoothing=true;
     float zoom_smoothing_ms=25, zoom_smoothing_max_ms=100;
     bool desktop_capture_hud = true;
+    bool desktop_capture_hide_visor = true;
+    float desktop_capture_hud_scale = 140.0f;
+    float desktop_capture_hud_region_scale[5]{100, 100, 100, 100, 100};
     bool desktop_mirror_match_eye = false;
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
     int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)

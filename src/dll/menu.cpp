@@ -3564,8 +3564,10 @@ namespace
             changed |= vr_menu::SliderFloat("Visor vertical offset",&g_config.visor_hud_y[region],-80.f,80.f,"%+.0f%%");
             changed |= vr_menu::SliderFloat("Element size",&g_config.visor_hud_scale[region],25.f,250.f,"%.0f%%");
             changed |= ImGui::Checkbox("Hide marked visor borders",&g_config.visor_hide_borders);
+        }
+        if (g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) {
             if (ImGui::TreeNode("Choose visor border artwork")) {
-                ImGui::TextWrapped("In a match, select a widget to mark it as visor artwork. With Hide marked visor borders enabled, each selection disappears immediately. Select it again to undo.");
+                ImGui::TextWrapped("In a match, mark the visor artwork. The hide controls for the headset and capture use these marks. Select a marked widget again to undo.");
                 int index=0;
                 for (auto& slot : halo3_presentation::seen) {
                     const uint64_t entry=slot.load(std::memory_order_relaxed);
@@ -4094,6 +4096,22 @@ namespace
         }
         changed |= ImGui::Checkbox("Show crosshair in capture", &g_config.desktop_capture_crosshair);
         changed |= ImGui::Checkbox("Independent 16:9 HUD (Halo 3 / Reclaimer)", &g_config.desktop_capture_hud);
+        if (g_config.desktop_capture_hud)
+        {
+            changed |= vr_menu::SliderFloat("Capture HUD size", &g_config.desktop_capture_hud_scale,
+                                            50.0f, 200.0f, "%.0f%%");
+            if (ImGui::TreeNode("Capture HUD region sizes"))
+            {
+                const char* labels[]{"Grenades", "Shields", "Ammo", "Radar", "Team scores"};
+                for (int region = 0; region < 5; ++region)
+                    changed |= vr_menu::SliderFloat(labels[region], &g_config.desktop_capture_hud_region_scale[region],
+                                                    50.0f, 200.0f, "%.0f%%");
+                ImGui::TreePop();
+            }
+            changed |= ImGui::Checkbox("Hide marked visor borders in capture", &g_config.desktop_capture_hide_visor);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Mark artwork in HUD > Visor layout > Choose visor border artwork.");
+        }
         changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Fit the complete submitted eye in the recording. Head rotation follows the eye directly. Viewer motion blur remains available.");

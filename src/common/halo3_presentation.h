@@ -30,7 +30,7 @@ struct Transform { float sx, sy, dx, dy; };
 inline Transform Layout(int group, float w, float h, bool capture, float scale, float x, float y) {
     const Anchor a = group >= 0 && group < 5 ? anchors[group] : Anchor{.5f,.5f,.5f,.5f};
     if (capture) {
-        float s=height/h;
+        const float s = (height / h) * scale;
         return {s,s,a.screenX*width-a.x*w*s,a.screenY*height-a.y*h*s};
     }
     return {scale,scale,w*(a.x*(1-scale)+x),h*(a.y*(1-scale)+y)};

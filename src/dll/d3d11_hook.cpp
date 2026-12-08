@@ -577,7 +577,7 @@ public:
         ctx->RSGetScissorRects(&scissorCount_,scissors_);
         const bool radar=hud_visibility::drawSource==hud_visibility::DrawSource::MotionTracker;
         group_=radar ? 3 : halo3_presentation::Group(hud_visibility::anchor);
-        if (g_config.visor_hud_customize && !radar && hud_visibility::widget>=0) {
+        if ((g_config.visor_hud_customize || recording_) && !radar && hud_visibility::widget >= 0) {
             // The texture view disambiguates artwork sharing an engine widget index.
             ID3D11ShaderResourceView* srv=nullptr;
             ctx->PSGetShaderResources(0,1,&srv);
@@ -604,17 +604,20 @@ public:
     }
     template<class Draw> void Render(Draw draw) {
         if (!ctx_) { draw(); return; }
-        if (border_ && g_config.visor_hide_borders) return;
         const bool customize=group_>=0 && g_config.visor_hud_customize;
-        if (!customize || g_config.visor_hud_visible[group_]) {
+        const bool hideVisor = border_ && g_config.visor_hud_customize && g_config.visor_hide_borders;
+        if (!hideVisor && (!customize || g_config.visor_hud_visible[group_])) {
             if (customize) {
                 ApplyLayout(visor_,halo3_presentation::Layout(group_,float(width_),float(height_),false,
                     .01f*g_config.visor_hud_scale[group_],.01f*g_config.visor_hud_x[group_],.01f*g_config.visor_hud_y[group_]));
             } else g_origOMSetRenderTargets(ctx_,1,&visor_,nullptr);
             draw();
         }
-        if (recording_) {
-            ApplyLayout(recording_,halo3_presentation::Layout(group_,float(width_),float(height_),true,1,0,0));
+        if (recording_ && !(border_ && g_config.desktop_capture_hide_visor)) {
+            const float scale = group_ < 0 ? 1.0f : std::min(3.0f,
+                0.0001f * g_config.desktop_capture_hud_scale * g_config.desktop_capture_hud_region_scale[group_]);
+            ApplyLayout(recording_, halo3_presentation::Layout(
+                group_, float(width_), float(height_), true, scale, 0, 0));
             draw();
         }
     }
