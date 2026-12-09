@@ -4967,7 +4967,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             stableSinceMs = nowMs;
             return;
         }
-        const dlss::RenderPlan want = dlss::PlanPresentation(world, presentation);
+        const dlss::RenderPlan want = dlss::AlignAnniversaryPlan(
+            dlss::PlanPresentation(world, presentation), resizeTitle,
+            g_dlssEye[0].halo2Anniversary || g_dlssEye[1].halo2Anniversary);
         if (!want.outputW || !want.outputH)
             return;
         if (want.renderW != lastWant.renderW || want.renderH != lastWant.renderH ||
@@ -4994,7 +4996,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         {
             LOG("render plan queued: %s requests %dx%d canvas; world input %dx%d, output %dx%d",
                 RuntimeModeName(presentation), want.renderW, want.renderH,
-                world.renderW, world.renderH, world.outputW, world.outputH);
+                want.dlss ? want.renderW : world.renderW, want.dlss ? want.renderH : world.renderH,
+                want.outputW, want.outputH);
             Menu_PostLiveResize();
         }
     }
@@ -5216,8 +5219,10 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             unsigned rw = 0, rh = 0, ow = 0, oh = 0;
             bool plannedDlss = false, runtimePresent = false;
             D3D_GetRenderPlan(rw, rh, ow, oh, plannedDlss, runtimePresent);
-            const auto wanted = hostPlan.dlss ? hostPlan : dlss::PlanRender(nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
-                g_config.upscaler, g_config.dlss_mode, runtimePresent);
+            const auto wanted = hostPlan.dlss ? hostPlan : dlss::AlignAnniversaryPlan(
+                dlss::PlanRender(nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
+                    g_config.upscaler, g_config.dlss_mode, runtimePresent),
+                TitleAdapter_GetActiveTitle(), g_dlssEye[eye].halo2Anniversary);
             // The old path allocated DLAA features for the full-size raster
             // during the debounce, then immediately destroyed them on resize.
             if (wanted.dlss && (srcDesc.Width != static_cast<unsigned>(wanted.renderW) ||

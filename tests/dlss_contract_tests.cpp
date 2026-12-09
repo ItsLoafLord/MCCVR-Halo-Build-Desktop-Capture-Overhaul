@@ -14,6 +14,39 @@ static void Check(bool condition, const char* reason) {
 }
 int main() {
     {
+        const auto raw = dlss::PlanRender(2912, 2100, 1.32f, dlss::kUpscalerDlss,
+            static_cast<int>(dlss::Quality::MaxQuality), true);
+        const auto h2 = GameTitle::Halo2;
+        Check(raw.outputW == 3844 && raw.renderW == 2563 && raw.renderH == 1848,
+              "reproduce the MCC Quality request with an odd input width");
+        const auto saber = dlss::AlignAnniversaryPlan(raw, h2, true);
+        Check(saber.dlss && saber.renderW == 2564 && saber.renderH == 1848 &&
+              saber.outputW == 3846 && saber.outputH == 2772 && saber.mode == raw.mode,
+              "Anniversary colour and depth match at the exact Quality ratio");
+        Check(dlss::AlignAnniversaryPlan(raw, h2, false).renderW == 2563 &&
+              dlss::AlignAnniversaryPlan(raw, GameTitle::Halo3, true).renderW == 2563,
+              "Classic and other titles keep the existing render sizes");
+        const auto menu = dlss::AlignAnniversaryPlan(
+            dlss::PlanPresentation(raw, RuntimeMode::Paused), h2, true);
+        Check(!menu.dlss && menu.renderW == 3844 && menu.renderH == 2772,
+              "flat presentation retains its configured canvas");
+        for (int mode=0; mode<=dlss::kModeMax; ++mode)
+            for (int pct=50; pct<=200; ++pct) {
+                const auto plan = dlss::PlanRender(2912, 2100, pct/100.f,
+                    dlss::kUpscalerDlss, mode, true);
+                const auto aligned = dlss::AlignAnniversaryPlan(plan, h2, true);
+                const float inverse = 1.f / dlss::ModeRatio(plan.mode);
+                Check(aligned.dlss && !(aligned.renderW%2) && !(aligned.renderH%2) &&
+                      aligned.renderW == dlss::ScaleRender(aligned.outputW, inverse) &&
+                      aligned.renderH == dlss::ScaleRender(aligned.outputH, inverse) &&
+                      std::abs(aligned.outputW-plan.outputW)<=4 &&
+                      std::abs(aligned.outputH-plan.outputH)<=4 &&
+                      dlss::PlannedOutput(aligned.renderW,aligned.renderH,
+                          aligned.outputW,aligned.outputH,2112,2304).width != 0,
+                      "Anniversary preserves NGX ratios and admissible output aspect");
+            }
+    }
+    {
         struct Entry { int view=0; bool seenThisFrame=false; } entries[8]{};
         unsigned released[9]{};
         auto release=[&](Entry& entry) { ++released[entry.view]; };

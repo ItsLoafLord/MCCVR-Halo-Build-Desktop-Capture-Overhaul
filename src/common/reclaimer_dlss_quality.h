@@ -55,23 +55,6 @@ namespace reclaimer_dlss
         return Unpack(activeCanvas.load(std::memory_order_acquire));
     }
 
-    inline unsigned AlignedOutput(unsigned output, unsigned maximum, dlss::Quality mode) noexcept
-    {
-        // Reclaimer requires even input dimensions; NGX can require the exact
-        // rounded input for an output size, especially in Ultra Performance.
-        constexpr int offsets[]{0, 2, -2, 4, -4};
-        for (int offset : offsets)
-        {
-            const int candidate = static_cast<int>(output) + offset;
-            if (candidate <= 0 || static_cast<unsigned>(candidate) > maximum)
-                continue;
-            const int input = dlss::ScaleRender(candidate, 1.0f / dlss::ModeRatio(mode));
-            if (input > 0 && input % 2 == 0)
-                return static_cast<unsigned>(candidate);
-        }
-        return 0;
-    }
-
     inline dlss::RenderPlan Plan(unsigned width, unsigned height, dlss::Quality mode,
                                  unsigned headsetWidth = 0, unsigned headsetHeight = 0) noexcept
     {
@@ -91,8 +74,8 @@ namespace reclaimer_dlss
             maxHeight = height = static_cast<unsigned>(height * scale) & ~1u;
         }
 
-        width = AlignedOutput(width, maxWidth, mode);
-        height = AlignedOutput(height, maxHeight, mode);
+        width = dlss::OutputForEvenInput(width, maxWidth, mode);
+        height = dlss::OutputForEvenInput(height, maxHeight, mode);
         const float scale = 1.0f / dlss::ModeRatio(mode);
         const unsigned inputWidth = dlss::ScaleRender(static_cast<int>(width), scale);
         const unsigned inputHeight = dlss::ScaleRender(static_cast<int>(height), scale);

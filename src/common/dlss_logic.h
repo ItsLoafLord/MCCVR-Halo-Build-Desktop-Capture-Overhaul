@@ -188,6 +188,46 @@ namespace dlss
         bool dlss = false; // the render was shrunk for DLSS
     };
 
+    inline unsigned OutputForEvenInput(unsigned output, unsigned maximum, Quality mode) noexcept
+    {
+        // Some renderers require even input dimensions; NGX can require the exact
+        // rounded input for an output size, especially in Ultra Performance.
+        constexpr int offsets[]{0, 2, -2, 4, -4};
+        for (int offset : offsets)
+        {
+            const int candidate = static_cast<int>(output) + offset;
+            if (candidate <= 0 || static_cast<unsigned>(candidate) > maximum)
+                continue;
+            const int input = ScaleRender(candidate, 1.0f / ModeRatio(mode));
+            if (input > 0 && input % 2 == 0)
+                return static_cast<unsigned>(candidate);
+        }
+        return 0;
+    }
+
+    // Saber rounded a 2563-wide colour canvas up to a 2564-wide depth
+    // surface. Keep exact DSV matching and the selected NGX ratio by moving
+    // the intermediate output slightly. The OpenXR slices are unchanged.
+    inline RenderPlan AlignAnniversaryPlan(RenderPlan plan, GameTitle title,
+                                          bool anniversary) noexcept
+    {
+        if (title != GameTitle::Halo2 || !anniversary || !plan.dlss ||
+            kEnableDlss21StereoBatch || !((plan.renderW | plan.renderH) & 1))
+            return plan;
+        constexpr unsigned maxTextureSize = 16384;
+        if (plan.outputW < 32 || plan.outputH < 32 ||
+            plan.outputW > static_cast<int>(maxTextureSize) ||
+            plan.outputH > static_cast<int>(maxTextureSize))
+            return plan;
+        const int w = static_cast<int>(OutputForEvenInput(plan.outputW, maxTextureSize, plan.mode));
+        const int h = static_cast<int>(OutputForEvenInput(plan.outputH, maxTextureSize, plan.mode));
+        const float inverse = 1.0f / ModeRatio(plan.mode);
+        const int rw = ScaleRender(w, inverse), rh = ScaleRender(h, inverse);
+        if (rw < 32 || rh < 32)
+            return plan;
+        return {w, h, rw, rh, plan.mode, true};
+    }
+
     // Performance-first stereo layout. Both fresh eyes are packed side by
     // side into one DLSS feature. Each reconstructed eye is half the requested
     // linear picture size, then the existing display resolve expands it into
