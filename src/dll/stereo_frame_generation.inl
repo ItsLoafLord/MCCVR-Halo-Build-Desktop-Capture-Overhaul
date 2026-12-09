@@ -146,7 +146,8 @@ struct StereoFrameGenerator
         }
     }
     bool Capture(ID3D11Texture2D* image,const Sample& s,int requested) {
-        if (failed) return false;
+        // The headset test rejected the 16x16 hard-block result around players.
+        if (requested==1 || failed) return false;
         if (mode!=requested || width!=g_stereoW || height!=g_stereoH) {
             Reset();
             if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
