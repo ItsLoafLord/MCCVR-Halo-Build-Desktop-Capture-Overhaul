@@ -46,7 +46,7 @@ struct StereoFrameGenerator
         const bool validate=mode==2;
         const D3D_SHADER_MACRO validation[]={{"VALIDATE","1"},{nullptr,nullptr}};
         Ptr<ID3DBlob> code, message;
-        if (FAILED(D3DCompile(kStereoMidpointCs,sizeof(kStereoMidpointCs)-1,"stereo midpoint",
+        if (FAILED(D3DCompile(kOverlappingStereoMidpointCs,sizeof(kOverlappingStereoMidpointCs)-1,"stereo midpoint",
                 validate ? validation : nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,
                 0,&code,&message))) {
             if (message) LOG("Stereo FG shader: %s",(const char*)message->GetBufferPointer());
@@ -146,13 +146,12 @@ struct StereoFrameGenerator
         }
     }
     bool Capture(ID3D11Texture2D* image,const Sample& s,int requested) {
-        // The headset test rejected the 16x16 hard-block result around players.
-        if (requested==1 || failed) return false;
+        if (failed) return false;
         if (mode!=requested || width!=g_stereoW || height!=g_stereoH) {
             Reset();
             if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
                 !Allocate(requested,g_stereoW,g_stereoH)) { Fail("RGBA8 resources"); return false; }
-            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "2x native interpolation",width,height);
+            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "2x native interpolation (overlapping motion)",width,height);
         }
         Poll();
         unsigned slots=mode==2 ? 3 : 2;

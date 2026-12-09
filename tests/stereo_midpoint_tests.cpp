@@ -11,7 +11,7 @@
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
-int main()
+int RunFixture(bool disocclusion)
 {
     constexpr unsigned w=99,h=65;
     ComPtr<ID3D11Device> device;
@@ -33,7 +33,14 @@ int main()
                 int t=f==0 ? 0 : f==1 ? 2 : 1;
                 uint32_t key=(x+(eye ? 4 : -4)*t)*0x85ebca6bu+y*0x9e3779b9u+eye;
                 key=(key^(key>>16))*0x27d4eb2du;
-                truth[eye][y*w+x]=0xff000000u|(key&0xffffffu);
+                UINT colour=key&0xffffffu;
+                if (disocclusion) {
+                    // A strip becomes visible for the first time. Blending endpoints
+                    // here would create a grey ghost; the other eye has reversed contrast.
+                    const bool visible=(f!=0 && x>=17 && x<79);
+                    colour=(visible != (eye!=0)) ? 0xffffffu : 0;
+                }
+                truth[eye][y*w+x]=0xff000000u|colour;
             }
             initial[eye].pSysMem=truth[eye].data(); initial[eye].SysMemPitch=w*4;
         }
@@ -43,7 +50,7 @@ int main()
     for(int validation=0;validation<=1;++validation) {
         const D3D_SHADER_MACRO macros[]={{"VALIDATE","1"},{nullptr,nullptr}};
         ComPtr<ID3DBlob> dxbc,errors;
-        HRESULT result=D3DCompile(kStereoMidpointCs,sizeof(kStereoMidpointCs)-1,"midpoint",
+        HRESULT result=D3DCompile(kOverlappingStereoMidpointCs,sizeof(kOverlappingStereoMidpointCs)-1,"midpoint",
             validation ? macros : nullptr,nullptr,"main","cs_5_0",0,0,&dxbc,&errors);
         if(errors) std::fprintf(stderr,"%s",(char*)errors->GetBufferPointer());
         CHECK(SUCCEEDED(result));
@@ -73,11 +80,17 @@ int main()
                 auto* row=(const float*)((char*)m.pData+m.RowPitch);
                 CHECK(row[2]<.0001f && row[3]>.0001f);
             } else {
-                for(unsigned y=16;y<48;++y) for(unsigned x=16;x<80;++x)
+                for(unsigned y=16;y<48;++y) for(unsigned x=disocclusion ? 24u : 16u;x<(disocclusion ? 72u : 80u);++x)
                     CHECK(((const UINT*)((char*)m.pData+y*m.RowPitch))[x]==truth[eye][y*w+x]);
             }
             context->Unmap(staging.Get(),eye);
         }
     }
     return 0;
+}
+
+int main()
+{
+    if (RunFixture(false)) return 1;
+    return RunFixture(true);
 }
