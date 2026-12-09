@@ -326,6 +326,9 @@ struct StereoFrameGenerator
             }
             cameras[i]=e.current;
         }
+        if (s.title==GameTitle::Halo2 && g_dlssEye[0].halo2Anniversary!=g_dlssEye[1].halo2Anniversary) {
+            count=0; Waiting("Halo 2 graphics switch in progress"); return false;
+        }
         const auto& left=g_dlssEye[0].depthCopyDesc;
         const auto& right=g_dlssEye[1].depthCopyDesc;
         if (left.Width!=right.Width || left.Height!=right.Height) {

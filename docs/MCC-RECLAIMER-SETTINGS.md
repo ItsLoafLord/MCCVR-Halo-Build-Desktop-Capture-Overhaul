@@ -13,7 +13,7 @@ The stereo tests cover host selection, fresh and stale pairs, borrowed versus co
 | Game | Evidence required for an NVIDIA frame | Game brightness |
 | --- | --- | --- |
 | CE Classic and Anniversary | Same prepared frame and leased pair of color, depth and cameras. A change of depth history resets generation. | Eye resolve |
-| Halo 2 Classic and Anniversary | Current synchronous stereo pair with matching depth. A repeated pair is ineligible. | Eye resolve |
+| Halo 2 Classic and Anniversary | Current synchronous pair with matching depth. Classic uses its own projection. Anniversary validates the Saber camera, reversed-Z world projection and rotation-projection product. Repeats and mixed graphics modes are ineligible. | Eye resolve |
 | Halo 3 | Both captured raster eyes and both depth copies match the prepared frame. | Existing engine control |
 | ODST | Same raster checks using the ODST generation. | Existing engine control |
 | Reach | Both current eye serials under the active render access, with depth from the corresponding eye windows. | Existing engine control |

@@ -17,6 +17,7 @@
 #include "../common/scope_logic.h"
 #include "../common/aim_frame_logic.h"
 #include "../common/halo2_render_logic.h"
+#include "../common/halo2_saber_dlss.h"
 #include "../common/log.h"
 #include "game.h"
 #include "title_adapter.h"
@@ -420,6 +421,29 @@ namespace
             return true;
         }
         __except (GameFault(faultAnchor)) { return false; }
+    }
+
+    // Read the same completed world record the crop and projection
+    // diagnostics already use. A failed read leaves ordinary stereo intact.
+    void PublishAnniversaryGeometry(uintptr_t record, int eye, const Halo2CameraBasis& basis,
+                                    const Halo2SaberCameraConstants& constants) noexcept
+    {
+        if (!VR_WantsEyeGeometry()) return;
+        float camera[kHalo2SaberMatrixFloats]{}, product[kHalo2SaberMatrixFloats]{};
+        VrEyeCameraSample sample{};
+        if (!CopyGuarded(camera,reinterpret_cast<const void*>(
+                record+kHalo2SaberViewRecordCameraOffset),sizeof(camera)) ||
+            !CopyGuarded(sample.projection,reinterpret_cast<const void*>(
+                record+kHalo2SaberViewRecordProjectionOffset),sizeof(sample.projection)) ||
+            !CopyGuarded(product,reinterpret_cast<const void*>(
+                record+kHalo2SaberViewRecordViewProjectionNoTranslationOffset),sizeof(product)) ||
+            !Halo2SaberEyeGeometryValid(basis,constants,camera,sample.projection,product))
+            return;
+        std::memcpy(sample.position,camera+12,sizeof(sample.position));
+        std::memcpy(sample.forward,camera+8,sizeof(sample.forward));
+        std::memcpy(sample.up,camera+4,sizeof(sample.up));
+        sample.halo2Anniversary=true;
+        VR_PublishEyeCamera(eye,sample);
     }
 
     bool RestoreCamera(
@@ -1157,6 +1181,9 @@ namespace
                 else
                     NoteParticleRelease(base, particlesReleased);
             }
+            // EndRasterEye copies the depth only if this eye published its camera.
+            if (rendered && !aimFrame)
+                PublishAnniversaryGeometry(record,eye,eyes[eye],constants);
             // The raster-eye scope is closed whether or not the engine
             // returned normally; that is where the finished eye is copied.
             VR_EndRasterEye();

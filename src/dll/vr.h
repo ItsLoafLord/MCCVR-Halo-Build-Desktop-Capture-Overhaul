@@ -1396,6 +1396,7 @@ struct VrEyeCameraSample
     float projection[16];
     float jitterNdcX;
     float jitterNdcY;
+    bool halo2Anniversary = false; // Saber metres, separate from Classic history
 };
 void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample);
 // True with the projection-centre offsets (NDC units) the hook must ADD to

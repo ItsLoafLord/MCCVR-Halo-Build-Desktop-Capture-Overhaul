@@ -975,6 +975,7 @@ namespace
         dlss::CameraSample current{};
         dlss::CameraSample previous{};
         bool published = false;   // a camera sample arrived for this eye render
+        bool halo2Anniversary = false;
         bool depthValid = false;  // the depth copy landed for this eye render
         uint64_t depthSerial{}; // geometry must belong to the submitted pair
         bool depthDirect = false; // read the engine SRV before the next eye
@@ -19845,7 +19846,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 sample.epoch=g_contactSpaceEpoch.load();
                                 sample.title=fgTitle;
                                 sample.generation=TitleAdapter_GetGeneration(fgTitle);
-                                sample.depthEpoch=ceTitle ? ceLease.pair.depthHistoryEpoch : 0;
+                                sample.depthEpoch=ceTitle ? ceLease.pair.depthHistoryEpoch :
+                                    (fgTitle==GameTitle::Halo2 && g_dlssEye[0].halo2Anniversary ? 1u : 0u);
                                 sample.reconstructed=reconstructedEyes==2;
                                 std::copy_n(projectionViews.data(),2,sample.eye);
                                 fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,fgRequested);
@@ -24728,6 +24730,11 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
     {
         state.published = false;
         return;
+    }
+    if (state.halo2Anniversary != sample.halo2Anniversary) {
+        state.halo2Anniversary=sample.halo2Anniversary;
+        state.previous={};
+        state.resetPending=true;
     }
     state.current = dlss::MakeCameraSample(
         sample.position, sample.forward, sample.up, sample.projection,

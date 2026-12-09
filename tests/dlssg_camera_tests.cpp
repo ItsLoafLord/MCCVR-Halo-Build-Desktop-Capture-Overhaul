@@ -1,4 +1,5 @@
 #include "../src/common/dlssg_camera.h"
+#include "../src/common/halo2_saber_dlss.h"
 #include <cstdio>
 #include <random>
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr,"failed line %d\n",__LINE__); return 1; } } while(0)
@@ -8,6 +9,33 @@ static bool Identity(dlssg::Matrix m) {
     return true;
 }
 int main() {
+    {
+        Halo2CameraBasis eye{};
+        eye.position[0]=10; eye.position[1]=20; eye.position[2]=30;
+        eye.forward[0]=eye.up[2]=1;
+        Halo2SaberCameraConstants constants{1000,2,3,.1f};
+        Halo2SaberViewMatrix camera{};
+        CHECK(Halo2BuildSaberViewMatrix(eye,constants,camera));
+        float projection[16]{};
+        projection[0]=.81f; projection[5]=1.07f;
+        projection[10]=-.00001f; projection[11]=1; projection[14]=.05f;
+        float view[16]{},product[16]{};
+        Halo2SaberViewWithoutTranslation(camera.m,view);
+        Halo2MultiplyMatrix4x4(view,projection,product);
+        auto valid=[&] { return Halo2SaberEyeGeometryValid(eye,constants,camera.m,projection,product); };
+        CHECK(valid());
+        auto c=dlss::MakeCameraSample(camera.m+12,camera.m+8,camera.m+4,projection,0,0);
+        CHECK(c.valid && c.position[0]>1030 && c.forward[0]==1 && c.up[1]==1);
+        CHECK(c.projection.depthInverted && Identity(dlssg::Reproject(c,c)));
+        camera.m[12]+=.064f; CHECK(!valid());
+        CHECK(Halo2BuildSaberViewMatrix(eye,constants,camera));
+        product[5]+=.12f; CHECK(!valid());
+        Halo2MultiplyMatrix4x4(view,projection,product);
+        projection[14]=0; CHECK(!valid());
+        projection[10]=1; projection[14]=-.05f;
+        Halo2MultiplyMatrix4x4(view,projection,product);
+        CHECK(!valid());
+    }
     dlss::CameraSample c[2]{}, prev[2]{};
     for (auto& v:c) {
         v.valid=true; v.right[0]=v.up[1]=v.forward[2]=1;
