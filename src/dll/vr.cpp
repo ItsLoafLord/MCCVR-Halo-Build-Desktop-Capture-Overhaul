@@ -33,6 +33,7 @@
 #include <dxgi1_4.h>
 #include <dxgi1_5.h>
 #include <d3dcompiler.h>
+#include "stereo_midpoint_shader.h"
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <algorithm>
@@ -6478,6 +6479,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         return true;
     }
 
+#include "stereo_frame_generation.inl"
+
+    bool g_fgCopySupported=false;
     bool CreateStereoArrayChain()
     {
         if (g_viewConfigs.size() != 2)
@@ -6494,7 +6498,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         ci.faceCount = 1;
         ci.arraySize = 2;
         ci.mipCount = 1;
+        if (g_hostIsProjectReclaimer) ci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
         XrResult r = xrCreateSwapchain(g_session, &ci, &g_stereoChain);
+        g_fgCopySupported = g_hostIsProjectReclaimer && XR_SUCCEEDED(r);
+        if (g_hostIsProjectReclaimer && XR_FAILED(r)) {
+            ci.usageFlags &= ~XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+            r = xrCreateSwapchain(g_session, &ci, &g_stereoChain);
+            LOG("Stereo FG: runtime declined copy-source usage; normal stereo chain requested");
+        }
         if (XR_FAILED(r))
         {
             LOG("M2: xrCreateSwapchain(stereo array) failed: %s", XrStr(r));
@@ -8766,6 +8777,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                     g_weaponHapticAdmission.Invalidate();
                     StopControllerHaptics();
                     EndPreparedFrameWithoutLayers("session stopping");
+                    g_stereoFg.Reset();
                     g_authoredReticlePreparationReady.store(
                         false, std::memory_order_release);
                     g_sessionRunning = false;
@@ -17944,13 +17956,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         return true;
     }
 
-    void PrepareNextFrame()
+    void PrepareNextFrame(XrFrameState* presentationOnly = nullptr)
     {
-        if (g_preparedFrame.begun)
+        if (g_preparedFrame.begun && !presentationOnly)
             return;
         // Resource creation belongs at the frame preparation boundary, never
         // inside a title's optional third-camera callback.
-        if(g_config.scope_enabled)
+        if(!presentationOnly && g_config.scope_enabled)
         {
             D3D11_TEXTURE2D_DESC scopeSource=g_eyeCacheDesc;
 #if HALOMCCVR_HALO2_STEREO6DOF
@@ -17968,9 +17980,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             (void)EnsureScopeCache(scopeSource);
         }
 
-        if constexpr (kEnableFramePacingTransitionCapture)
-            g_framePacingPending = {};
-        ++g_frameNo;
+        if (!presentationOnly) {
+            if constexpr (kEnableFramePacingTransitionCapture) g_framePacingPending = {};
+            ++g_frameNo;
+        }
         FLog("xrWaitFrame after DXGI Present");
         XrFrameState frameState{XR_TYPE_FRAME_STATE};
         bool haveState = false;
@@ -18174,6 +18187,21 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             return;
         }
 
+        // The generated cycle reuses this worker handoff without advancing the game's
+        // input, camera, serial, or eye capture. The caller owns exactly one End.
+        if (presentationOnly) {
+            if (nextWaitDispatchGateFailed) {
+                XrFrameEndInfo empty{XR_TYPE_FRAME_END_INFO};
+                empty.displayTime=frameState.predictedDisplayTime;
+                empty.environmentBlendMode=g_blendMode;
+                xrEndFrame(g_session,&empty);
+                EnterFrameWaitFatalDrain("frame-gen endpoint wait dispatch failed");
+                return;
+            }
+            *presentationOnly=frameState;
+            g_lastPredictedDisplayTime=frameState.predictedDisplayTime;
+            return;
+        }
         g_beginFrameQpc = beginEnd;
 
         g_preparedFrame.state = frameState;
@@ -18608,6 +18636,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (!g_preparedFrame.begun)
             return;
         const XrFrameState fs = g_preparedFrame.state;
+        bool fgCandidate=false, fgFresh=false;
+        if (!g_config.reclaimer_frame_generation && (g_stereoFg.mode || g_stereoFg.failed))
+            g_stereoFg.Reset();
         HaloCE_SetDlssRequested(TitleAdapter_GetActiveTitle()==GameTitle::HaloCE&&
             g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable());
         HaloCE_PresentResources(g_device,g_context);
@@ -19707,6 +19738,28 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 }
                             }
                         }
+                        if (g_fgCopySupported && g_config.reclaimer_frame_generation && everyEyeUploaded && !monoFrame &&
+                            !theaterProjectionAttempted && !theaterPresentation && !Menu_IsOpen() &&
+                            !VR_IsPausePresentation() && g_aimFramePicture.eye.load()<0 &&
+                            !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
+                            g_hostIsProjectReclaimer && g_hostOwnsRenderSize &&
+                            TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
+                            g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
+                            g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
+                            !reclaimer_dlss::ActiveCanvas().dlss &&
+                            reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
+                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height) &&
+                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
+                            g_fgEyeSerial[1].load()==g_preparedFrame.serial) {
+                            StereoFrameGenerator::Sample sample{};
+                            sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
+                            sample.epoch=g_contactSpaceEpoch.load();
+                            sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
+                            std::copy_n(projectionViews.data(),2,sample.eye);
+                            fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,g_config.reclaimer_frame_generation);
+                            fgFresh=!g_stereoFg.failed;
+                        }
                         const XrResult stereoRelease =
                             xrReleaseSwapchainImage(g_stereoChain, &ri);
                         stereoReleased = exactStereoTransaction
@@ -19721,6 +19774,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                           : "Reach world swapchain release did "
                                             "not complete")
                             : XR_SUCCEEDED(stereoRelease);
+                        if (!stereoReleased) fgCandidate=fgFresh=false;
                         if (theaterProjectionAttempted &&
                             !theaterProjectionReady)
                         {
@@ -22068,7 +22122,32 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         QueryPerformanceCounter(&endStart);
         if (g_beginFrameQpc.QuadPart)
             g_renderWindowMs.Add(QpcMs(endStart.QuadPart - g_beginFrameQpc.QuadPart));
-        XrResult r = xrEndFrame(g_session, &ei);
+        const bool fgWorld=fgFresh && std::find(layers.begin(),layers.end(),
+            reinterpret_cast<XrCompositionLayerBaseHeader*>(&projection))!=layers.end();
+        if (!fgWorld) g_stereoFg.count=0;
+        bool midpointAccepted=false;
+        bool endpointAvailable=true;
+        if (fgWorld && fgCandidate) {
+            const auto* realViews=projection.views;
+            projection.views=g_stereoFg.midpoint;
+            midpointAccepted=xrEndFrame(g_session,&ei)==XR_SUCCESS;
+            g_preparedFrame.begun=false;
+            projection.views=realViews;
+            // Even a rejected midpoint consumed its Begin. Acquire the next slot for B.
+            XrFrameState endpoint{XR_TYPE_FRAME_STATE};
+            PrepareNextFrame(&endpoint);
+            endpointAvailable=endpoint.predictedDisplayTime>0;
+            if (endpointAvailable) {
+                ei.displayTime=endpoint.predictedDisplayTime;
+                if (!endpoint.shouldRender) { ei.layers=nullptr; ei.layerCount=0; }
+            }
+        }
+        XrResult r = endpointAvailable ? xrEndFrame(g_session, &ei) : XR_ERROR_RUNTIME_FAILURE;
+        if (g_stereoFg.mode) {
+            const bool accepted=fgWorld && r==XR_SUCCESS && ei.layerCount!=0;
+            if (!accepted) g_stereoFg.count=0;
+            g_stereoFg.Report(accepted,midpointAccepted,ei.displayTime-fs.predictedDisplayTime);
+        }
         if (r != XR_SUCCESS) {
             if(std::find(layers.begin(),layers.end(),
                 reinterpret_cast<XrCompositionLayerBaseHeader*>(&nativeCursorQuad)) != layers.end()) {
@@ -24475,6 +24554,8 @@ bool VR_CaptureRenderedEye(int eye)
     if (g_rasterRedirected[eye] && g_eyeCache[eye])
     {
         g_eyeHasImage[eye] = true;
+        if (g_config.reclaimer_frame_generation)
+            g_fgEyeSerial[eye].store(g_preparedViewSerialPublished.load(std::memory_order_acquire));
         return true;
     }
     static bool loggedMissing = false;

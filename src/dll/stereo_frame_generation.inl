@@ -1,0 +1,220 @@
+// Render-thread owned. Endpoints and shader output have the same two-slice
+// layout as the headset. The spectator and the real world chain stay independent.
+struct StereoFrameGenerator
+{
+    template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+    struct Sample {
+        uint64_t serial{}, epoch{};
+        uint32_t generation{};
+        XrTime time{};
+        XrCompositionLayerProjectionView eye[2]{};
+    };
+    struct Frame {
+        Ptr<ID3D11Texture2D> image;
+        Ptr<ID3D11ShaderResourceView> srv;
+        Sample sample{};
+    };
+    Frame frames[3];
+    Ptr<ID3D11Texture2D> output, readback;
+    Ptr<ID3D11UnorderedAccessView> target;
+    Ptr<ID3D11ComputeShader> shader;
+    Ptr<ID3D11DeviceContext> deferred;
+    Ptr<ID3D11Query> finished, clock, gpuStart, gpuEnd;
+    XrSwapchain chain{XR_NULL_HANDLE};
+    std::vector<XrSwapchainImageD3D11KHR> images;
+    XrCompositionLayerProjectionView midpoint[2]{};
+    unsigned width{}, height{}, next{}, count{};
+    int mode{};
+    bool failed{}, reading{}, timing{};
+    uint64_t nextQualityMs{};
+    DWORD64 reportStart{};
+    unsigned rendered{}, acceptedReal{}, acceptedGenerated{}, gpuSamples{};
+    double latencySum{}, predictionDelaySum{}, gpuSum{};
+    LONGLONG captureQpc{};
+
+    void Reset() {
+        if (chain) xrDestroySwapchain(chain);
+        *this = {};
+    }
+    void Fail(const char* stage) {
+        Reset();
+        failed=true;
+        LOG("Stereo FG: %s failed; native stereo active. Switch Off to retry.",stage);
+    }
+    bool Allocate(int requested, unsigned w, unsigned h) {
+        mode=requested; width=w; height=h;
+        const bool validate=mode==2;
+        const D3D_SHADER_MACRO validation[]={{"VALIDATE","1"},{nullptr,nullptr}};
+        Ptr<ID3DBlob> code, message;
+        if (FAILED(D3DCompile(kStereoMidpointCs,sizeof(kStereoMidpointCs)-1,"stereo midpoint",
+                validate ? validation : nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,&code,&message))) {
+            if (message) LOG("Stereo FG shader: %s",(const char*)message->GetBufferPointer());
+            return false;
+        }
+        if (FAILED(g_device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader)) ||
+            FAILED(g_device->CreateDeferredContext(0,&deferred))) return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=w; desc.Height=h; desc.ArraySize=2; desc.MipLevels=1;
+        desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        for (int i=0;i<(validate ? 3 : 2);++i)
+            if (FAILED(g_device->CreateTexture2D(&desc,nullptr,&frames[i].image)) ||
+                FAILED(g_device->CreateShaderResourceView(frames[i].image.Get(),nullptr,&frames[i].srv))) return false;
+        if (validate) {
+            desc.Width=(w+15)/16; desc.Height=(h+15)/16; desc.Format=DXGI_FORMAT_R32G32_FLOAT;
+        }
+        desc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(g_device->CreateTexture2D(&desc,nullptr,&output)) ||
+            FAILED(g_device->CreateUnorderedAccessView(output.Get(),nullptr,&target))) return false;
+        if (validate) {
+            desc.Usage=D3D11_USAGE_STAGING; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; desc.BindFlags=0;
+            D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+            return SUCCEEDED(g_device->CreateTexture2D(&desc,nullptr,&readback)) &&
+                   SUCCEEDED(g_device->CreateQuery(&q,&finished));
+        }
+        D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+        if (FAILED(g_device->CreateQuery(&q,&clock))) return false;
+        q.Query=D3D11_QUERY_TIMESTAMP;
+        if (FAILED(g_device->CreateQuery(&q,&gpuStart)) || FAILED(g_device->CreateQuery(&q,&gpuEnd))) return false;
+        XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        ci.usageFlags=XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        ci.format=g_xrFormat; ci.width=w; ci.height=h; ci.arraySize=2;
+        ci.sampleCount=ci.mipCount=ci.faceCount=1;
+        if (xrCreateSwapchain(g_session,&ci,&chain)!=XR_SUCCESS) return false;
+        uint32_t n=0;
+        if (xrEnumerateSwapchainImages(chain,0,&n,nullptr)!=XR_SUCCESS || !n) return false;
+        images.assign(n,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        return xrEnumerateSwapchainImages(chain,n,&n,reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))==XR_SUCCESS;
+    }
+    void Poll() {
+        if (timing) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+            UINT64 a{}, b{};
+            constexpr UINT flags=D3D11_ASYNC_GETDATA_DONOTFLUSH;
+            if (g_context->GetData(clock.Get(),&disjoint,sizeof(disjoint),flags)==S_OK &&
+                g_context->GetData(gpuStart.Get(),&a,sizeof(a),flags)==S_OK &&
+                g_context->GetData(gpuEnd.Get(),&b,sizeof(b),flags)==S_OK) {
+                if (!disjoint.Disjoint && disjoint.Frequency && b>=a) {
+                    gpuSum+=1000.*(b-a)/disjoint.Frequency; ++gpuSamples;
+                }
+                timing=false;
+            }
+        }
+        if (!reading || g_context->GetData(finished.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK) return;
+        reading=false;
+        for (unsigned eye=0;eye<2;++eye) {
+            D3D11_MAPPED_SUBRESOURCE map{};
+            if (FAILED(g_context->Map(readback.Get(),eye,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map))) continue;
+            unsigned n=0; double error=0,hold=0;
+            for (unsigned y=0;y<(height+15)/16;++y) {
+                const float* row=reinterpret_cast<const float*>(static_cast<const char*>(map.pData)+y*map.RowPitch);
+                for (unsigned x=0;x<(width+15)/16;++x) {error+=row[2*x];hold+=row[2*x+1];++n;}
+            }
+            g_context->Unmap(readback.Get(),eye);
+            LOG("Stereo FG quality eye %u: held-out luma MAE %.2f/255, repeated-frame MAE %.2f/255 (%u samples)",
+                eye,255.*error/n,255.*hold/n,n);
+        }
+    }
+    static bool Compatible(const Sample& a,const Sample& b) {
+        if (!a.serial || a.serial+1!=b.serial || a.epoch!=b.epoch ||
+            a.generation!=b.generation || b.time<=a.time || b.time-a.time>55000000) return false;
+        for (int i=0;i<2;++i) {
+            const auto& x=a.eye[i]; const auto& y=b.eye[i];
+            const auto& p=x.pose.position; const auto& q=y.pose.position;
+            const auto& u=x.pose.orientation; const auto& v=y.pose.orientation;
+            float dp=(p.x-q.x)*(p.x-q.x)+(p.y-q.y)*(p.y-q.y)+(p.z-q.z)*(p.z-q.z);
+            float dot=u.x*v.x+u.y*v.y+u.z*v.z+u.w*v.w;
+            if (!(dp<.01f && std::abs(dot)>.996f) ||
+                memcmp(&x.fov,&y.fov,sizeof(x.fov)) ||
+                memcmp(&x.subImage.imageRect,&y.subImage.imageRect,sizeof(x.subImage.imageRect))) return false;
+        }
+        return true;
+    }
+    void SetPose(const Sample& a,const Sample& b) {
+        for (int i=0;i<2;++i) {
+            midpoint[i]=b.eye[i];
+            midpoint[i].subImage.swapchain=chain;
+            const auto& p=a.eye[i].pose; const auto& q=b.eye[i].pose;
+            midpoint[i].pose.position={(p.position.x+q.position.x)*.5f,(p.position.y+q.position.y)*.5f,
+                                        (p.position.z+q.position.z)*.5f};
+            auto u=p.orientation; auto v=q.orientation;
+            float sign=(u.x*v.x+u.y*v.y+u.z*v.z+u.w*v.w)<0 ? -1.f : 1.f;
+            XrQuaternionf m{u.x+sign*v.x,u.y+sign*v.y,u.z+sign*v.z,u.w+sign*v.w};
+            float inv=1.f/std::sqrt(m.x*m.x+m.y*m.y+m.z*m.z+m.w*m.w);
+            midpoint[i].pose.orientation={m.x*inv,m.y*inv,m.z*inv,m.w*inv};
+        }
+    }
+    bool Capture(ID3D11Texture2D* image,const Sample& s,int requested) {
+        if (failed) return false;
+        if (mode!=requested || width!=g_stereoW || height!=g_stereoH) {
+            Reset();
+            if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
+                !Allocate(requested,g_stereoW,g_stereoH)) { Fail("RGBA8 resources"); return false; }
+            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "2x native interpolation",width,height);
+        }
+        Poll();
+        unsigned slots=mode==2 ? 3 : 2;
+        Frame& curr=frames[next];
+        Frame& prev=frames[(next+slots-1)%slots];
+        Frame& first=frames[(next+1)%slots];
+        if (count && !Compatible(prev.sample,s)) count=0;
+        g_context->CopyResource(curr.image.Get(),image);
+        curr.sample=s;
+        next=(next+1)%slots; count=std::min(count+1,slots);
+        LARGE_INTEGER now{}; QueryPerformanceCounter(&now); captureQpc=now.QuadPart;
+        ++rendered;
+        if (count<slots) return false;
+        if (mode==2) {
+            const auto d1=prev.sample.time-first.sample.time, d2=s.time-prev.sample.time;
+            if (reading || GetTickCount64()<nextQualityMs || std::abs(d1-d2)>std::min(d1,d2)/5) return false;
+            nextQualityMs=GetTickCount64()+1000;
+        }
+        ID3D11ShaderResourceView* srvs[]={first.srv.Get(),curr.srv.Get(),mode==2 ? prev.srv.Get() : nullptr};
+        ID3D11UnorderedAccessView* uav=target.Get();
+        deferred->CSSetShader(shader.Get(),nullptr,0);
+        deferred->CSSetShaderResources(0,3,srvs);
+        deferred->CSSetUnorderedAccessViews(0,1,&uav,nullptr);
+        deferred->Dispatch((width+15)/16,(height+15)/16,2);
+        Ptr<ID3D11CommandList> commands;
+        if (FAILED(deferred->FinishCommandList(FALSE,&commands))) { Fail("compute recording"); return false; }
+        const bool measure=mode==1 && !timing;
+        if (measure) { g_context->Begin(clock.Get()); g_context->End(gpuStart.Get()); }
+        g_context->ExecuteCommandList(commands.Get(),TRUE);
+        if (measure) { g_context->End(gpuEnd.Get()); g_context->End(clock.Get()); timing=true; }
+        if (mode==2) {
+            g_context->CopyResource(readback.Get(),output.Get()); g_context->End(finished.Get()); reading=true;
+            return false;
+        }
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout=XR_INFINITE_DURATION;
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        uint32_t idx=0;
+        if (xrAcquireSwapchainImage(chain,&ai,&idx)!=XR_SUCCESS ||
+            xrWaitSwapchainImage(chain,&wi)!=XR_SUCCESS || idx>=images.size()) { Fail("midpoint acquire/wait"); return false; }
+        g_context->CopyResource(images[idx].texture,output.Get());
+        if (xrReleaseSwapchainImage(chain,&ri)!=XR_SUCCESS) { Fail("midpoint release"); return false; }
+        SetPose(first.sample,s);
+        return true;
+    }
+    void Report(bool real, bool generated, XrDuration delay) {
+        if (!mode) return;
+        if (real) {
+            ++acceptedReal; LARGE_INTEGER t{}; QueryPerformanceCounter(&t);
+            latencySum+=QpcMs(t.QuadPart-captureQpc); predictionDelaySum+=delay/1e6;
+        }
+        if (generated) ++acceptedGenerated;
+        const auto now=GetTickCount64();
+        if (!reportStart) reportStart=now;
+        if (now-reportStart<3000) return;
+        double seconds=(now-reportStart)/1000.;
+        LOG("Stereo FG: %.1f real renders/s, XR accepted %u real + %u generated in %.2fs; "
+            "real capture to xrEndFrame return %.2f ms, extra predicted display delay %.2f ms; "
+            "stereo midpoint GPU %.2f ms (%u samples)",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
+            latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples);
+        rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
+        latencySum=predictionDelaySum=gpuSum=0; reportStart=now;
+    }
+};
+StereoFrameGenerator g_stereoFg;
+std::atomic<uint64_t> g_fgEyeSerial[2]{};

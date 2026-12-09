@@ -2057,6 +2057,11 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, legacyReclaimerDlssQuality);
             continue;
         }
+        if (!strcmp(key, "reclaimer_frame_generation"))
+        {
+            g_config.reclaimer_frame_generation = std::clamp(atoi(val), 0, 2);
+            continue;
+        }
         if (!strcmp(key, "reclaimer_dlss_upscaler"))
         {
             g_config.reclaimer_dlss_upscaler = std::clamp(atoi(val), dlss::kUpscalerOff, dlss::kUpscalerMax);
@@ -3925,6 +3930,7 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "reclaimer_frame_generation = %d\n", g_config.reclaimer_frame_generation);
     fprintf(f, "reclaimer_dlss_upscaler = %d\nreclaimer_dlss_mode = %d\nreclaimer_dlss_limit_output = %d\n",
             g_config.reclaimer_dlss_upscaler, g_config.reclaimer_dlss_mode, g_config.reclaimer_dlss_limit_output);
     fprintf(f, "desktop_capture_crosshair = %d\n", g_config.desktop_capture_crosshair ? 1 : 0);

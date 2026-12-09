@@ -1606,6 +1606,7 @@ struct Config
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
     bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
     int reclaimer_dlss_upscaler = 0;
+    int reclaimer_frame_generation = 0; // Off, native 2x, held-out quality measurement.
     int reclaimer_dlss_mode = 1;
     bool reclaimer_dlss_limit_output = true;
     bool desktop_capture_crosshair = true;

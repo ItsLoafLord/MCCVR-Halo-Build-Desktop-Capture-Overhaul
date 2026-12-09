@@ -3923,6 +3923,12 @@ namespace
         int& upscaler = reclaimer ? g_config.reclaimer_dlss_upscaler : g_config.upscaler;
         int& quality = reclaimer ? g_config.reclaimer_dlss_mode : g_config.dlss_mode;
         changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
+        if (reclaimer) {
+            changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
+                             "Off\0Native 2x (prototype)\0Measure midpoint quality\0");
+            if (g_config.reclaimer_frame_generation) ImGui::TextWrapped(
+                "Requires Upscaler Off and Halo 3 stereo gameplay. Results appear under Stereo FG in HaloMCCVR.log.");
+        }
         if (upscaler == dlss::kUpscalerDlss)
         {
             changed |= Combo("DLSS quality", &quality, "DLAA\0Quality\0Balanced\0Performance\0Ultra Performance\0");
