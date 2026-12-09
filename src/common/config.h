@@ -25,6 +25,7 @@ inline constexpr unsigned kVehicleModelTrimCapacity=128;
 // launcher and the config clamp read these so the two can never disagree.
 inline constexpr int kNativeRenderWidth = 2912;
 inline constexpr int kNativeRenderHeight = 2100;
+inline constexpr float kDefaultScopedRecoilStrength = 0.25f;
 inline constexpr float kResolutionScaleMin = 0.35f;
 inline constexpr float kPhysicalMeleeSpeedMin = 0.3f;
 inline constexpr float kPhysicalMeleeSpeedMax = 10.0f;
@@ -1445,6 +1446,7 @@ struct Config
     // and Project Reclaimer. Drives only visible first-person weapon & hand
     // placement; never modifies HMD view, bullet rays, or projectile physics.
     bool visual_weapon_recoil = true;
+    float scoped_visual_recoil_strength = kDefaultScopedRecoilStrength; // independent strength while zoomed
     float visual_weapon_recoil_strength = 1.0f; // 0.0..2.0 (1.0 = 100%)
 
     // Push the whole arms+gun assembly along the controller's forward axis,

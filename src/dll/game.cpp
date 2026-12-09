@@ -14326,6 +14326,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if(!ComputeScopeCameraPose(controllerBasis,cameraOrigin,
                                    bulletForward,pose))
             return false;
+        Game_ApplyScopeVisualRecoil(pose.forward, pose.up);
         memcpy(camera,saved,0x90);
         memcpy(camera+0x00,pose.position,sizeof(pose.position));
         memcpy(camera+0x0C,pose.forward,sizeof(pose.forward));
@@ -14488,6 +14489,8 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         out.tanY = pictureShape ? out.tanX * nativeY / nativeX : out.tanX / kAimFrameAspect;
         memcpy(out.forward, forward, sizeof(forward));
         memcpy(out.up, up, sizeof(up));
+        if (zoomed)
+            Game_ApplyScopeVisualRecoil(out.forward, out.up);
         out.level = s.level;
         const float trueDeg = 2.0f * atanf(out.tanX) * 57.29578f;
         const float eased = s.t * s.t * (3.0f - 2.0f * s.t);
@@ -54848,6 +54851,24 @@ namespace
         return false;
     }
 }
+void Game_ApplyScopeVisualRecoil(float forward[3], float up[3]) noexcept
+{
+    visual_weapon_recoil::VisualRecoilOffset kick{};
+    if (g_config.scoped_visual_recoil_strength <= 0.0f || !VR_GetVisualRecoil(0, kick))
+        return;
+    // Use the same Halo-space axes and signs as the weapon mesh. Both stereo
+    // eyes are derived from this single kicked centre before convergence.
+    const float basis[9]{forward[0], forward[1], forward[2],
+        up[1]*forward[2] - up[2]*forward[1], up[2]*forward[0] - up[0]*forward[2],
+        up[0]*forward[1] - up[1]*forward[0], up[0], up[1], up[2]};
+    constexpr float radians = 0.0174532925f;
+    float rotation[9], result[9];
+    BasisFromAngles(-kick.yawDeg*radians, kick.pitchDeg*radians, -kick.rollDeg*radians, rotation);
+    MultiplyBases(basis, rotation, result);
+    memcpy(forward, result, 3*sizeof(float));
+    memcpy(up, result+6, 3*sizeof(float));
+}
+
 bool Game_AimFrameZoomOwnsZoom()
 {
     if (!g_config.aim_frame_zoom || !g_enabled.load())

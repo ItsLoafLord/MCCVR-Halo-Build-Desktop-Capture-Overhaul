@@ -106,6 +106,7 @@ int main()
     g_config.horizontal_body_lock = true;
     g_config.visual_weapon_recoil = false;
     g_config.visual_weapon_recoil_strength = 1.45f;
+    g_config.scoped_visual_recoil_strength = 0.35f;
     ConfigSave();
 
     g_unknownKeys.clear();
@@ -179,6 +180,8 @@ int main()
     Check(!g_config.visual_weapon_recoil, "visual_weapon_recoil is remembered");
     Check(g_config.visual_weapon_recoil_strength > 1.44f && g_config.visual_weapon_recoil_strength < 1.46f,
           "visual_weapon_recoil_strength is remembered");
+    Check(g_config.scoped_visual_recoil_strength > 0.34f && g_config.scoped_visual_recoil_strength < 0.36f,
+          "scoped visual recoil strength is remembered independently");
 
     // A pre-version-1 file keeps each saved adjustment relative to the old -0.063 m default,
     // including explicit title overrides; nothing is written on load; later edits survive.
@@ -189,6 +192,8 @@ int main()
         std::fputs("left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n",legacy);
         std::fclose(legacy);
         ConfigLoad(path);
+        Check(g_config.scoped_visual_recoil_strength == kDefaultScopedRecoilStrength,
+              "existing config gets default scope recoil when the key is absent");
         const auto closeTo=[](float a,float b){return std::fabs(a-b)<.0001f;};
         Check(closeTo(g_config.left_hand_forward_m,.12f+.063f),"legacy shared offset keeps its adjustment");
         int titleOverride=0,seeded=0;

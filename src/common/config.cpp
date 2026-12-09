@@ -543,6 +543,8 @@ static void Clamp()
         : vr_desktop_mirror::kMotionBlurDefault;
     g_config.visual_weapon_recoil_strength = visual_weapon_recoil::ClampStrength(
         g_config.visual_weapon_recoil_strength);
+    g_config.scoped_visual_recoil_strength = visual_weapon_recoil::ClampStrength(
+        g_config.scoped_visual_recoil_strength);
     g_config.hud_size = std::clamp(g_config.hud_size, 0.30f, 1.00f);
     g_config.hud_aspect = std::clamp(g_config.hud_aspect, kHudAspectMin, kHudAspectMax);
     g_config.hud_curvature = std::clamp(g_config.hud_curvature,
@@ -1353,6 +1355,7 @@ void ConfigLoad(const wchar_t* path)
         if(!strcmp(key,"grenade_throw_pitch_bias_deg")) {ParseFloatSetting(key,val,g_config.grenade_throw_pitch_bias_deg);continue;}
         if(!strcmp(key,"visual_weapon_recoil")) {ParseBoolSetting(key,val,g_config.visual_weapon_recoil);continue;}
         if(!strcmp(key,"visual_weapon_recoil_strength")) {ParseFloatSetting(key,val,g_config.visual_weapon_recoil_strength);continue;}
+        if(!strcmp(key,"scoped_visual_recoil_strength")) {ParseFloatSetting(key,val,g_config.scoped_visual_recoil_strength);continue;}
         if(!strcmp(key,"input_preset")) {strncpy_s(g_config.input_preset,val,_TRUNCATE);loadedInputPreset=true;continue;}
         if(!strcmp(key,"trigger_air_equipment")) {g_config.trigger_air_equipment=atoi(val)!=0;continue;}
         if(!strcmp(key,"grip_contextual_trigger")) {g_config.grip_contextual_trigger=atoi(val)!=0;continue;}
@@ -4505,7 +4508,7 @@ void ConfigSave()
             d.grenade_throw_pitch_bias_deg, grenade_throw::kMinPitchBiasDeg, grenade_throw::kMaxPitchBiasDeg);
     fprintf(f, "grenade_throw_swing_cone_deg = %.1f\ngrenade_throw_pitch_bias_deg = %.1f\n\n",
             g_config.grenade_throw_swing_cone_deg, g_config.grenade_throw_pitch_bias_deg);
-    fprintf(f, "# Purely visual VR weapon recoil (F1 > Weapon & Aim). Never affects HMD view or aim.\n");
+    fprintf(f, "# Purely visual VR weapon recoil (F1 > Weapon & Aim). Scoped recoil also tilts the zoom picture.\n");
     fprintf(f, "# (default %d)\n", d.visual_weapon_recoil ? 1 : 0);
     fprintf(f, "visual_weapon_recoil = %d\n", g_config.visual_weapon_recoil ? 1 : 0);
     fprintf(f, "# Visual recoil strength multiplier (default %.2f, range %.1f to %.1f).\n",
@@ -4513,6 +4516,9 @@ void ConfigSave()
             visual_weapon_recoil::kStrengthMax);
     fprintf(f, "visual_weapon_recoil_strength = %.2f\n\n",
             visual_weapon_recoil::ClampStrength(g_config.visual_weapon_recoil_strength));
+    fprintf(f, "# Visual recoil while scoped (default %.2f, 0 disables scoped kick).\n", d.scoped_visual_recoil_strength);
+    fprintf(f, "scoped_visual_recoil_strength = %.2f\n\n",
+            visual_weapon_recoil::ClampStrength(g_config.scoped_visual_recoil_strength));
     fprintf(f, "# Lower the right (weapon) shoulder so the arm doesn't clip your face\n");
     fprintf(f, "# (0 = authored, higher = lower; ~world units).\n");
     fprintf(f, "# (default %.3f, range 0 to 0.3)\n", d.right_shoulder_drop);

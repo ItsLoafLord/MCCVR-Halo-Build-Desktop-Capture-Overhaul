@@ -3014,16 +3014,23 @@ namespace
                 visual_weapon_recoil::ClampStrength(recoilPct * 0.01f);
             changed = true;
         }
+        float scopedPct = g_config.scoped_visual_recoil_strength * 100.0f;
+        if (vr_menu::SliderFloat("Scoped recoil strength", &scopedPct, 0.0f, 200.0f, "%.0f%%"))
+        {
+            g_config.scoped_visual_recoil_strength = visual_weapon_recoil::ClampStrength(scopedPct * 0.01f);
+            changed = true;
+        }
         if (ImGui::SmallButton("Reset visual recoil"))
         {
             g_config.visual_weapon_recoil = true;
             g_config.visual_weapon_recoil_strength = visual_weapon_recoil::kStrengthDefault;
+            g_config.scoped_visual_recoil_strength = kDefaultScopedRecoilStrength;
             changed = true;
         }
         ImGui::EndDisabled();
         ImGui::TextDisabled("Adds physical kickback and muzzle rise to the visible weapon and hands when firing "
-                            "across all 6 Halo titles and Project Reclaimer. Purely visual - never affects "
-                            "the headset view, aiming ray, or bullet trajectory.");
+                            "across all 6 Halo titles and Project Reclaimer. Scoped recoil also kicks the zoom "
+                            "picture when firing. Set it to 0% for a steady scope.");
         }
         ImGui::Spacing();
         {

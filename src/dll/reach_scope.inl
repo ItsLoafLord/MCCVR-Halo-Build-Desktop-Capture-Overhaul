@@ -22,6 +22,7 @@ bool ReachPrepareScopeBody(ReachOwnerScope& frame,unsigned char* headDerived,
     ScopeCameraPose pose{};
     if(!ControllerWorldPoseEx(false,basis,seat,scale)||!VR_GetScopeRenderAspect(aspect)||
         !ComputeScopeCameraPose(basis,reinterpret_cast<const float*>(frame.headCenter),direction,pose))return false;
+    Game_ApplyScopeVisualRecoil(pose.forward, pose.up);
     const auto lens=ComputeScopeProjectionTangents(VR_GetScopeZoom(),aspect);
     ReachScopeFrame scope{};
     memcpy(scope.compact,frame.headCenter,sizeof(scope.compact));

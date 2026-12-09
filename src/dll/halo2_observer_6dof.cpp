@@ -7636,6 +7636,7 @@ bool Halo2Observer6Dof_BuildScopeCamera(Halo2CameraBasis& camera) noexcept
     memcpy(basis,primary.forward,12);memcpy(basis+6,primary.up,12);
     ScopeCameraPose pose{};
     if(!ComputeScopeCameraPose(basis,origin,direction,pose))return false;
+    Game_ApplyScopeVisualRecoil(pose.forward, pose.up);
     camera=p.stock;memcpy(camera.position,pose.position,12);memcpy(camera.forward,pose.forward,12);
     memcpy(camera.up,pose.up,12);return Halo2ValidateCameraBasis(camera);
 }

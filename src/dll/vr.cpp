@@ -12986,8 +12986,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
 
         const bool supported = VR_IsTwoHandAiming();
-        const float strength = visual_weapon_recoil::ClampStrength(
-            g_config.visual_weapon_recoil_strength);
+        int zoomLevel = -1;
+        const bool scoped = VR_IsScopeActive() || (Game_ReadZoomLevel(zoomLevel) && zoomLevel >= 0);
+        const float strength = visual_weapon_recoil::ClampStrength(scoped
+            ? g_config.scoped_visual_recoil_strength : g_config.visual_weapon_recoil_strength);
         const uint64_t now = GetTickCount64();
         const bool hasNative =
             g_visualRecoilNativeTitle.load(std::memory_order_acquire) ==

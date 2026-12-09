@@ -120,6 +120,8 @@ bool Game_IsStereoGeometryOnlyBringup();
 // engine writes for such a title.
 bool Game_UsesTitleOwnedHeadTracking();
 bool Game_IsCameraOnlyBringup(); // private ODST camera core; no gameplay features
+// Applies the prepared primary weapon kick only to a renderer-owned zoom camera.
+void Game_ApplyScopeVisualRecoil(float forward[3], float up[3]) noexcept;
 bool Game_HasScopeRenderer(); // optional title-local zoom view is available
 // Aim Frame Zoom has the zoom button in the active title (with aim_frame_zoom on, where the title can read the game's
 // zoom level and draw the frame): it reaches the game, and the gun-mounted lens is not offered.

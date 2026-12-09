@@ -36,6 +36,7 @@ void RenderOdstScopeBody(void* view)
         !ComputeScopeCameraPose(basis,reinterpret_cast<const float*>(camera+layout.compactPosition),direction,pose)||
         !VR_GetScopeRenderAspect(aspect))
     {g_odstScopeSkipped.fetch_add(1,std::memory_order_relaxed);return;}
+    Game_ApplyScopeVisualRecoil(pose.forward, pose.up);
     const auto tangents=ComputeScopeProjectionTangents(VR_GetScopeZoom(),aspect);
     OdstHalo3FovMatch fov{};
     if(!ComputeOdstHalo3FovMatch(atanf(tangents.horizontal),atanf(tangents.vertical),fov))

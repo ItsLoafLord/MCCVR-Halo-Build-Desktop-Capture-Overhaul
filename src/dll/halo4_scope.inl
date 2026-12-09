@@ -32,6 +32,7 @@ void Halo4RenderScopeBody(uintptr_t element,uintptr_t view,uint32_t window,
     ScopeCameraPose pose{};float aspect=1;
     if(!ComputeScopeCameraPose(controller.basis,scopeOrigin,scopeForward,pose)||
         !VR_GetScopeRenderAspect(aspect))return;
+    Game_ApplyScopeVisualRecoil(pose.forward, pose.up);
     const auto lens=ComputeScopeProjectionTangents(VR_GetScopeZoom(),aspect);
     const float fov=atanf(lens.vertical)/calibration.gain;
     if(!std::isfinite(fov)||fov<=.001f||fov>=3.14159f)return;
