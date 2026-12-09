@@ -27,13 +27,20 @@ float3 midpoint(int2 p, int2 origin, uint eye, int2 last) {
     float3 prior = readEye(older,p,eye,last);
     int2 seed = int2(0,0);
     float best = luma(abs(prior-recent));
+    float3 sum=0;
+    float weights=0;
     [unroll] for (int corner=0; corner<4; ++corner) {
         float wx = (corner & 1) ? f.x : 1-f.x;
         float wy = (corner & 2) ? f.y : 1-f.y;
         int2 d = shifts[corner];
         float3 a = readEye(older,p-d,eye,last);
         float3 b = readEye(newer,p+d,eye,last);
-        float score = luma(abs(a-b)) * (2-wx*wy);
+        float mismatch=luma(abs(a-b));
+        float confidence=1/(1+100*mismatch*mismatch);
+        float weight=wx*wy*confidence*confidence;
+        sum+=weight*(a+b)*.5;
+        weights+=weight;
+        float score = mismatch * (2-wx*wy);
         if (score < best) { best=score; seed=d; }
     }
     int2 x=int2(1,0), y=int2(0,1);
@@ -60,8 +67,16 @@ float3 midpoint(int2 p, int2 origin, uint eye, int2 last) {
         crossError+=luma(abs(readEye(older,p-flow+offset,eye,last)
                            -readEye(newer,p+flow+offset,eye,last)));
     }
-    float reject=smoothstep(.025,.10,max(residual,.25*crossError));
-    return lerp(.5*(a+b),recent,reject);
+    float error=max(residual,.25*crossError);
+    // Preserve an exact local correspondence. With ambiguous motion, pool
+    // the refined result with neighbouring estimates instead of snapping
+    // from one motion vector to another at a player or scenery edge.
+    float3 refined=.5*(a+b);
+    float trust=1/(1+1600*error*error);
+    sum+=trust*refined;
+    weights+=trust;
+    float3 pooled=lerp(recent,sum/max(weights,1e-6),smoothstep(.025,.275,weights));
+    return lerp(refined,pooled,smoothstep(0,.012,error));
 }
 [numthreads(8,8,1)]
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
