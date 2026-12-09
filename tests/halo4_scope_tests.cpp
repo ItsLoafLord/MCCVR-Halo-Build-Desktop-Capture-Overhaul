@@ -65,6 +65,14 @@ static bool Halo4RestoreMonoCamera(const Halo4SetupArgs&,const unsigned char* or
 {++restores;memcpy(observer,original,sizeof(observer));Phase();return restoreOk;}
 static auto g_halo4OrigSetup=&Setup;
 static auto g_halo4OrigWrapper=&Draw;
+// No live headset impulse in the standalone scope fixture. Keep the
+// unmodified basis checks and verify that the lens visits the recoil hook.
+static unsigned scopeRecoilCalls=0;
+static void Game_ApplyScopeVisualRecoil(float forward[3], float up[3]) noexcept
+{
+    Check(forward && up && forward!=up,"scope supplies independent camera axes");
+    ++scopeRecoilCalls;
+}
 #include "../src/dll/halo4_scope.inl"
 static void Reset()
 {
@@ -112,5 +120,6 @@ int main()
     expectForward[0]=0;expectForward[1]=1;expectForward[2]=0;
     Run();Check(draws==1,"a converged lens turns with the ray");
     convergedForward[0]=1;convergedForward[1]=0;convergedForward[2]=0;
+    Check(scopeRecoilCalls>0,"valid scope passes through visual recoil");
     printf("Halo 4 scope: %u checks passed\n",checks);
 }

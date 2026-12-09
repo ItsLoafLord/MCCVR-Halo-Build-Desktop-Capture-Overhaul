@@ -66,6 +66,14 @@ static bool ReachCallPlayerViewWithEyeScopedSuppressions(uintptr_t pv)
 }
 static bool VR_ReachCopyScope(ReachVrRenderAccess&){Phase();++copies;image=true;return true;}
 #define LOG(...) (++logs)
+// No live headset impulse in the standalone scope fixture. Keep the
+// unmodified basis checks and verify that the lens visits the recoil hook.
+static unsigned scopeRecoilCalls=0;
+static void Game_ApplyScopeVisualRecoil(float forward[3], float up[3]) noexcept
+{
+    Check(forward && up && forward!=up,"scope supplies independent camera axes");
+    ++scopeRecoilCalls;
+}
 #include "../src/dll/reach_scope.inl"
 #undef LOG
 static void Reset()
@@ -135,5 +143,6 @@ int main()
     {const float radians=degrees*.0174532925f;ScopeCameraPose pose{};pose.forward[0]=cosf(radians);pose.forward[1]=sinf(radians);pose.up[2]=1;
     ScopeProjectionTangents head{1,.7f};Check(ExpandScopeCullTangents(f,u,pose,{.1f,.1f},head),"visible scope fits shared hemisphere");
     Check(head.horizontal>=1&&head.vertical>=.7f,"scope union never narrows head visibility");}
+    Check(scopeRecoilCalls>0,"valid scope passes through visual recoil");
     std::printf("Reach scope: %u checks passed\n",checks);
 }

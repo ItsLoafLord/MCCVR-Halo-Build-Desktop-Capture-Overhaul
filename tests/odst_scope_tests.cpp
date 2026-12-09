@@ -84,6 +84,14 @@ static void Draw(void* input)
     Phase();
 }
 #define LOG(...) (++logs)
+// No live headset impulse in the standalone scope fixture. Keep the
+// unmodified basis checks and verify that the lens visits the recoil hook.
+static unsigned scopeRecoilCalls=0;
+static void Game_ApplyScopeVisualRecoil(float forward[3], float up[3]) noexcept
+{
+    Check(forward && up && forward!=up,"scope supplies independent camera axes");
+    ++scopeRecoilCalls;
+}
 #include "../src/dll/odst_scope.inl"
 #undef LOG
 static void Reset()
@@ -129,5 +137,6 @@ int main()
     ReportOdstScope();Check(logs==2,"fault details and the pass's account emitted only by worker report");
     ReportOdstScope();Check(logs==3,"a pass that went quiet is reported once");
     ReportOdstScope();Check(logs==3,"an unchanged pass is not reported again");
+    Check(scopeRecoilCalls>0,"valid scope passes through visual recoil");
     std::printf("PASS: %u production ODST scope checks (native renderer stubbed)\n",checks);
 }
