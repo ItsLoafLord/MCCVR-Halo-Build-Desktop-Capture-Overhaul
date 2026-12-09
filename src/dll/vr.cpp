@@ -230,6 +230,7 @@ namespace
     // Read-only runtime rate, distinct from the predicted application period.
     PFN_xrGetDisplayRefreshRateFB g_readPanelRate=nullptr;
     StereoRateWindow g_gameplayRates{};
+    stereo_fg::ViewHistory g_fgViewHistory{};
     int g_lastRequestedFg=-1;
     GameTitle g_lastFgTitle=GameTitle::None;
     bool g_refreshRateExtEnabled = false;
@@ -17166,6 +17167,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         g_panelRefreshHz.store(0.0f);
         g_gameplayRates={};
         g_lastRequestedFg=-1;
+        g_fgViewHistory={};
         g_status.lastStereoMode=0;
         if (!g_refreshRateExtEnabled)
         {
@@ -18747,6 +18749,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             return;
         const XrFrameState fs = g_preparedFrame.state;
         bool fgCandidate=false, fgFresh=false, gameplayPair=false;
+        RuntimeMode fgView=RuntimeMode::Unsupported;
         const GameTitle fgTitle=TitleAdapter_GetActiveTitle();
         const int fgRequested=stereo_fg::Selection(g_hostIsProjectReclaimer,
             g_config.mcc_dlssg,g_config.reclaimer_frame_generation);
@@ -18754,6 +18757,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             LOG("Stereo FG selection: %s (%d), %s title %u",stereo_fg::Name(fgRequested),fgRequested,
                 g_hostIsProjectReclaimer ? "Reclaimer" : "MCC",static_cast<unsigned>(fgTitle));
             g_lastFgTitle=fgTitle;
+            g_fgViewHistory={};
             g_stereoFg.Reset();
             g_dlssgFailed=false;
             g_status.dlssgStatus[0]=0;
@@ -19832,12 +19836,22 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 #endif
                         sources.reachExact=reachTitle && reachImages;
                         sources.halo4Exact=halo4Title && halo4Images;
-                        gameplayPair=everyEyeUploaded && !monoFrame && !theaterProjectionAttempted &&
+                        fgView=TitleAdapter_GetRuntimeMode();
+                        const bool playerView=stereo_fg::AllowsView(fgView,fgRequested);
+                        if (playerView && g_fgViewHistory.changed(fgView)) {
+                            // Re-seed both NGX histories on a real frame. Keep the
+                            // allocated feature and swapchain across a seat change.
+                            g_stereoFg.BreakHistory();
+                            g_gameplayRates={};
+                            g_status.lastStereoMode=0;
+                            if (!g_dlssgFailed)
+                                g_status.dlssgStatus[0]=0;
+                        }
+                        gameplayPair=playerView && everyEyeUploaded && !monoFrame && !theaterProjectionAttempted &&
                             !theaterPresentation && !Menu_IsOpen() && !VR_IsPausePresentation() &&
                             g_aimFramePicture.eye.load()<0 && !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
                             fgTitle==TitleAdapter_GetActiveTitle() && stereo_fg::CurrentPair(fgTitle,sources) &&
                             (!g_hostIsProjectReclaimer || (g_hostOwnsRenderSize && fgTitle==GameTitle::Halo3)) &&
-                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
                             g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2;
                         const bool nvidia=fgRequested==stereo_fg::Nvidia;
                         const bool reclaimerNative=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
@@ -19848,7 +19862,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 (nvidia && reclaimerPairReady && reconstructedEyes==2))
                             : stereo_fg::MatchingColor(VR_DlssWantsEyeCamera(),reconstructedEyes,g_config.dlss_debug_view);
                         if (nvidia && !g_dlssgFailed && !Menu_IsOpen() && !pausedPresentation &&
-                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay && monoFrame)
+                            playerView && monoFrame)
                             g_stereoFg.Waiting("mono view is active");
                         if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported || !colorsReady))
                             g_stereoFg.Waiting(!g_fgCopySupported ? "XR runtime declined stereo copies" :
@@ -22315,13 +22329,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 g_gameplayRates={};
             else if (g_gameplayRates.Add(fgRequested,GetTickCount64(),midpointAccepted)) {
                 g_status.lastStereoMode=fgRequested+1;
+                g_status.lastStereoVehicle=fgView==RuntimeMode::Vehicle;
                 g_status.lastRealFps=g_gameplayRates.realFps;
                 g_status.lastGeneratedFps=g_gameplayRates.generatedFps;
                 g_status.lastPanelHz=g_panelRefreshHz.load(std::memory_order_relaxed);
-                LOG("%s stereo: %s, XR accepted %.1f real + %.1f generated per second; panel %.1f Hz, predicted %.1f Hz",
+                LOG("%s stereo: %s, XR accepted %.1f real + %.1f generated per second; panel %.1f Hz, predicted %.1f Hz; view=%s",
                     g_hostIsProjectReclaimer ? "Reclaimer" : "MCC",
                     stereo_fg::Name(fgRequested),g_status.lastRealFps,g_status.lastGeneratedFps,
-                    g_status.lastPanelHz,VR_HeadsetRefreshHz());
+                    g_status.lastPanelHz,VR_HeadsetRefreshHz(),g_status.lastStereoVehicle ? "vehicle" : "on-foot");
             }
         }
         if (g_stereoFg.mode) {

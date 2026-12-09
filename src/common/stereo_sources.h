@@ -1,7 +1,28 @@
 #pragma once
 #include "runtime_types.h"
+#include "stereo_cadence.h"
 
 namespace stereo_fg {
+// Vehicle is a distinct runtime mode even with two fresh, player-controlled
+// world views. The legacy interpolation modes keep their on-foot contract.
+constexpr bool AllowsView(RuntimeMode view, int selection) noexcept {
+    return view == RuntimeMode::Gameplay ||
+        (view == RuntimeMode::Vehicle && (selection == Nvidia || selection == Off));
+}
+
+// Do not blend a first-person endpoint with a seat camera or carry an on-foot
+// rate across entry. F1 and loading screens must retain the last valid readout.
+struct ViewHistory {
+    RuntimeMode previous = RuntimeMode::Unsupported;
+    bool changed(RuntimeMode next) noexcept {
+        if (next != RuntimeMode::Gameplay && next != RuntimeMode::Vehicle)
+            return false;
+        const bool cut = previous != RuntimeMode::Unsupported && previous != next;
+        previous = next;
+        return cut;
+    }
+};
+
 // Each renderer proves that both color images belong to this prepared view
 // differently. Success uploading a texture alone also includes replay frames.
 struct Sources {

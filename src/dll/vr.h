@@ -1323,6 +1323,7 @@ struct VrStatus
     // Zero means no complete gameplay window. Persist the last one while F1 is open.
     char dlssgStatus[192];
     int lastStereoMode; // mode + 1, including Off
+    bool lastStereoVehicle;
     float lastRealFps, lastGeneratedFps, lastPanelHz;
 };
 void VR_GetStatus(VrStatus& out);

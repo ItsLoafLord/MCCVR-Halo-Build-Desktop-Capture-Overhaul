@@ -5,6 +5,22 @@
 #define CHECK(x) do { if (!(x)) { std::printf("failed at %d\n",__LINE__); return 1; } } while(0)
 int main() {
     using namespace stereo_fg;
+    for (int selection : {Off,Adaptive,Validate,Fixed,Nvidia}) {
+        CHECK(AllowsView(RuntimeMode::Gameplay,selection));
+        CHECK(AllowsView(RuntimeMode::Vehicle,selection)==(selection==Off||selection==Nvidia));
+        for (auto view : {RuntimeMode::Paused,RuntimeMode::Cutscene,RuntimeMode::Shell,
+                          RuntimeMode::Loading,RuntimeMode::Dead,RuntimeMode::Turret,RuntimeMode::Unsupported})
+            CHECK(!AllowsView(view,selection));
+    }
+    ViewHistory views;
+    CHECK(!views.changed(RuntimeMode::Gameplay));
+    CHECK(views.changed(RuntimeMode::Vehicle));
+    CHECK(!views.changed(RuntimeMode::Vehicle));
+    CHECK(!views.changed(RuntimeMode::Paused));
+    CHECK(!views.changed(RuntimeMode::Vehicle));
+    CHECK(!views.changed(RuntimeMode::Loading));
+    CHECK(views.changed(RuntimeMode::Gameplay));
+    CHECK(!views.changed(RuntimeMode::Gameplay));
     CHECK(Selection(false,false,Nvidia)==Off);
     CHECK(Selection(false,true,Adaptive)==Nvidia);
     CHECK(Selection(true,true,Off)==Off);

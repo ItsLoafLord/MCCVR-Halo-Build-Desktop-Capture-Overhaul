@@ -3991,7 +3991,7 @@ namespace
             DrawDlssgProfile();
             const int requested = stereo_fg::Selection(reclaimer, g_config.mcc_dlssg, g_config.reclaimer_frame_generation);
             if (requested==stereo_fg::Nvidia) {
-                ImGui::TextWrapped("Experimental stereo gameplay only. Close F1 to play. Works with Upscaler Off or DLSS. At 90 Hz, targets 45 real and 45 generated FPS. Adds latency.");
+                ImGui::TextWrapped("Experimental stereo on foot and in vehicles. Close F1 to play. Works with Upscaler Off or DLSS. Targets equal real and generated FPS. Adds latency.");
                 ImGui::TextWrapped("Uses scene depth, camera motion and NVIDIA optical flow. Moving objects lack engine velocity vectors.");
                 if (g_config.mono_rendering)
                     ImGui::TextWrapped("Mono rendering is selected. DLSS-G requires two fresh eyes. Turn mono off to test.");
@@ -4016,10 +4016,16 @@ namespace
             if (requested==stereo_fg::Nvidia && timing.dlssgStatus[0])
                 ImGui::TextWrapped("%s", timing.dlssgStatus);
             if (timing.lastStereoMode>0) {
-                ImGui::TextWrapped("Last gameplay (%s)   %.1f real + %.1f generated FPS",
+                ImGui::TextWrapped("Last %s (%s)   %.1f real + %.1f generated FPS",
+                    timing.lastStereoVehicle ? "vehicle view" : "on-foot view",
                     stereo_fg::Name(timing.lastStereoMode-1),timing.lastRealFps,timing.lastGeneratedFps);
-                if (timing.lastPanelHz>0)
-                    ImGui::TextDisabled("Headset reported %.1f Hz",timing.lastPanelHz);
+                if (timing.lastPanelHz>0) {
+                    if (timing.lastStereoMode-1 == stereo_fg::Nvidia)
+                        ImGui::TextDisabled("%.1f Hz target   %.1f real + %.1f generated FPS",
+                            timing.lastPanelHz, timing.lastPanelHz*.5f, timing.lastPanelHz*.5f);
+                    else
+                        ImGui::TextDisabled("Headset reported %.1f Hz",timing.lastPanelHz);
+                }
             }
         }
         if (upscaler == dlss::kUpscalerDlss)
