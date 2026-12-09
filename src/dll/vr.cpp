@@ -34,6 +34,7 @@
 #include <dxgi1_5.h>
 #include <d3dcompiler.h>
 #include "stereo_midpoint_shader.h"
+#include "../common/stereo_cadence.h"
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <algorithm>
@@ -344,8 +345,9 @@ namespace
             const float halfHeight = hidden_area_mesh::CenteredSafeHalfHeight(view, 16.0f / 9.0f,
                                                                             vertices, meshIndices);
             LOG("HAM probe: eye %u has %u hidden triangles; centered 16:9 safe half-height %.4f in "
-                "OpenXR tangent space (diagnostic only)",
-                eye, mask.indexCountOutput / 3, halfHeight);
+                "OpenXR tangent space; at most %.3f%% of eye covered (diagnostic only)",
+                eye, mask.indexCountOutput / 3, halfHeight,
+                100.0*hidden_area_mesh::HiddenFractionBound(view, vertices, meshIndices));
         }
     }
 
@@ -19796,6 +19798,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             g_fgEyeSerial[1].load()==g_preparedFrame.serial) {
                             StereoFrameGenerator::Sample sample{};
                             sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
+                            const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
+                            sample.periodMs=panel>0 ? 1000.0/panel : fs.predictedDisplayPeriod/1e6;
                             sample.epoch=g_contactSpaceEpoch.load();
                             sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
                             std::copy_n(projectionViews.data(),2,sample.eye);
@@ -22166,7 +22170,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             g_renderWindowMs.Add(QpcMs(endStart.QuadPart - g_beginFrameQpc.QuadPart));
         const bool fgWorld=fgFresh && std::find(layers.begin(),layers.end(),
             reinterpret_cast<XrCompositionLayerBaseHeader*>(&projection))!=layers.end();
-        if (!fgWorld) g_stereoFg.count=0;
+        if (!fgWorld) g_stereoFg.BreakHistory();
         bool midpointAccepted=false;
         bool endpointAvailable=true;
         if (fgWorld && fgCandidate) {
@@ -22187,7 +22191,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         XrResult r = endpointAvailable ? xrEndFrame(g_session, &ei) : XR_ERROR_RUNTIME_FAILURE;
         if (g_stereoFg.mode) {
             const bool accepted=fgWorld && r==XR_SUCCESS && ei.layerCount!=0;
-            if (!accepted) g_stereoFg.count=0;
+            if (!accepted) g_stereoFg.BreakHistory();
             g_stereoFg.Report(accepted,midpointAccepted,ei.displayTime-fs.predictedDisplayTime);
         }
         if (r != XR_SUCCESS) {

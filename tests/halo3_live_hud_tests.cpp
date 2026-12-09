@@ -10,6 +10,13 @@ int main() {
     struct Point { float x, y; };
     const Point corner[]{{0.7f, 0.7f}, {1, 0.7f}, {1, 1}};
     const uint32_t triangle[]{0, 1, 2};
+    const auto area = [&](const Point (&points)[3]) {
+        return hidden_area_mesh::HiddenFractionBound({-1,1,-1,1}, std::span<const Point>(points), triangle);
+    };
+    assert(std::abs(area(corner)-.01125)<1e-6);
+    const Point flat[]{{0,0},{0,0},{0,0}}, outside[]{{2,2},{3,2},{3,3}};
+    const Point clipped[]{{0,0},{2,0},{0,2}};
+    assert(area(flat)==0 && area(outside)==0 && area(clipped)==.25);
     const float safe = hidden_area_mesh::CenteredSafeHalfHeight(
         {-1, 1, -1, 1}, 1, std::span<const Point>(corner), triangle);
     assert(safe > 0.68f && safe < 0.7f);

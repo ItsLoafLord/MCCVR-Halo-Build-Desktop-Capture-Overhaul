@@ -11,7 +11,7 @@
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
-int RunFixture(bool disocclusion)
+int RunFixture(bool disocclusion, bool betweenSteps=false)
 {
     constexpr unsigned w=99,h=65;
     ComPtr<ID3D11Device> device;
@@ -34,6 +34,14 @@ int RunFixture(bool disocclusion)
                 uint32_t key=(x+(eye ? 4 : -4)*t)*0x85ebca6bu+y*0x9e3779b9u+eye;
                 key=(key^(key>>16))*0x27d4eb2du;
                 UINT colour=key&0xffffffu;
+                if (betweenSteps) {
+                    // The coarse grid has no one-pixel displacement. A curved
+                    // signal distinguishes the midpoint from a simple average.
+                    int z=int(x)+(eye ? t : -t);
+                    unsigned ramp=unsigned(2*z+25);
+                    unsigned curve=unsigned(115+40*std::sin(z*.27));
+                    colour=ramp | (curve<<8) | (ramp<<16);
+                }
                 if (disocclusion) {
                     // A strip becomes visible for the first time. Blending endpoints
                     // here would create a grey ghost; the other eye has reversed contrast.
@@ -50,7 +58,7 @@ int RunFixture(bool disocclusion)
     for(int validation=0;validation<=1;++validation) {
         const D3D_SHADER_MACRO macros[]={{"VALIDATE","1"},{nullptr,nullptr}};
         ComPtr<ID3DBlob> dxbc,errors;
-        HRESULT result=D3DCompile(kOverlappingStereoMidpointCs,sizeof(kOverlappingStereoMidpointCs)-1,"midpoint",
+        HRESULT result=D3DCompile(kStereoOpticalFlowCs,sizeof(kStereoOpticalFlowCs)-1,"midpoint",
             validation ? macros : nullptr,nullptr,"main","cs_5_0",0,0,&dxbc,&errors);
         if(errors) std::fprintf(stderr,"%s",(char*)errors->GetBufferPointer());
         CHECK(SUCCEEDED(result));
@@ -92,5 +100,6 @@ int RunFixture(bool disocclusion)
 int main()
 {
     if (RunFixture(false)) return 1;
-    return RunFixture(true);
+    if (RunFixture(true)) return 1;
+    return RunFixture(false,true);
 }

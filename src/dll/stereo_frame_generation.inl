@@ -7,6 +7,7 @@ struct StereoFrameGenerator
         uint64_t serial{}, epoch{};
         uint32_t generation{};
         XrTime time{};
+        double periodMs{};
         XrCompositionLayerProjectionView eye[2]{};
     };
     struct Frame {
@@ -32,6 +33,12 @@ struct StereoFrameGenerator
     double latencySum{}, predictionDelaySum{}, gpuSum{};
     LONGLONG captureQpc{};
 
+    StereoCadence cadence{};
+    void BreakHistory() {
+        count=0;
+        cadence={};
+        captureQpc=0;
+    }
     void Reset() {
         if (chain) xrDestroySwapchain(chain);
         *this = {};
@@ -46,7 +53,7 @@ struct StereoFrameGenerator
         const bool validate=mode==2;
         const D3D_SHADER_MACRO validation[]={{"VALIDATE","1"},{nullptr,nullptr}};
         Ptr<ID3DBlob> code, message;
-        if (FAILED(D3DCompile(kOverlappingStereoMidpointCs,sizeof(kOverlappingStereoMidpointCs)-1,"stereo midpoint",
+        if (FAILED(D3DCompile(kStereoOpticalFlowCs,sizeof(kStereoOpticalFlowCs)-1,"stereo midpoint",
                 validate ? validation : nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,
                 0,&code,&message))) {
             if (message) LOG("Stereo FG shader: %s",(const char*)message->GetBufferPointer());
@@ -149,11 +156,26 @@ struct StereoFrameGenerator
         if (failed) return false;
         if (mode!=requested || width!=g_stereoW || height!=g_stereoH) {
             Reset();
-            if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
-                !Allocate(requested,g_stereoW,g_stereoH)) { Fail("RGBA8 resources"); return false; }
-            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "2x native interpolation (overlapping motion)",width,height);
+            mode=requested; width=g_stereoW; height=g_stereoH;
+            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "adaptive 2x (optical flow, native cadence check)",width,height);
         }
         Poll();
+        LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+        const double elapsed=captureQpc ? QpcMs(now.QuadPart-captureQpc) : 0;
+        captureQpc=now.QuadPart;
+        ++rendered;
+        if (mode==1 && !cadence.Allow(elapsed,s.periodMs)) {
+            count=0;
+            return false; // no history copies, compute, or extra XR wait
+        }
+        // A fast native session should not even allocate the extra stereo
+        // swapchain, history textures or shader until it needs a midpoint.
+        if (!shader) {
+            if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
+                !Allocate(requested,g_stereoW,g_stereoH)) { Fail("RGBA8 resources"); return false; }
+            QueryPerformanceCounter(&now);
+            captureQpc=now.QuadPart;
+        }
         unsigned slots=mode==2 ? 3 : 2;
         Frame& curr=frames[next];
         Frame& prev=frames[(next+slots-1)%slots];
@@ -162,8 +184,7 @@ struct StereoFrameGenerator
         g_context->CopyResource(curr.image.Get(),image);
         curr.sample=s;
         next=(next+1)%slots; count=std::min(count+1,slots);
-        LARGE_INTEGER now{}; QueryPerformanceCounter(&now); captureQpc=now.QuadPart;
-        ++rendered;
+
         if (count<slots) return false;
         if (mode==2) {
             const auto d1=prev.sample.time-first.sample.time, d2=s.time-prev.sample.time;
@@ -198,7 +219,7 @@ struct StereoFrameGenerator
         return true;
     }
     void Report(bool real, bool generated, XrDuration delay) {
-        if (!mode) return;
+        if (!mode || !captureQpc) return;
         if (real) {
             ++acceptedReal; LARGE_INTEGER t{}; QueryPerformanceCounter(&t);
             latencySum+=QpcMs(t.QuadPart-captureQpc); predictionDelaySum+=delay/1e6;
@@ -210,8 +231,9 @@ struct StereoFrameGenerator
         double seconds=(now-reportStart)/1000.;
         LOG("Stereo FG: %.1f real renders/s, XR accepted %u real + %u generated in %.2fs; "
             "real capture to xrEndFrame return %.2f ms, extra predicted display delay %.2f ms; "
-            "stereo midpoint GPU %.2f ms (%u samples)",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
-            latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples);
+            "stereo midpoint GPU %.2f ms (%u samples); %s",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
+            latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
+            mode==2 ? "validation" : cadence.remaining ? "generating" : "native cadence");
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;
     }

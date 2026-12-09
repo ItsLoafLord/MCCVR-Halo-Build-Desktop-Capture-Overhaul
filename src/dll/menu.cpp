@@ -3932,9 +3932,9 @@ namespace
         changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
         if (reclaimer) {
             changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
-                             "Off\0Native 2x (prototype)\0Measure midpoint quality\0");
+                             "Off\0Adaptive 2x (experimental)\0Measure midpoint quality\0");
             if (g_config.reclaimer_frame_generation) ImGui::TextWrapped(
-                "Requires Upscaler Off and Halo 3 stereo gameplay. Results appear under Stereo FG in HaloMCCVR.log.");
+                "Requires Upscaler Off and Halo 3 stereo gameplay. Adaptive 2x stays native above half refresh. Measure checks optical flow without submitting extra frames. See Stereo FG in HaloMCCVR.log.");
         }
         if (upscaler == dlss::kUpscalerDlss)
         {
@@ -4375,7 +4375,7 @@ namespace
         ImGui::TextDisabled("If turning your head left turns the view right, click Flip yaw.");
 
         ImGui::Spacing();
-        ImGui::TextDisabled("Insert toggles hand aim. Sense sticks move/turn; grips = bumpers,\ntriggers = fire/grenade, stick-click = zoom/crouch, left menu = Start.");
+        ImGui::TextDisabled("Insert restores hand aim. To disable it, press Insert with F1 open.\nSense sticks move/turn; grips = bumpers,\ntriggers = fire/grenade, stick-click = zoom/crouch, left menu = Start.");
 
         ImGui::Spacing();
         ImGui::Separator();

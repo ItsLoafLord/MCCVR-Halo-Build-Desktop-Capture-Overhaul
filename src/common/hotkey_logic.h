@@ -20,6 +20,13 @@
 
 namespace hotkey
 {
+// Insert can always recover tracking. Require the settings panel to be
+// visible before giving up controller steering, including during level loads.
+inline constexpr bool HandAimAfterInsert(bool enabled, bool settingsOpen) noexcept
+{
+    return !enabled || !settingsOpen;
+}
+
 struct Modifiers
 {
     bool ctrl = false, alt = false, win = false;

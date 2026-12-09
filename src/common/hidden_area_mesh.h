@@ -23,6 +23,56 @@ bool Valid(std::span<const Point> points, std::span<const uint32_t> indices)
         });
 }
 
+// Sum the areas inside the actual eye rectangle. This is an upper bound
+// when triangles overlap. A degenerate placeholder has no usable coverage.
+template<class Point>
+double HiddenFractionBound(Rect view, std::span<const Point> points,
+                           std::span<const uint32_t> indices)
+{
+    if (!(view.right > view.left && view.top > view.bottom) || !Valid(points, indices))
+        return 0;
+    struct XY { double x, y; };
+    double area = 0;
+    for (size_t i = 0; i < indices.size(); i += 3)
+    {
+        XY polygon[8]{}, clipped[8]{};
+        int count = 3;
+        for (int j = 0; j < count; ++j) {
+            const auto& p = points[indices[i+j]];
+            polygon[j] = {p.x, p.y};
+        }
+        // Each half-plane adds at most one vertex to a convex polygon.
+        for (int edge = 0; edge < 4 && count; ++edge) {
+            const auto distance = [&](XY p) {
+                if (edge == 0) return p.x - view.left;
+                if (edge == 1) return view.right - p.x;
+                return edge == 2 ? p.y - view.bottom : view.top - p.y;
+            };
+            int n = 0;
+            XY a = polygon[count-1];
+            for (int j = 0; j < count; ++j) {
+                XY b = polygon[j];
+                double da = distance(a), db = distance(b);
+                if ((da < 0) != (db < 0)) {
+                    double t = da / (da-db);
+                    clipped[n++] = {a.x + t*(b.x-a.x), a.y + t*(b.y-a.y)};
+                }
+                if (db >= 0) clipped[n++] = b;
+                a = b;
+            }
+            std::copy_n(clipped, n, polygon);
+            count = n;
+        }
+        double twice = 0;
+        for (int j = 0; j < count; ++j) {
+            auto a = polygon[j], b = polygon[(j+1)%count];
+            twice += a.x*b.y - a.y*b.x;
+        }
+        area += .5*std::abs(twice);
+    }
+    return std::min(1.0, area/((view.right-view.left)*(view.top-view.bottom)));
+}
+
 // Largest centered rectangle of this aspect which avoids every hidden
 // triangle's bounding box. The bounds deliberately err on the visible side.
 template<class Point>

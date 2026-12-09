@@ -34,6 +34,7 @@
 #include "../common/halo4_runtime_weapon_bounds.h"
 #include "../common/legacy_runtime_weapon_bounds.h"
 #include "menu.h"
+#include "../common/hotkey_logic.h"
 #include "hook_quiescence.h"
 #include "title_image_guard.h"
 #include "native_forward.h"
@@ -1656,7 +1657,7 @@ namespace
     // M3 VR aim: the game's own aim-driven camera forward, captured each frame
     // BEFORE the head-look overwrite. The XInput hook steers the game's aim
     // toward the right controller by comparing this with the controller ray.
-    std::atomic<bool> g_vrAim{true};         // on by default; Insert toggles
+    std::atomic<bool> g_vrAim{true};         // on by default; Insert disables only in settings
     std::atomic<float> g_aimFwdX{1}, g_aimFwdY{0}, g_aimFwdZ{0};
     std::atomic<bool> g_aimSeen{false};
 
@@ -52479,7 +52480,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 "engine's live heading while the loop steers it would apply "
                 "the head's yaw twice. Halo 4 also publishes a Gameplay "
                 "runtime mode for the first time, which is what the shared "
-                "paths gate rumble and head-relative movement on. Insert "
+                "paths gate rumble and head-relative movement on. Insert in F1 settings "
                 "returns aim to C-H4-9's stick yaw + headset pitch; F2 returns "
                  "everything to C-H4-8. The weapon-only 0x28/0x0C selector, "
                  "polyart rejection, Stage3BR framing, RGB/alpha repair, typeless "
@@ -57732,7 +57733,13 @@ void Game_LeanScale(int dir)
 
 void Game_ToggleVrAim()
 {
-    const bool on = !g_vrAim.load();
+    const bool current = g_vrAim.load();
+    const bool on = hotkey::HandAimAfterInsert(current, Menu_IsOpen());
+    if (on == current)
+    {
+        LOG("VR aim remains ON. To disable controller steering, press Insert with F1 settings open.");
+        return;
+    }
     g_vrAim = on;
     LOG("VR aim (right controller steers weapon) %s", on ? "ON" : "OFF");
 }

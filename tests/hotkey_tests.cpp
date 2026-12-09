@@ -23,6 +23,9 @@ void Check(bool ok, const char* what)
 int main()
 {
     using namespace hotkey;
+    Check(HandAimAfterInsert(true, false), "Insert during loading or play keeps steering");
+    Check(!HandAimAfterInsert(true, true), "Insert in settings can disable steering");
+    Check(HandAimAfterInsert(false, false) && HandAimAfterInsert(false, true), "Insert always restores steering");
     const Modifiers none{};
     Modifiers ctrl;  ctrl.ctrl = true;
     Modifiers alt;   alt.alt = true;
