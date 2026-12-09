@@ -1,5 +1,6 @@
 #include "../src/common/dlssg_camera.h"
 #include <cstdio>
+#include <random>
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr,"failed line %d\n",__LINE__); return 1; } } while(0)
 static bool Identity(dlssg::Matrix m) {
     for(int i=0;i<4;++i) for(int j=0;j<4;++j)
@@ -32,5 +33,37 @@ int main() {
     float n=0,f=0;
     CHECK(dlssg::Planes(p,n,f) && std::fabs(n-.1f)<.00001f && f>100);
     p.depthB=0; CHECK(!dlssg::Planes(p,n,f));
+    // Compare NGX clip matrices against the independent CPU reference of
+    // the motion shader at the headset resolution using both depth conventions.
+    {
+        std::mt19937 randomEngine(12);
+        auto num=[&](){return std::uniform_real_distribution<float>(-1,1)(randomEngine);};
+        float worst=0;
+        for(int i=0;i<20000;i++){
+           auto camera=[&](){
+               dlss::CameraSample c{}; c.valid=true;
+               float a=num()*.1f;
+               c.right[0]=c.forward[2]=cosf(a); c.up[1]=1;
+               c.right[2]=-sinf(a); c.forward[0]=sinf(a);
+               c.position[0]=num()*.1f; c.position[1]=num()*.1f; c.position[2]=num()*.1f;
+               auto& p=c.projection;p.valid=true;p.depthInverted=i%2;
+               p.depthA=i%2?-.0000008f:1.0002f; p.depthB=i%2?.00781f:-.02f;
+               p.tanX=1.37638f; p.tanY=1.42815f;
+               p.centerX=num()*.05f; p.centerY=num()*.05f;
+               return c;
+           };
+           auto c=camera(),b=camera();
+           float z=2.f+1.5f*num(),x=num()*.95f,y=num()*.95f;
+           float uv[4]={x,y,c.projection.depthA+c.projection.depthB/z,1},v[4]{};
+           float mvx,mvy;
+           CHECK(dlss::ReprojectPixel(c,b,.5f*(x+1),.5f*(1-y),uv[2],2112,2304,mvx,mvy));
+           auto m=dlssg::Reproject(c,b);
+           for(int j=0;j<4;j++)for(int k=0;k<4;k++)v[j]+=uv[k]*m.m[k][j];
+           float err=std::max(std::fabs((v[0]/v[3]-x)*1056-mvx),std::fabs((y-v[1]/v[3])*1152-mvy));
+           CHECK(err<.01f);
+           worst=std::max(worst,err);
+        }
+        std::printf("20,000 camera transforms, maximum component error %.6f px\n",worst);
+    }
     std::puts("DLSS-G camera tests passed");
 }

@@ -19773,6 +19773,42 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     keepBlurHistory ? desktopMirrorSourceTime : 0);
                             }
                         }
+                        gameplayPair=g_hostIsProjectReclaimer && everyEyeUploaded && !monoFrame &&
+                            !theaterProjectionAttempted && !theaterPresentation && !Menu_IsOpen() &&
+                            !VR_IsPausePresentation() && g_aimFramePicture.eye.load()<0 &&
+                            !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
+                            TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
+                            g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
+                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
+                            g_fgEyeSerial[1].load()==g_preparedFrame.serial;
+                        const bool nativePair=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
+                            !reclaimerDlss && reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
+                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height);
+                        const bool nvidia=fgRequested==stereo_fg::Nvidia;
+                        if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported ||
+                            (!nativePair && !reclaimerPairReady)))
+                            g_stereoFg.Waiting(!g_fgCopySupported ? "XR runtime declined stereo copies" :
+                                "waiting for both reconstructed eyes or native resolution");
+                        // Keep the separately collected visor out of NVIDIA's
+                        // motion history. The generated slice gets the same visor
+                        // as the real slice, after inference. Legacy modes keep
+                        // their prior sampling point.
+                        auto capturePair=[&] {
+                            if (gameplayPair && g_hostOwnsRenderSize && g_fgCopySupported && fgRequested &&
+                                (nativePair || (nvidia && reclaimerPairReady))) {
+                                StereoFrameGenerator::Sample sample{};
+                                sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
+                                const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
+                                sample.periodMs=panel>0 ? 1000.0/panel : fs.predictedDisplayPeriod/1e6;
+                                sample.epoch=g_contactSpaceEpoch.load();
+                                sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
+                                std::copy_n(projectionViews.data(),2,sample.eye);
+                                fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,fgRequested);
+                                fgFresh=!g_stereoFg.failed;
+                            }
+                        };
+                        if (nvidia) capturePair();
                         if (everyEyeUploaded && !theaterProjectionAttempted && TitleAdapter_GetActiveTitle()==GameTitle::Halo3) {
                             for (uint32_t eye=0;eye<2;++eye) {
                                 const auto& hud=g_captureHudEyes[monoFrame ? monoEye : eye];
@@ -19816,35 +19852,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 }
                             }
                         }
-                        gameplayPair=g_hostIsProjectReclaimer && everyEyeUploaded && !monoFrame &&
-                            !theaterProjectionAttempted && !theaterPresentation && !Menu_IsOpen() &&
-                            !VR_IsPausePresentation() && g_aimFramePicture.eye.load()<0 &&
-                            !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
-                            TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
-                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
-                            g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
-                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
-                            g_fgEyeSerial[1].load()==g_preparedFrame.serial;
-                        const bool nativePair=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
-                            !reclaimerDlss && reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
-                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height);
-                        const bool nvidia=fgRequested==stereo_fg::Nvidia;
-                        if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported ||
-                            (!nativePair && !reclaimerPairReady)))
-                            g_stereoFg.Waiting(!g_fgCopySupported ? "XR runtime declined stereo copies" :
-                                "waiting for both reconstructed eyes or native resolution");
-                        if (gameplayPair && g_hostOwnsRenderSize && g_fgCopySupported && fgRequested &&
-                            (nativePair || (nvidia && reclaimerPairReady))) {
-                            StereoFrameGenerator::Sample sample{};
-                            sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
-                            const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
-                            sample.periodMs=panel>0 ? 1000.0/panel : fs.predictedDisplayPeriod/1e6;
-                            sample.epoch=g_contactSpaceEpoch.load();
-                            sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
-                            std::copy_n(projectionViews.data(),2,sample.eye);
-                            fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,fgRequested);
-                            fgFresh=!g_stereoFg.failed;
-                        }
+                        if (!nvidia) capturePair();
                         const XrResult stereoRelease =
                             xrReleaseSwapchainImage(g_stereoChain, &ri);
                         stereoReleased = exactStereoTransaction

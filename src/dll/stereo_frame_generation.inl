@@ -23,6 +23,7 @@ struct StereoFrameGenerator
     Ptr<ID3D11Query> finished, clock, gpuStart, gpuEnd;
     XrSwapchain chain{XR_NULL_HANDLE};
     std::vector<XrSwapchainImageD3D11KHR> images;
+    std::vector<std::array<Ptr<ID3D11RenderTargetView>,2>> visorTargets;
     XrCompositionLayerProjectionView midpoint[2]{};
     unsigned width{}, height{}, next{}, count{};
     int mode{};
@@ -73,6 +74,7 @@ struct StereoFrameGenerator
     void Reset() {
         if (mode==stereo_fg::Nvidia) dlssg::Stop();
         g_dlssgFailed=false;
+        visorTargets.clear();
         if (chain) xrDestroySwapchain(chain);
         *this = {};
     }
@@ -139,7 +141,21 @@ struct StereoFrameGenerator
         uint32_t n=0;
         if (xrEnumerateSwapchainImages(chain,0,&n,nullptr)!=XR_SUCCESS || !n) return false;
         images.assign(n,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-        return xrEnumerateSwapchainImages(chain,n,&n,reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))==XR_SUCCESS;
+        if (xrEnumerateSwapchainImages(chain,n,&n,reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))!=XR_SUCCESS ||
+            !n || n!=images.size()) return false;
+        if (mode==stereo_fg::Nvidia) {
+            visorTargets.resize(n);
+            D3D11_RENDER_TARGET_VIEW_DESC d{};
+            d.Format=static_cast<DXGI_FORMAT>(g_xrFormat);
+            d.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            d.Texture2DArray.ArraySize=1;
+            for (unsigned i=0;i<n;++i) for (unsigned eye=0;eye<2;++eye) {
+                d.Texture2DArray.FirstArraySlice=eye;
+                if (FAILED(g_device->CreateRenderTargetView(images[i].texture,&d,
+                        visorTargets[i][eye].GetAddressOf()))) return false;
+            }
+        }
+        return true;
     }
     void Poll() {
         if (timing) {
@@ -277,6 +293,8 @@ struct StereoFrameGenerator
         if (mode==stereo_fg::Nvidia) {
             for (unsigned eye=0;eye<2;++eye)
                 g_context->CopySubresourceRegion(images[idx].texture,eye,0,0,0,dlssg::Output(eye),0,nullptr);
+            for (unsigned eye=0;eye<2;++eye)
+                CompositeVisorHud(visorTargets[idx][eye].Get(),g_captureHudEyes[eye]);
         } else g_context->CopyResource(images[idx].texture,output.Get());
         if (xrReleaseSwapchainImage(chain,&ri)!=XR_SUCCESS) { Fail("midpoint release"); return false; }
         SetPose(older,s);
