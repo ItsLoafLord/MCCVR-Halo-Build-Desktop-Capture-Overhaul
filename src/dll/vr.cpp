@@ -2069,6 +2069,7 @@ namespace
     std::atomic<bool> g_waitedStateFailed{false};
     std::atomic<XrResult> g_waitedStateResult{XR_SUCCESS};
     std::atomic<uint64_t> g_waitPacketMisses{0};
+    std::atomic<uint64_t> g_waitStaleWakes{0};
     // A parked wait worker means the game has not reached Present yet. Normal
     // parks are one frame period; this is the threshold above which the player
     // is looking at a frozen reprojected image and thinks the game crashed.
@@ -17961,6 +17962,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         g_waitedStateFailed.store(false, std::memory_order_release);
         g_waitedStateResult.store(XR_SUCCESS, std::memory_order_release);
         g_waitPacketMisses.store(0, std::memory_order_release);
+        g_waitStaleWakes.store(0, std::memory_order_release);
         g_waitFailuresObserved.store(0, std::memory_order_release);
         g_waitEventSignalFailures.store(0, std::memory_order_release);
         g_waitCallSequence.store(0, std::memory_order_release);
@@ -18097,16 +18099,24 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (g_waitThread &&
             !g_waitPipelineFaulted.load(std::memory_order_acquire))
         {
-            // Events are wakeup hints only. Always inspect packet status before
-            // and after waiting so a coalesced or just-missed signal cannot
-            // strand a valid packet while the exact-sequence worker is parked.
-            if (!g_waitedStateValid.load(std::memory_order_acquire) &&
-                !g_waitedStateFailed.load(std::memory_order_acquire))
-            {
-                // Normally already signalled. The timeout is only a bounded
-                // observation point; it never transfers Wait ownership.
-                eventWaitResult = WaitForSingleObject(g_waitReadyEvent, 1000);
-            }
+            // A fast-path claim can leave a signal for the previous packet.
+            // Never reset the event here: that could erase the next wake.
+            const unsigned stale = WaitForFramePacketSignal(
+                [] {
+                    return g_waitedStateValid.load(std::memory_order_acquire) ||
+                           g_waitedStateFailed.load(std::memory_order_acquire) ||
+                           g_waitThreadStop.load(std::memory_order_acquire) ||
+                           g_waitPipelineFaulted.load(std::memory_order_acquire);
+                },
+                [&](uint32_t remainingMs) {
+                    eventWaitResult = WaitForSingleObject(g_waitReadyEvent, remainingMs);
+                    return eventWaitResult == WAIT_OBJECT_0;
+                },
+                [] { return GetTickCount64(); }, 1000);
+            if (stale)
+                g_waitStaleWakes.fetch_add(stale, std::memory_order_relaxed);
+            if (g_waitThreadStop.load(std::memory_order_acquire))
+                return;
             // A successful packet supersedes any stale failure notification.
             if (g_waitedStateValid.exchange(false, std::memory_order_acq_rel))
             {
@@ -22265,15 +22275,18 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (!fgWorld && g_stereoFg.mode) g_stereoFg.BreakHistory();
         bool midpointAccepted=false;
         bool endpointAvailable=true;
+        LARGE_INTEGER midpointEnd{}, endpointBegin{};
         if (fgWorld && fgCandidate) {
             const auto* realViews=projection.views;
             projection.views=g_stereoFg.midpoint;
             midpointAccepted=xrEndFrame(g_session,&ei)==XR_SUCCESS;
+            QueryPerformanceCounter(&midpointEnd);
             g_preparedFrame.begun=false;
             projection.views=realViews;
             // Even a rejected midpoint consumed its Begin. Acquire the next slot for B.
             XrFrameState endpoint{XR_TYPE_FRAME_STATE};
             PrepareNextFrame(&endpoint);
+            QueryPerformanceCounter(&endpointBegin);
             endpointAvailable=endpoint.predictedDisplayTime>0;
             if (endpointAvailable) {
                 ei.displayTime=endpoint.predictedDisplayTime;
@@ -22281,6 +22294,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             }
         }
         XrResult r = endpointAvailable ? xrEndFrame(g_session, &ei) : XR_ERROR_RUNTIME_FAILURE;
+        if (midpointAccepted && r==XR_SUCCESS && ei.layerCount) {
+            LARGE_INTEGER endpointEnd{};
+            QueryPerformanceCounter(&endpointEnd);
+            g_stereoFg.NotePairSubmit(endStart.QuadPart,midpointEnd.QuadPart,
+                                      endpointBegin.QuadPart,endpointEnd.QuadPart);
+        }
         {
             if (!stereoWorld || r!=XR_SUCCESS || !ei.layerCount)
                 g_gameplayRates={};
@@ -24004,7 +24023,8 @@ void VR_BeforePresent(IDXGISwapChain* sc)
             "renderWindow p95 %.2fms; xrEndFrame p95 %.2fms; "
             "DXGI Present p95 %.2fms; wait handoff p95 %.2fms; "
             "prediction error p95 %.3fms; missed=%llu duplicate=%llu "
-            "orderFailures=%llu firstCamera=%.3fms stalls=%llu worstStall=%llums",
+            "orderFailures=%llu firstCamera=%.3fms stalls=%llu worstStall=%llums "
+            "staleWakes=%llu packetMisses=%llu",
             TimingPercentile(g_presentIntervalsMs, 0.95),
             TimingPercentile(g_presentIntervalsMs, 0.99),
             TimingPercentile(g_renderWindowMs, 0.95),
@@ -24019,7 +24039,9 @@ void VR_BeforePresent(IDXGISwapChain* sc)
             static_cast<unsigned long long>(
                 g_frameStalls.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(
-                g_frameStallWorstMs.load(std::memory_order_relaxed)));
+                g_frameStallWorstMs.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_waitStaleWakes.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_waitPacketMisses.load(std::memory_order_relaxed)));
         g_timingLogStartMs = timingNowMs;
     }
 

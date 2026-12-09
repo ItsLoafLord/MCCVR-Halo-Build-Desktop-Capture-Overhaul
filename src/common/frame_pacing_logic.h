@@ -2,6 +2,34 @@
 
 #include <cstdint>
 
+// The packet may have been claimed via the fast path before its auto-reset
+// event was consumed. In particular DLSS-G requests another packet immediately
+// after the midpoint. A stale signal must not send Halo around its render loop
+// again. Keep one timeout budget and leave packet validation/ownership to the
+// caller. waitSignal returns false on either timeout or OS error.
+template<class ReadyOrStopped, class WaitSignal, class Clock>
+inline unsigned WaitForFramePacketSignal(ReadyOrStopped readyOrStopped,
+                                         WaitSignal waitSignal, Clock nowMs,
+                                         uint32_t budgetMs)
+{
+    if (readyOrStopped() || !budgetMs)
+        return 0;
+    const uint64_t start = nowMs();
+    uint32_t remaining = budgetMs;
+    unsigned stale = 0;
+    while (waitSignal(remaining))
+    {
+        if (readyOrStopped())
+            break;
+        ++stale;
+        const uint64_t elapsed = nowMs() - start;
+        if (elapsed >= budgetMs)
+            break;
+        remaining = budgetMs - static_cast<uint32_t>(elapsed);
+    }
+    return stale;
+}
+
 // OpenXR may vary predictedDisplayPeriod by a few nanoseconds without changing
 // cadence. Treat only a relative change larger than five percent as a pacing
 // transition. This is deliberately expressed as a ratio: no headset refresh

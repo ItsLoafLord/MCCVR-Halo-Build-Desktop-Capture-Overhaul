@@ -61,9 +61,13 @@ int main() {
     float n=0,f=0;
     CHECK(dlssg::Planes(p,n,f) && std::fabs(n-.1f)<.00001f && f>100);
     p.depthB=0; CHECK(!dlssg::Planes(p,n,f));
-    // Compare NGX clip matrices against the independent CPU reference of
-    // the motion shader at the headset resolution using both depth conventions.
+    // Compare both pixel and NGX-normalized motion against the independent
+    // clip transform. Exercise native and reduced depth with both depth conventions.
+    for (unsigned height : {2304u, 1836u})
     {
+        constexpr unsigned width = 2112;
+        float scale[2]{};
+        dlssg::SetMotionScale(scale,width,height);
         std::mt19937 randomEngine(12);
         auto num=[&](){return std::uniform_real_distribution<float>(-1,1)(randomEngine);};
         float worst=0;
@@ -84,14 +88,17 @@ int main() {
            float z=2.f+1.5f*num(),x=num()*.95f,y=num()*.95f;
            float uv[4]={x,y,c.projection.depthA+c.projection.depthB/z,1},v[4]{};
            float mvx,mvy;
-           CHECK(dlss::ReprojectPixel(c,b,.5f*(x+1),.5f*(1-y),uv[2],2112,2304,mvx,mvy));
+           CHECK(dlss::ReprojectPixel(c,b,.5f*(x+1),.5f*(1-y),uv[2],width,height,mvx,mvy));
            auto m=dlssg::Reproject(c,b);
            for(int j=0;j<4;j++)for(int k=0;k<4;k++)v[j]+=uv[k]*m.m[k][j];
-           float err=std::max(std::fabs((v[0]/v[3]-x)*1056-mvx),std::fabs((y-v[1]/v[3])*1152-mvy));
+           const float du=(v[0]/v[3]-x)*.5f, dv=(y-v[1]/v[3])*.5f;
+           CHECK(std::fabs(du-mvx*scale[0])<1e-5f);
+           CHECK(std::fabs(dv-mvy*scale[1])<1e-5f);
+           float err=std::max(std::fabs(du*width-mvx),std::fabs(dv*height-mvy));
            CHECK(err<.01f);
            worst=std::max(worst,err);
         }
-        std::printf("20,000 camera transforms, maximum component error %.6f px\n",worst);
+        std::printf("%ux%u: 20,000 camera transforms, maximum component error %.6f px\n",width,height,worst);
     }
     std::puts("DLSS-G camera tests passed");
 }

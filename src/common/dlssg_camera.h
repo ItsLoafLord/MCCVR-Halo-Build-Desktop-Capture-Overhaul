@@ -6,6 +6,14 @@
 // NGX uses row vectors and unjittered clip matrices. Work in a positive
 // forward eye basis, exactly like ps_motion, independent of engine handedness.
 namespace dlssg {
+// ps_motion writes previous minus current in motion-texture pixels. DLSS-G
+// expects a multiplier into UV units, including when depth is lower resolution
+// than the submitted colour. DLSS Super Resolution keeps its pixel convention.
+inline constexpr void SetMotionScale(float (&scale)[2], unsigned width, unsigned height) noexcept {
+    scale[0] = width ? 1.f / width : 0.f;
+    scale[1] = height ? 1.f / height : 0.f;
+}
+
 struct Matrix { float m[4][4]{}; };
 inline Matrix Multiply(const Matrix& a, const Matrix& b) noexcept {
     Matrix result{};

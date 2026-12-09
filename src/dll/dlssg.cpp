@@ -197,7 +197,7 @@ struct Backend {
         o.jitterOffset[1]=-c.jitterNdcY*rh*.5f;
         o.reset=reset; o.depthInverted=c.projection.depthInverted;
         o.cameraMotionIncluded=true;
-        o.mvecScale[0]=o.mvecScale[1]=1.f;
+        SetMotionScale(o.mvecScale,rw,rh);
         o.motionVectorsInvalidValue=-65504.f;
         o.mvecsSubrectSize=o.depthSubrectSize={rw,rh};
         o.backbufferSubrectSize=o.outputInterpSubrectSize={width,height};

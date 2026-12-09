@@ -34,6 +34,10 @@ struct StereoFrameGenerator
     DWORD64 reportStart{};
     unsigned rendered{}, acceptedReal{}, acceptedGenerated{}, gpuSamples{};
     double latencySum{}, predictionDelaySum{}, gpuSum{};
+    struct {
+        double midpointMs{}, prepareMs{}, endpointMs{}, worstPrepareMs{};
+        unsigned count{};
+    } submitTimes;
     LONGLONG captureQpc{};
 
     unsigned renderW{}, renderH{};
@@ -72,6 +76,7 @@ struct StereoFrameGenerator
         reportStart=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=unavailable=uneven=0;
         latencySum=predictionDelaySum=gpuSum=0;
+        submitTimes={};
     }
     void Reset() {
         if (mode==stereo_fg::Nvidia) dlssg::Stop();
@@ -378,6 +383,14 @@ struct StereoFrameGenerator
         if (!ngxPairs++) LOG("NVIDIA DLSS-G: both eyes evaluated and copied to the OpenXR midpoint chain");
         return true;
     }
+    void NotePairSubmit(LONGLONG start, LONGLONG midpointEnd, LONGLONG prepared, LONGLONG end) {
+        const double prepare=QpcMs(prepared-midpointEnd);
+        submitTimes.midpointMs+=QpcMs(midpointEnd-start);
+        submitTimes.prepareMs+=prepare;
+        submitTimes.endpointMs+=QpcMs(end-prepared);
+        submitTimes.worstPrepareMs=std::max(submitTimes.worstPrepareMs,prepare);
+        ++submitTimes.count;
+    }
     void Report(bool real, bool generated, XrDuration delay) {
         if (!mode || !captureQpc) return;
         if (real) {
@@ -397,6 +410,11 @@ struct StereoFrameGenerator
             "stereo midpoint GPU %.2f ms (%u samples); %s; bypassed %u unready, %u uneven",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
             latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
             mode==stereo_fg::Validate ? "validation" : acceptedGenerated ? stereo_fg::Name(mode) : "native cadence",unavailable,uneven);
+        if (const unsigned n=submitTimes.count)
+            LOG("Stereo FG XR: %u pairs, generated End %.2f ms, real Wait+Begin %.2f ms "
+                "(max %.2f), real End %.2f ms",n,submitTimes.midpointMs/n,
+                submitTimes.prepareMs/n,submitTimes.worstPrepareMs,submitTimes.endpointMs/n);
+        submitTimes={};
         unavailable=uneven=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;
