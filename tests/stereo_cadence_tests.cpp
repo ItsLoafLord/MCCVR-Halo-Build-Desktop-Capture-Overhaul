@@ -1,8 +1,43 @@
 #include <initializer_list>
+#include "../src/common/stereo_sources.h"
 #include "../src/common/stereo_cadence.h"
 #include <cstdio>
 #define CHECK(x) do { if (!(x)) { std::printf("failed at %d\n",__LINE__); return 1; } } while(0)
 int main() {
+    using namespace stereo_fg;
+    CHECK(Selection(false,false,Nvidia)==Off);
+    CHECK(Selection(false,true,Adaptive)==Nvidia);
+    CHECK(Selection(true,true,Off)==Off);
+    CHECK(Selection(true,false,Nvidia)==Nvidia);
+    CHECK(Selection(true,false,Fixed)==Fixed);
+    CHECK(Selection(true,true,100)==Off);
+    CHECK(MatchingColor(false,0,false) && MatchingColor(true,2,false));
+    CHECK(!MatchingColor(true,1,false) && !MatchingColor(false,1,false));
+    CHECK(!MatchingColor(true,0,false) && !MatchingColor(true,2,true));
+    Sources sources{12,12,12,12,true,true,true};
+    CHECK(!CurrentPair(GameTitle::Unknown,sources) && !CurrentPair(GameTitle::None,sources));
+    for (GameTitle title:{GameTitle::HaloCE,GameTitle::Halo2,GameTitle::Halo3,GameTitle::Halo3ODST,
+                          GameTitle::HaloReach,GameTitle::Halo4}) {
+        CHECK(CurrentPair(title,sources));
+        auto stale=sources;
+        switch (title) {
+        case GameTitle::HaloCE: --stale.ceSerial; break;
+        case GameTitle::Halo2: stale.halo2Exact=false; break;
+        case GameTitle::HaloReach: stale.reachExact=false; break;
+        case GameTitle::Halo4: stale.halo4Exact=false; break;
+        default: --stale.rightRaster; break;
+        }
+        CHECK(!CurrentPair(title,stale));
+        stale=sources; stale.serial=0;
+        CHECK(!CurrentPair(title,stale));
+        const bool ce=title==GameTitle::HaloCE;
+        CHECK(CurrentGeometry(title,12,12,true,true,false,!ce,ce));
+        CHECK(!CurrentGeometry(title,12,11,true,true,false,!ce,ce));
+        CHECK(!CurrentGeometry(title,12,12,false,true,false,!ce,ce));
+        CHECK(!CurrentGeometry(title,12,12,true,false,false,!ce,ce));
+        CHECK(!CurrentGeometry(title,12,12,true,true,false,ce,!ce));
+        CHECK(!CurrentGeometry(title,12,12,true,true,true,true,false));
+    }
     StereoRateWindow window;
     CHECK(!window.Add(3,0,false));
     for (unsigned i=1;i<=45;++i)

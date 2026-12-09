@@ -1317,7 +1317,7 @@ namespace
             g_config.headset_smoothing = 0.0f;
             changed = true;
         }
-        ImGui::TextDisabled("Raw by default. Try 5%% only for micro-jitter; capped at 10%% for comfort.");
+        ImGui::TextDisabled("Default 3%%. Set 0%% for raw tracking. This filter is separate from desktop smoothing.");
         ImGui::Spacing();
         changed |= ImGui::Checkbox("Halo 2 camera shake##headmotion", &g_config.halo2_camera_shake);
         ImGui::TextDisabled("OFF (default): your view keeps still when you fire or something explodes, as in the "
@@ -3564,6 +3564,8 @@ namespace
         {
         if (SectionHeader("Visor layout##section", ImGuiTreeNodeFlags_None))
         {
+        if (TitleAdapter_GetActiveTitle()!=GameTitle::Halo3)
+            ImGui::TextWrapped("These region controls are saved for Halo 3 and Reclaimer. Other titles keep their own visor layout.");
         changed |= ImGui::Checkbox("Customize visor HUD regions (Halo 3 / Reclaimer)", &g_config.visor_hud_customize);
         if (g_config.visor_hud_customize) {
             static int region=0;
@@ -3931,13 +3933,26 @@ namespace
         int& upscaler = reclaimer ? g_config.reclaimer_dlss_upscaler : g_config.upscaler;
         int& quality = reclaimer ? g_config.reclaimer_dlss_mode : g_config.dlss_mode;
         changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
-        if (reclaimer) {
-            changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
+        {
+            if (reclaimer)
+                changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
                              "Off\0Adaptive 2x (legacy shader)\0Measure legacy shader\0Fixed 2x (legacy shader)\0NVIDIA DLSS Frame Generation 2x\0");
-            if (g_config.reclaimer_frame_generation==stereo_fg::Nvidia) {
-                ImGui::TextWrapped("NVIDIA DLSS-G for Reclaimer Halo 3 stereo. Close F1 to play. Works with Upscaler Off or DLSS. At 90 Hz, targets 45 real and 45 generated FPS. Adds latency.");
+            else
+                changed |= ImGui::Checkbox("NVIDIA DLSS Frame Generation 2x (MCC)", &g_config.mcc_dlssg);
+            const int requested = stereo_fg::Selection(reclaimer, g_config.mcc_dlssg, g_config.reclaimer_frame_generation);
+            if (requested==stereo_fg::Nvidia) {
+                ImGui::TextWrapped("Experimental stereo gameplay only. Close F1 to play. Works with Upscaler Off or DLSS. At 90 Hz, targets 45 real and 45 generated FPS. Adds latency.");
                 ImGui::TextWrapped("Uses scene depth, camera motion and NVIDIA optical flow. Moving objects lack engine velocity vectors.");
-            } else if (g_config.reclaimer_frame_generation) {
+                if (g_config.mono_rendering)
+                    ImGui::TextWrapped("Mono rendering is selected. DLSS-G requires two fresh eyes. Turn mono off to test.");
+                if (g_config.dlss_debug_view) {
+                    ImGui::TextWrapped("The DLSS debug view blocks frame generation.");
+                    if (ImGui::Button("Turn off DLSS debug view")) {
+                        g_config.dlss_debug_view=false;
+                        changed=true;
+                    }
+                }
+            } else if (requested) {
                 ImGui::TextWrapped("Requires Upscaler Off and Halo 3 stereo gameplay. Close F1 to resume.");
                 if (g_config.reclaimer_frame_generation==stereo_fg::Fixed)
                     ImGui::TextWrapped("Fixed 2x requests one generated frame per compatible pair. At 90 Hz this can reduce fresh views to 45 FPS and add latency.");
@@ -3948,7 +3963,7 @@ namespace
             }
             VrStatus timing{};
             VR_GetStatus(timing);
-            if (g_config.reclaimer_frame_generation==stereo_fg::Nvidia && timing.dlssgStatus[0])
+            if (requested==stereo_fg::Nvidia && timing.dlssgStatus[0])
                 ImGui::TextWrapped("%s", timing.dlssgStatus);
             if (timing.lastStereoMode>0) {
                 ImGui::TextWrapped("Last gameplay (%s)   %.1f real + %.1f generated FPS",
@@ -4069,6 +4084,8 @@ namespace
         ImGui::TextDisabled("Brightens/darkens the whole game. 1.0 = the game's own brightness.\n"
                             "Saved separately for each game.");
         changed |= ImGui::Checkbox("Motion blur", &g_config.motion_blur);
+        ImGui::TextDisabled("Game blur control applies to CE Anniversary, Halo 3, ODST and Reach.\n"
+                            "The desktop spectator has its own blur control.");
         ImGui::TextDisabled("Off is the VR standard. In stereo the game's blur is fed the wrong "
                             "previous frame and smears bright edges into repeating echoes.");
         changed |= ImGui::Checkbox("Disable CE Anniversary lens flares",
@@ -4080,7 +4097,8 @@ namespace
         ImGui::TextDisabled("1.00 = full stock draw distance. Lower brings the far plane in toward "
                             "you, culling distant terrain/objects (skybox goes first). Most levels "
                             "only start culling below ~0.25; the lowest settings clip near geometry "
-                            "(hard pop-in) for the most frames. Live, all three games.");
+                            "(hard pop-in) for the most frames. Available in Halo 3, ODST, Reach and Halo 4 "
+                            "when the game exposes its draw-distance variable. CE and Halo 2 keep stock distance.");
         ImGui::Spacing();
         ImGui::Separator();
         }
@@ -4158,6 +4176,8 @@ namespace
         }
         changed |= ImGui::Checkbox("Show crosshair in capture", &g_config.desktop_capture_crosshair);
         changed |= ImGui::Checkbox("Independent 16:9 HUD (Halo 3 / Reclaimer)", &g_config.desktop_capture_hud);
+        if (g_config.desktop_capture_hud && TitleAdapter_GetActiveTitle()!=GameTitle::Halo3)
+            ImGui::TextWrapped("Independent HUD sizing applies to Halo 3 and Reclaimer. Other games use the HUD in the eye image.");
         if (g_config.desktop_capture_hud)
         {
             changed |= vr_menu::SliderFloat("Capture HUD size", &g_config.desktop_capture_hud_scale,
@@ -4205,10 +4225,6 @@ namespace
                 ImGui::SetTooltip("Smooths head rotation in the viewer and eases into and out of turns. "
                                   "Scene transitions reset the filter. Live.");
         }
-        changed |= ImGui::Checkbox("Level horizon (reduce head tilt)", &g_config.desktop_mirror_level_horizon);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Cancels head roll to keep the monitor horizon level within the eye's available margin, "
-                              "without black corners. Live.");
         ImGui::EndDisabled();
         changed |= ImGui::Checkbox("16:9 recording framing", &g_config.desktop_mirror_aspect_16_9);
         if (ImGui::IsItemHovered())

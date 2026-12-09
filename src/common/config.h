@@ -1606,7 +1606,7 @@ struct Config
     float desktop_mirror_fov = 90.0f;          // Horizontal FOV in degrees (50..120, clamped to eye cover)
     float desktop_mirror_vertical_framing_percent = 0.0f; // Positive looks higher within the rendered eye.
     float desktop_mirror_smoothing = 0.0f;     // Camera rotation smoothing strength (0..1; 0 = off)
-    bool desktop_mirror_level_horizon = false; // Counter-rotate head roll within available frustum margin
+    bool mcc_dlssg = false; // NVIDIA 2x for MCC. Independent of Reclaimer and super resolution.
     int reclaimer_dlss_upscaler = 0;
     int reclaimer_frame_generation = 0; // Off, Adaptive 2x, Measure, Fixed 2x, NVIDIA DLSS-G 2x.
     int reclaimer_dlss_mode = 1;

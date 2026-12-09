@@ -1740,6 +1740,17 @@ if(BUILD_TESTING)
         src/common/config.cpp)
     target_compile_definitions(halomccvr_config_player_roundtrip_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     add_test(NAME halomccvr_config_player_roundtrip_tests COMMAND halomccvr_config_player_roundtrip_tests)
+    set(PLAYER_MENU_FIELDS "${HALOMCCVR_GENERATED_DIR}/menu_fields.inc")
+    add_custom_command(OUTPUT "${PLAYER_MENU_FIELDS}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_menu_fields.py" "${PLAYER_MENU_FIELDS}"
+        DEPENDS tests/generate_menu_fields.py src/dll/menu.cpp src/dll/virtual_stock_menu.inl
+                src/dll/two_hand_lab_menu.inl src/dll/menu_controls_diagram.inl
+        VERBATIM)
+    add_executable(menu_settings_roundtrip_tests tests/menu_settings_roundtrip_tests.cpp
+        src/common/config.cpp "${PLAYER_MENU_FIELDS}")
+    target_include_directories(menu_settings_roundtrip_tests PRIVATE "${HALOMCCVR_GENERATED_DIR}")
+    target_compile_definitions(menu_settings_roundtrip_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_test(NAME menu_settings_roundtrip COMMAND menu_settings_roundtrip_tests)
     add_executable(halomccvr_hook_cost_tests tests/hook_cost_tests.cpp)
     add_test(NAME halomccvr_hook_cost_tests COMMAND halomccvr_hook_cost_tests)
     add_executable(halomccvr_host_ui_panel_pixels_tests tests/host_ui_panel_pixels_tests.cpp)

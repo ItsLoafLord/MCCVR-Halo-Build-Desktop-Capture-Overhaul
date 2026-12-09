@@ -35,6 +35,8 @@
 #include <d3dcompiler.h>
 #include "stereo_midpoint_shader.h"
 #include "../common/stereo_cadence.h"
+#include "../common/stereo_sources.h"
+#include "../common/eye_brightness.h"
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <algorithm>
@@ -228,6 +230,7 @@ namespace
     PFN_xrGetDisplayRefreshRateFB g_readPanelRate=nullptr;
     StereoRateWindow g_gameplayRates{};
     int g_lastRequestedFg=-1;
+    GameTitle g_lastFgTitle=GameTitle::None;
     bool g_refreshRateExtEnabled = false;
     // XR_KHR_composition_layer_color_scale_bias: lets one layer's colour and alpha be scaled at composition.
     // The crosshair's opacity and brightness sliders are that scale on the crosshair's own quad: the same
@@ -1492,11 +1495,13 @@ namespace
     ID3D11Texture2D* g_smaaSearchTex = nullptr;
     ID3D11ShaderResourceView* g_smaaSearchSrv = nullptr;
     bool g_smaaInitFailed = false;
-    struct IqParams // matches cbuffer IqParams (b0); 32 bytes
+    struct IqParams // matches cbuffer IqParams (b0)
     {
         float srcW, srcH, dstW, dstH;
         float sharpness, srcIsSrgb, outPerceptual, aaStrength;
+        float eyeBrightness, padding[3];
     };
+    static_assert(sizeof(IqParams)==48);
 
     // Deliberately separate from the eye/menu blitter: scope upload failures
     // cannot poison the proven stereo presentation pipeline.
@@ -3156,6 +3161,8 @@ cbuffer IqParams : register(b0)
     float  srcIsSrgb;    // 1 = sampling srcTex already returns linear
     float  outPerceptual;// 1 = write perceptual (to UNORM); 0 = write linear (to sRGB RTV)
     float  aaStrength;   // 0 = FXAA, 1 = FXAA Strong
+    float  eyeBrightness;
+    float3 iqPadding;
 };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 float3 toLin(float3 c){ return float3(
@@ -3167,8 +3174,15 @@ float3 toSrgb(float3 c){ c=saturate(c); return float3(
     c.g <= 0.0031308 ? c.g*12.92 : 1.055*pow(c.g,1.0/2.4)-0.055,
     c.b <= 0.0031308 ? c.b*12.92 : 1.055*pow(c.b,1.0/2.4)-0.055); }
 float3 srcLinear(float4 s){ return srcIsSrgb > 0.5 ? s.rgb : toLin(s.rgb); }
-float3 encodeOut(float3 lin){ return outPerceptual > 0.5 ? toSrgb(lin) : lin; }
-float3 finishPerceptual(float3 c){ return outPerceptual > 0.5 ? c : toLin(c); }
+float3 encodeOut(float3 lin){
+    lin *= eyeBrightness;
+    return outPerceptual > 0.5 ? toSrgb(lin) : lin;
+}
+float3 finishPerceptual(float3 c){
+    // The direct and fused DLSS sharpening paths skip the initial resolve.
+    if (eyeBrightness != 1.0) return encodeOut(toLin(c));
+    return outPerceptual > 0.5 ? c : toLin(c);
+}
 float lumaP(float3 c){ return dot(c, float3(0.299, 0.587, 0.114)); }
 
 // Keys bicubic with a=-0.75. Catmull-Rom (a=-0.5) was mathematically valid but
@@ -3945,6 +3959,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         }
         g_context->PSSetConstantBuffers(0, 1, &g_iqCb);
 
+        const float eyeBrightness=EyeResolveBrightness(TitleAdapter_GetActiveTitle(),g_config.game_brightness);
         auto pass = [&](ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                          ID3D11ShaderResourceView* in0,
                          ID3D11ShaderResourceView* in1,
@@ -3958,6 +3973,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             p.srcIsSrgb = inIsSrgb;
             p.outPerceptual = outPerceptual ? 1.0f : 0.0f;
             p.aaStrength = fxaaStrong ? 1.0f : 0.0f;
+            // Only the pass reading the original image applies the gain.
+            // AA, sharpening and SMAA intermediates already contain it.
+            p.eyeBrightness = in0==srcSrv ? eyeBrightness : 1.0f;
             g_context->UpdateSubresource(g_iqCb, 0, nullptr, &p, 0, 0);
             g_context->OMSetRenderTargets(1, &out, nullptr);
             D3D11_VIEWPORT vp{0, 0, (float)outW, (float)outH, 0, 1};
@@ -4341,11 +4359,14 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
     // before the other eye or the next frame overwrites it.
     // Unlike the upscaler, DLSS-G also needs geometry when rendering natively.
     // Never let it change the render plan, jitter or sampler settings.
-    std::atomic<bool> g_dlssgFailed{false};
+    std::atomic<bool> g_dlssgFailed{false}, g_fgCopySupported{false};
     bool DlssgWantsGeometry() {
-        return g_hostIsProjectReclaimer && g_hostOwnsRenderSize &&
-            g_config.reclaimer_frame_generation==stereo_fg::Nvidia && !g_dlssgFailed &&
-            TitleAdapter_GetActiveTitle()==GameTitle::Halo3;
+        if (stereo_fg::Selection(g_hostIsProjectReclaimer, g_config.mcc_dlssg,
+                                 g_config.reclaimer_frame_generation)!=stereo_fg::Nvidia ||
+            g_dlssgFailed || !g_fgCopySupported || g_config.dlss_debug_view) return false;
+        const auto title=TitleAdapter_GetActiveTitle();
+        return g_hostIsProjectReclaimer ? g_hostOwnsRenderSize && title==GameTitle::Halo3
+                                        : dlss::TitleHasCameraContract(title);
     }
     bool NeedsEyeGeometry() { return DlssgWantsGeometry() || VR_DlssWantsEyeCamera(); }
     void DlssCaptureEyeDepth(int eye)
@@ -5802,7 +5823,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
     bool TheaterProjectionCanSampleDirectly(
         const D3D11_TEXTURE2D_DESC& sourceDesc) noexcept
     {
-        return g_config.upscale_filter == 0 && g_config.aa_mode == 0 &&
+        return EyeResolveBrightness(TitleAdapter_GetActiveTitle(),g_config.game_brightness)==1.0f &&
+            g_config.upscale_filter == 0 && g_config.aa_mode == 0 &&
             g_config.sharpness <= 0.001f &&
             (sourceDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 &&
             sourceDesc.SampleDesc.Count == 1;
@@ -6497,7 +6519,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 
 #include "stereo_frame_generation.inl"
 
-    bool g_fgCopySupported=false;
     bool CreateStereoArrayChain()
     {
         if (g_viewConfigs.size() != 2)
@@ -6514,10 +6535,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         ci.faceCount = 1;
         ci.arraySize = 2;
         ci.mipCount = 1;
-        if (g_hostIsProjectReclaimer) ci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+        ci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
         XrResult r = xrCreateSwapchain(g_session, &ci, &g_stereoChain);
-        g_fgCopySupported = g_hostIsProjectReclaimer && XR_SUCCEEDED(r);
-        if (g_hostIsProjectReclaimer && XR_FAILED(r)) {
+        g_fgCopySupported = XR_SUCCEEDED(r);
+        if (XR_FAILED(r)) {
             ci.usageFlags &= ~XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
             r = xrCreateSwapchain(g_session, &ci, &g_stereoChain);
             LOG("Stereo FG: runtime declined copy-source usage; normal stereo chain requested");
@@ -18705,9 +18726,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             return;
         const XrFrameState fs = g_preparedFrame.state;
         bool fgCandidate=false, fgFresh=false, gameplayPair=false;
-        const int fgRequested=stereo_fg::Mode(g_config.reclaimer_frame_generation);
-        if (g_hostIsProjectReclaimer && fgRequested!=g_lastRequestedFg) {
-            LOG("Stereo FG selection: %s (%d)",stereo_fg::Name(fgRequested),fgRequested);
+        const GameTitle fgTitle=TitleAdapter_GetActiveTitle();
+        const int fgRequested=stereo_fg::Selection(g_hostIsProjectReclaimer,
+            g_config.mcc_dlssg,g_config.reclaimer_frame_generation);
+        if (fgRequested!=g_lastRequestedFg || fgTitle!=g_lastFgTitle) {
+            LOG("Stereo FG selection: %s (%d), %s title %u",stereo_fg::Name(fgRequested),fgRequested,
+                g_hostIsProjectReclaimer ? "Reclaimer" : "MCC",static_cast<unsigned>(fgTitle));
+            g_lastFgTitle=fgTitle;
             g_stereoFg.Reset();
             g_dlssgFailed=false;
             g_status.dlssgStatus[0]=0;
@@ -18718,7 +18743,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (!fgRequested && (g_stereoFg.mode || g_stereoFg.failed))
             g_stereoFg.Reset();
         HaloCE_SetDlssRequested(TitleAdapter_GetActiveTitle()==GameTitle::HaloCE&&
-            g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable());
+            ((g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable()) || DlssgWantsGeometry()));
         HaloCE_PresentResources(g_device,g_context);
         struct CeLease
         {
@@ -18742,6 +18767,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 auto& state=g_dlssEye[eye];
                 state.published=state.depthValid=depthPair;
                 if(depthPair) {
+                    state.depthSerial=ceLease.pair.key.serial;
                     state.current=ceLease.pair.depthCameras[eye];
                     state.borrowedCeDepth=ceLease.pair.depthViews[eye];
                     state.depthCopyDesc=ceLease.pair.depthDescriptor;
@@ -19569,6 +19595,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                                  g_dlssKicked[1].Ready(g_preparedFrame.serial);
                         }
                         Microsoft::WRL::ComPtr<ID3D11CommandList> accessoryCommands[2];
+                        unsigned reconstructedEyes=0;
                         HRESULT accessoryPairResult=S_FALSE;
                         for (uint32_t targetEye = 0; targetEye < 2; ++targetEye)
                         {
@@ -19713,6 +19740,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     }
                                 }
                             }
+                            if (sourceReconstructed && eyeUploaded) ++reconstructedEyes;
                             everyEyeUploaded = everyEyeUploaded && eyeUploaded;
                             if (reachTitle)
                                 everyReachEyeUploaded =
@@ -19773,36 +19801,52 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     keepBlurHistory ? desktopMirrorSourceTime : 0);
                             }
                         }
-                        gameplayPair=g_hostIsProjectReclaimer && everyEyeUploaded && !monoFrame &&
-                            !theaterProjectionAttempted && !theaterPresentation && !Menu_IsOpen() &&
-                            !VR_IsPausePresentation() && g_aimFramePicture.eye.load()<0 &&
-                            !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
-                            TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+                        stereo_fg::Sources sources{};
+                        sources.serial=g_preparedFrame.serial;
+                        sources.ceSerial=ceImages ? ceLease.pair.key.serial : 0;
+                        sources.leftRaster=g_fgEyeSerial[0].load();
+                        sources.rightRaster=g_fgEyeSerial[1].load();
+#if HALOMCCVR_HALO2_STEREO6DOF
+                        sources.halo2Exact=halo2LiveExactPair && !halo2RepeatPair;
+#endif
+                        sources.reachExact=reachTitle && reachImages;
+                        sources.halo4Exact=halo4Title && halo4Images;
+                        gameplayPair=everyEyeUploaded && !monoFrame && !theaterProjectionAttempted &&
+                            !theaterPresentation && !Menu_IsOpen() && !VR_IsPausePresentation() &&
+                            g_aimFramePicture.eye.load()<0 && !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
+                            fgTitle==TitleAdapter_GetActiveTitle() && stereo_fg::CurrentPair(fgTitle,sources) &&
+                            (!g_hostIsProjectReclaimer || (g_hostOwnsRenderSize && fgTitle==GameTitle::Halo3)) &&
                             TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
-                            g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
-                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
-                            g_fgEyeSerial[1].load()==g_preparedFrame.serial;
-                        const bool nativePair=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
+                            g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2;
+                        const bool nvidia=fgRequested==stereo_fg::Nvidia;
+                        const bool reclaimerNative=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
                             !reclaimerDlss && reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
                                 g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height);
-                        const bool nvidia=fgRequested==stereo_fg::Nvidia;
-                        if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported ||
-                            (!nativePair && !reclaimerPairReady)))
+                        const bool colorsReady=g_hostIsProjectReclaimer
+                            ? !g_config.dlss_debug_view && (reclaimerNative ||
+                                (nvidia && reclaimerPairReady && reconstructedEyes==2))
+                            : stereo_fg::MatchingColor(VR_DlssWantsEyeCamera(),reconstructedEyes,g_config.dlss_debug_view);
+                        if (nvidia && !g_dlssgFailed && !Menu_IsOpen() && !pausedPresentation &&
+                            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay && monoFrame)
+                            g_stereoFg.Waiting("mono view is active");
+                        if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported || !colorsReady))
                             g_stereoFg.Waiting(!g_fgCopySupported ? "XR runtime declined stereo copies" :
-                                "waiting for both reconstructed eyes or native resolution");
+                                "waiting for two matching world images with diagnostics off");
                         // Keep the separately collected visor out of NVIDIA's
                         // motion history. The generated slice gets the same visor
                         // as the real slice, after inference. Legacy modes keep
                         // their prior sampling point.
                         auto capturePair=[&] {
-                            if (gameplayPair && g_hostOwnsRenderSize && g_fgCopySupported && fgRequested &&
-                                (nativePair || (nvidia && reclaimerPairReady))) {
+                            if (gameplayPair && g_fgCopySupported && fgRequested && colorsReady) {
                                 StereoFrameGenerator::Sample sample{};
                                 sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
                                 const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
                                 sample.periodMs=panel>0 ? 1000.0/panel : fs.predictedDisplayPeriod/1e6;
                                 sample.epoch=g_contactSpaceEpoch.load();
-                                sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
+                                sample.title=fgTitle;
+                                sample.generation=TitleAdapter_GetGeneration(fgTitle);
+                                sample.depthEpoch=ceTitle ? ceLease.pair.depthHistoryEpoch : 0;
+                                sample.reconstructed=reconstructedEyes==2;
                                 std::copy_n(projectionViews.data(),2,sample.eye);
                                 fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,fgRequested);
                                 fgFresh=!g_stereoFg.failed;
@@ -21743,7 +21787,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             {
                                 viewerParams.verticalFramingPercent = g_config.desktop_mirror_vertical_framing_percent;
                                 viewerParams.smoothing = g_config.desktop_mirror_smoothing;
-                                viewerParams.levelHorizon = g_config.desktop_mirror_level_horizon;
                                 viewerParams.motionBlur = g_config.desktop_mirror_motion_blur;
                                 viewerParams.motionBlurStrength = g_config.desktop_mirror_motion_blur_strength;
                             }
@@ -21760,7 +21803,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 {
                                     viewerParams.verticalFramingPercent = 0;
                                     viewerParams.smoothing = 0;
-                                    viewerParams.levelHorizon = false;
                                 }
                             }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
@@ -22237,7 +22279,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             }
         }
         XrResult r = endpointAvailable ? xrEndFrame(g_session, &ei) : XR_ERROR_RUNTIME_FAILURE;
-        if (g_hostIsProjectReclaimer) {
+        {
             if (!stereoWorld || r!=XR_SUCCESS || !ei.layerCount)
                 g_gameplayRates={};
             else if (g_gameplayRates.Add(fgRequested,GetTickCount64(),midpointAccepted)) {
@@ -22245,7 +22287,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 g_status.lastRealFps=g_gameplayRates.realFps;
                 g_status.lastGeneratedFps=g_gameplayRates.generatedFps;
                 g_status.lastPanelHz=g_panelRefreshHz.load(std::memory_order_relaxed);
-                LOG("Reclaimer stereo: %s, XR accepted %.1f real + %.1f generated per second; panel %.1f Hz, predicted %.1f Hz",
+                LOG("%s stereo: %s, XR accepted %.1f real + %.1f generated per second; panel %.1f Hz, predicted %.1f Hz",
+                    g_hostIsProjectReclaimer ? "Reclaimer" : "MCC",
                     stereo_fg::Name(fgRequested),g_status.lastRealFps,g_status.lastGeneratedFps,
                     g_status.lastPanelHz,VR_HeadsetRefreshHz());
             }
@@ -23920,7 +23963,7 @@ void VR_BeforePresent(IDXGISwapChain* sc)
         g_status.fps = (float)g_fpsFrames * freq.QuadPart / (float)(now.QuadPart - g_fpsTimer.QuadPart);
         g_fpsFrames = 0;
         g_fpsTimer = now;
-        if (g_hostIsProjectReclaimer && g_sessionRunning)
+        if (g_sessionRunning)
             RefreshPanelRate();
         // Every 10 s, put the frame rate in the log so performance reports
         // ("fps has been lower") can be tied to a session and a build.
@@ -24664,8 +24707,7 @@ bool VR_CaptureRenderedEye(int eye)
     if (g_rasterRedirected[eye] && g_eyeCache[eye])
     {
         g_eyeHasImage[eye] = true;
-        if (g_hostIsProjectReclaimer)
-            g_fgEyeSerial[eye].store(g_preparedViewSerialPublished.load(std::memory_order_acquire));
+        g_fgEyeSerial[eye].store(g_preparedViewSerialPublished.load(std::memory_order_acquire));
         return true;
     }
     static bool loggedMissing = false;
@@ -24731,6 +24773,8 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
     }
 }
 
+bool VR_WantsEyeGeometry() { return NeedsEyeGeometry(); }
+
 bool VR_DlssWantsEyeCamera()
 {
     if (reclaimer_dlss::nativeCanvas.renderW) {
@@ -24759,7 +24803,7 @@ void VR_DlssBeginEyeDepthWindow(int eye)
 {
     if (eye >= 0 && eye < 2)
         g_dlssKicked[eye].Reset();
-    if (eye < 0 || eye > 1 || !VR_DlssWantsEyeCamera())
+    if (eye < 0 || eye > 1 || !NeedsEyeGeometry())
     {
         g_dlssDepthWindowEye.store(-1, std::memory_order_relaxed);
         D3D_SetEyeSamplerBias(0.0f);
@@ -26515,7 +26559,7 @@ void VR_ObserveReachAlternateDepthBind(
         TitleAdapter_GetActiveTitle() == GameTitle::HaloReach;
     if (!reachActive)
         return;
-    const bool dlssDepthWanted = VR_DlssWantsEyeCamera();
+    const bool dlssDepthWanted = NeedsEyeGeometry();
     const bool currentEyeCameraPublished = g_dlssEye[eye].published;
     const bool exactContext = context && context == g_context;
     const bool depthStateMutated =
@@ -26599,7 +26643,7 @@ bool VR_RedirectRenderTargets(ID3D11DeviceContext* context, UINT count,
         // directly, so the depth view bound together with it is the scene
         // depth; any other full-raster depth inside the eye is the fallback
         // rule. Pointer compares only, inside a raster-eye scope only.
-        if (depth && VR_DlssWantsEyeCamera())
+        if (depth && NeedsEyeGeometry())
         {
             const int halo2Eye = g_rasterEye.load(std::memory_order_relaxed);
             if (halo2Eye >= 0 && halo2Eye <= 1)
@@ -26624,7 +26668,7 @@ bool VR_RedirectRenderTargets(ID3D11DeviceContext* context, UINT count,
     // DLSS depth for a title that renders its eyes outside the raster-eye
     // scope (Reach): inside its depth window every depth view bound is
     // classified by the full-raster rule. Pointer compares only.
-    if (depth && eye < 0 && VR_DlssWantsEyeCamera() &&
+    if (depth && eye < 0 && NeedsEyeGeometry() &&
         g_dlssDepthWindowEye.load(std::memory_order_relaxed) >= 0)
         DlssNoteEyeDepth(depth, false);
 #if HALOMCCVR_EXPERIMENTAL_ODST_BRINGUP

@@ -2051,9 +2051,11 @@ void ConfigLoad(const wchar_t* path)
             ParseFloatSetting(key, val, g_config.desktop_mirror_smoothing);
             continue;
         }
-        if (!strcmp(key, "desktop_mirror_level_horizon"))
+        // Ignore the retired level-horizon setting, including in older profiles.
+        if (!strcmp(key, "desktop_mirror_level_horizon")) continue;
+        if (!strcmp(key, "mcc_dlssg"))
         {
-            ParseBoolSetting(key, val, g_config.desktop_mirror_level_horizon);
+            ParseBoolSetting(key, val, g_config.mcc_dlssg);
             continue;
         }
         if (!strcmp(key, "reclaimer_dlss_quality"))
@@ -3929,11 +3931,8 @@ void ConfigSave()
     fprintf(f, "# Uses only the eye's rendered margin so no black borders appear. (default %.2f)\n",
             d.desktop_mirror_smoothing);
     fprintf(f, "desktop_mirror_smoothing = %.3f\n\n", g_config.desktop_mirror_smoothing);
-    fprintf(f, "# Counter-rotate head roll in the desktop spectator view within available frustum\n");
-    fprintf(f, "# margin. 1 = level horizon, 0 = match head roll. (default %d)\n",
-            d.desktop_mirror_level_horizon ? 1 : 0);
-    fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
-            g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "# NVIDIA DLSS Frame Generation 2x in MCC stereo gameplay (0 off, 1 on)\n");
+    fprintf(f, "mcc_dlssg = %d\n", g_config.mcc_dlssg ? 1 : 0);
     fprintf(f, "# 0 Off, 1/2/3 legacy interpolation modes, 4 NVIDIA DLSS Frame Generation 2x (Reclaimer Halo 3 stereo)\n");
     fprintf(f, "reclaimer_frame_generation = %d\n", g_config.reclaimer_frame_generation);
     fprintf(f, "reclaimer_dlss_upscaler = %d\nreclaimer_dlss_mode = %d\nreclaimer_dlss_limit_output = %d\n",

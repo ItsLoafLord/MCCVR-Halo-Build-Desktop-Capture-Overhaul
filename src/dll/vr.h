@@ -1402,9 +1402,10 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample);
 // projection[8] and [9] for this eye render. False means render unjittered:
 // DLSS is off, unavailable, or did not resolve the previous frame.
 bool VR_GetEyeJitter(int eye, float& outNdcX, float& outNdcY);
-// True while the DLSS upscaler is selected, so a title hook can skip building
-// a sample (and any guarded engine read behind it) when nothing consumes it.
+// True for the upscaler only. Geometry consumers use VR_WantsEyeGeometry below.
 bool VR_DlssWantsEyeCamera();
+// Camera/depth only. Does not imply temporal upscaling, jitter or sampler bias.
+bool VR_WantsEyeGeometry();
 // A title that renders its eyes outside VR_BeginRasterEye/VR_EndRasterEye
 // (Reach) brackets each eye render with these instead: inside the window the
 // OM hook classifies every depth view bound, and the end copies the winner

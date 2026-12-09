@@ -16,6 +16,8 @@ cbuffer IqParams : register(b0)
     float  srcIsSrgb;
     float  outPerceptual;
     float  aaStrength;
+    float  eyeBrightness;
+    float3 iqPadding;
 };
 
 // Supply explicit D3D11 bindings while retaining the official algorithm,

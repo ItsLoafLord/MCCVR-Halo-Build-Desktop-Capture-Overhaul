@@ -30020,7 +30020,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 // this eye rasterizes with (compact: position +0x00, forward
                 // +0x0C, up +0x18, the layout the Reach adapter reads).
                 VR_DlssBeginEyeDepthWindow(policy.eye);
-                if (VR_DlssWantsEyeCamera())
+                if (VR_WantsEyeGeometry())
                 {
                     float* eyeProjection = reinterpret_cast<float*>(
                         primaryDerived + kReachDerivedProjectionOffset);
@@ -50626,7 +50626,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
                 // its projection inside setup, so no jitter is written into
                 // it: DLSS runs unjittered on this title until that write
                 // path is proven.
-                if (VR_DlssWantsEyeCamera())
+                if (VR_WantsEyeGeometry())
                 {
                     VrEyeCameraSample sample{};
                     memcpy(sample.position, actualPosition, sizeof(sample.position));

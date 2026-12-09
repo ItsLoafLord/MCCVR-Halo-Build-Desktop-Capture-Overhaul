@@ -90,7 +90,7 @@ int main()
     g_config.desktop_mirror_fov = 72.5f;
     g_config.desktop_mirror_vertical_framing_percent = -6.25f;
     g_config.desktop_mirror_smoothing = 0.45f;
-    g_config.desktop_mirror_level_horizon = true;
+    g_config.mcc_dlssg = true;
     g_config.desktop_mirror_aspect_16_9 = true;
     g_config.desktop_mirror_resolution = 2;
     g_config.desktop_mirror_motion_blur = true;
@@ -159,7 +159,7 @@ int main()
           "desktop_mirror_vertical_framing_percent is remembered");
     Check(g_config.desktop_mirror_smoothing > 0.44f && g_config.desktop_mirror_smoothing < 0.46f,
           "desktop_mirror_smoothing is remembered");
-    Check(g_config.desktop_mirror_level_horizon, "desktop_mirror_level_horizon is remembered");
+    Check(g_config.mcc_dlssg, "MCC NVIDIA DLSS-G is remembered");
     Check(g_config.desktop_mirror_aspect_16_9, "desktop_mirror_aspect_16_9 is remembered");
     Check(g_config.desktop_mirror_resolution == 2, "desktop_mirror_resolution is remembered");
     Check(g_config.desktop_mirror_motion_blur, "desktop_mirror_motion_blur is remembered");
@@ -191,10 +191,14 @@ int main()
     _wfopen_s(&legacy,path,L"wt");
     Check(legacy!=nullptr,"legacy fixture opens");
     if (legacy) {
-        std::fputs("left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n",legacy);
+        constexpr char legacyText[]="desktop_mirror_level_horizon = 1\ndesktop_mirror_smoothing = 0.61\n"
+                                    "left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n";
+        std::fputs(legacyText,legacy);
         std::fclose(legacy);
         ConfigLoad(path);
-        Check(g_config.reclaimer_frame_generation==0, "missing FG key stays off");
+        Check(g_config.reclaimer_frame_generation==0 && !g_config.mcc_dlssg, "missing FG keys stay off");
+        Check(std::fabs(g_config.desktop_mirror_smoothing-.61f)<.0001f,
+              "retired horizon key does not affect rotation smoothing");
         Check(g_config.scoped_visual_recoil_strength == kDefaultScopedRecoilStrength,
               "existing config gets default scope recoil when the key is absent");
         const auto closeTo=[](float a,float b){return std::fabs(a-b)<.0001f;};
@@ -206,9 +210,9 @@ int main()
         }
         Check(titleOverride==1&&seeded==int(std::size(g_config.title_profiles))-1,
             "the explicit Halo 3 override keeps its adjustment; other games follow the shared value");
-        FILE* unchanged=nullptr;_wfopen_s(&unchanged,path,L"rt");char text[128]{};
+        FILE* unchanged=nullptr;_wfopen_s(&unchanged,path,L"rt");char text[sizeof(legacyText)+1]{};
         if (unchanged) {std::fread(text,1,sizeof(text)-1,unchanged);std::fclose(unchanged);}
-        Check(!std::strcmp(text,"left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n"),
+        Check(!std::strcmp(text,legacyText),
             "loading a legacy file does not rewrite it");
         g_config.left_hand_forward_m=0.075f;
         ConfigSave();

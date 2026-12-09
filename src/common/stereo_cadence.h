@@ -6,6 +6,10 @@ inline constexpr int Off=0, Adaptive=1, Validate=2, Fixed=3, Nvidia=4;
 inline constexpr int Mode(int value) noexcept {
     return value>=Off && value<=Nvidia ? value : Off;
 }
+// The legacy interpolation profiles belong to Reclaimer only.
+inline constexpr int Selection(bool reclaimer, bool mccNvidia, int reclaimerMode) noexcept {
+    return reclaimer ? Mode(reclaimerMode) : (mccNvidia ? Nvidia : Off);
+}
 inline constexpr const char* Name(int mode) noexcept {
     return mode==Nvidia ? "NVIDIA DLSS-G 2x" : mode==Fixed ? "Fixed 2x" : mode==Adaptive ? "Adaptive 2x" :
         mode==Validate ? "Measure" : "Off";

@@ -4,7 +4,9 @@ struct StereoFrameGenerator
 {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     struct Sample {
-        uint64_t serial{}, epoch{};
+        uint64_t serial{}, epoch{}, depthEpoch{};
+        GameTitle title{GameTitle::None};
+        bool reconstructed{};
         uint32_t generation{};
         XrTime time{};
         double periodMs{};
@@ -188,6 +190,7 @@ struct StereoFrameGenerator
     }
     static bool Compatible(const Sample& a,const Sample& b) {
         if (!a.serial || a.serial+1!=b.serial || a.epoch!=b.epoch ||
+            a.title!=b.title || a.depthEpoch!=b.depthEpoch || a.reconstructed!=b.reconstructed ||
             a.generation!=b.generation || b.time<=a.time || b.time-a.time>55000000) return false;
         for (int i=0;i<2;++i) {
             const auto& x=a.eye[i]; const auto& y=b.eye[i];
@@ -293,8 +296,13 @@ struct StereoFrameGenerator
         if (mode==stereo_fg::Nvidia) {
             for (unsigned eye=0;eye<2;++eye)
                 g_context->CopySubresourceRegion(images[idx].texture,eye,0,0,0,dlssg::Output(eye),0,nullptr);
-            for (unsigned eye=0;eye<2;++eye)
-                CompositeVisorHud(visorTargets[idx][eye].Get(),g_captureHudEyes[eye]);
+            if (s.title==GameTitle::Halo3) {
+                for (unsigned eye=0;eye<2;++eye) {
+                    const auto& hud=g_captureHudEyes[eye];
+                    if (hud.srv && hud.serial==s.serial)
+                        CompositeVisorHud(visorTargets[idx][eye].Get(),hud);
+                }
+            }
         } else g_context->CopyResource(images[idx].texture,output.Get());
         if (xrReleaseSwapchainImage(chain,&ri)!=XR_SUCCESS) { Fail("midpoint release"); return false; }
         SetPose(older,s);
@@ -310,8 +318,9 @@ struct StereoFrameGenerator
         dlss::CameraSample cameras[2]{};
         for (int i=0;i<2;++i) {
             const auto& e=g_dlssEye[i];
-            if (!e.published || !e.current.valid || !e.depthValid || e.depthDirect || e.depthSerial!=s.serial ||
-                !e.depthCopySrv || !e.depthCopyDesc.Width || !e.depthCopyDesc.Height) {
+            if (!stereo_fg::CurrentGeometry(s.title,s.serial,e.depthSerial,e.published && e.current.valid,
+                    e.depthValid,e.depthDirect,e.depthCopySrv!=nullptr,e.borrowedCeDepth!=nullptr) ||
+                !e.depthCopyDesc.Width || !e.depthCopyDesc.Height) {
                 count=0;
                 Waiting("waiting for matching scene depth and camera for both eyes"); return false;
             }

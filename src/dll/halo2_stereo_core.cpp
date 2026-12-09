@@ -1910,7 +1910,7 @@ namespace
     // unjittered.
     void PublishDlssEyeCamera(const StereoScope& scope, int eye) noexcept
     {
-        if (!VR_DlssWantsEyeCamera() || eye < 0 || eye >= kHalo2EyeCount ||
+        if (!VR_WantsEyeGeometry() || eye < 0 || eye >= kHalo2EyeCount ||
             !scope.engineProjectionValid[eye])
             return;
         VrEyeCameraSample sample{};
