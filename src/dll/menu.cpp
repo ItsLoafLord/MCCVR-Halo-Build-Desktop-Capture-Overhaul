@@ -3933,8 +3933,11 @@ namespace
         changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
         if (reclaimer) {
             changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
-                             "Off\0Adaptive 2x (experimental)\0Measure midpoint quality\0Fixed 2x (experimental)\0");
-            if (g_config.reclaimer_frame_generation) {
+                             "Off\0Adaptive 2x (legacy shader)\0Measure legacy shader\0Fixed 2x (legacy shader)\0NVIDIA DLSS Frame Generation 2x\0");
+            if (g_config.reclaimer_frame_generation==stereo_fg::Nvidia) {
+                ImGui::TextWrapped("NVIDIA DLSS-G for Reclaimer Halo 3 stereo. Close F1 to play. Works with Upscaler Off or DLSS. At 90 Hz, targets 45 real and 45 generated FPS. Adds latency.");
+                ImGui::TextWrapped("Uses scene depth, camera motion and NVIDIA optical flow. Moving objects lack engine velocity vectors.");
+            } else if (g_config.reclaimer_frame_generation) {
                 ImGui::TextWrapped("Requires Upscaler Off and Halo 3 stereo gameplay. Close F1 to resume.");
                 if (g_config.reclaimer_frame_generation==stereo_fg::Fixed)
                     ImGui::TextWrapped("Fixed 2x requests one generated frame per compatible pair. At 90 Hz this can reduce fresh views to 45 FPS and add latency.");
@@ -3945,6 +3948,8 @@ namespace
             }
             VrStatus timing{};
             VR_GetStatus(timing);
+            if (g_config.reclaimer_frame_generation==stereo_fg::Nvidia && timing.dlssgStatus[0])
+                ImGui::TextWrapped("%s", timing.dlssgStatus);
             if (timing.lastStereoMode>0) {
                 ImGui::TextWrapped("Last gameplay (%s)   %.1f real + %.1f generated FPS",
                     stereo_fg::Name(timing.lastStereoMode-1),timing.lastRealFps,timing.lastGeneratedFps);

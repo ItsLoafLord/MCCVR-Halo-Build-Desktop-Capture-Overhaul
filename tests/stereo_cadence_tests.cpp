@@ -24,7 +24,9 @@ int main() {
         CHECK(!StereoCadence::Adjacent(true,p,0,p));
         CHECK(!StereoCadence::Adjacent(true,p,-p,p));
         StereoCadence forced;
-        CHECK(stereo_fg::Mode(-1)==0 && stereo_fg::Mode(4)==0);
+        CHECK(stereo_fg::Mode(-1)==0 && stereo_fg::Mode(5)==0);
+        CHECK(stereo_fg::Mode(4)==stereo_fg::Nvidia && stereo_fg::Generates(4));
+        CHECK(StereoCadence{}.CaptureMode(stereo_fg::Nvidia,0,11.11));
         CHECK(stereo_fg::Mode(2)==2 && !stereo_fg::Generates(2));
         CHECK(stereo_fg::Generates(3) && stereo_fg::Generates(1));
         CHECK(!forced.CaptureMode(0,p,p) && forced.CaptureMode(2,p,p));

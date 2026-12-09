@@ -633,6 +633,7 @@ try {
             (Join-Path $payloadDir 'LICENSE'),
             (Join-Path $payloadDir 'MANUAL-README.txt'),
             (Join-Path $payloadDir 'nvngx_dlss.dll'),
+            (Join-Path $payloadDir 'nvngx_dlssg.dll'),
             (Join-Path $payloadDir 'TelemetryAnalyser/analyse_mccvr_telemetry.py'),
             (Join-Path $payloadDir 'licenses/NVIDIA-DLSS/LICENSE.txt'),
             (Join-Path $payloadDir 'assets/fonts/Oxanium.ttf'))) {

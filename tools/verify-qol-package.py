@@ -16,6 +16,7 @@ import subprocess
 import sys
 import zipfile
 
+DLSSG_SHA256 = "135eaf0733c1e37381a8c28abcf7a862404a54132b81787c04e35d09efc5e36f"
 DLSS_SHA256 = "be6e434a94ca32499515eb62ca0e6c274526055d568d0426e4c652dcdfb6ee6e"
 OXANIUM_SHA256 = "2ce01d946e1e1ffc8d7eecfffbda8623bedd63eaf811a20488c4b69af45babb0"
 ANALYSER_SHA256 = "053cf61671be281551b89a459e0611490f29d0ffd00387b43668043793bae5b4"
@@ -25,7 +26,7 @@ ACTIONS = ("fire", "grenade", "jump", "melee", "reload", "interact", "switch_wea
 REQUIRED_PAYLOAD = {
     "HaloMCCVR.dll", "HaloMCCVRSettings.exe", "HaloMCCVRInject.exe", "halomccvr.cfg", "INSTALL-MANIFEST.sha256",
     "BUILD-IDENTITY.txt", "CREDITS.txt", "LICENSE", "MANUAL-README.txt", "THIRD-PARTY-LICENSES.txt",
-    "RELEASE-NOTES.md", "nvngx_dlss.dll",
+    "RELEASE-NOTES.md", "nvngx_dlss.dll", "nvngx_dlssg.dll",
     "licenses/NVIDIA-DLSS/LICENSE.txt", "licenses/NVIDIA-DLSS/NOTICE.txt",
     "TelemetryAnalyser/analyse_mccvr_telemetry.py",
     "assets/fonts/Oxanium.ttf", "assets/fonts/OFL-Oxanium.txt", "assets/fonts/SOURCE.txt",
@@ -207,6 +208,7 @@ def check_build(path: Path, commit: str) -> dict:
         identity = config_values(archive.read("ModFiles/BUILD-IDENTITY.txt"))
         require(identity.get("source_commit") == commit and identity.get("release_tag") == "RC-" + commit[:7] and
                 identity.get("build_kind") == "RELEASE_CANDIDATE", "Launcher build identity mismatch")
+        require(listed["nvngx_dlssg.dll"] == DLSSG_SHA256, "Frame Generation runtime hash mismatch")
         require(listed["nvngx_dlss.dll"] == DLSS_SHA256, "NVIDIA runtime is not the pinned release DLL")
         analyser = archive.read("ModFiles/TelemetryAnalyser/analyse_mccvr_telemetry.py")
         require(len(analyser) == 395283 and sha256(analyser) == ANALYSER_SHA256,

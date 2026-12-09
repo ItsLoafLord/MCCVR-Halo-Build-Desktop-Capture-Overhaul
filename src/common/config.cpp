@@ -3934,6 +3934,7 @@ void ConfigSave()
             d.desktop_mirror_level_horizon ? 1 : 0);
     fprintf(f, "desktop_mirror_level_horizon = %d\n\n",
             g_config.desktop_mirror_level_horizon ? 1 : 0);
+    fprintf(f, "# 0 Off, 1/2/3 legacy interpolation modes, 4 NVIDIA DLSS Frame Generation 2x (Reclaimer Halo 3 stereo)\n");
     fprintf(f, "reclaimer_frame_generation = %d\n", g_config.reclaimer_frame_generation);
     fprintf(f, "reclaimer_dlss_upscaler = %d\nreclaimer_dlss_mode = %d\nreclaimer_dlss_limit_output = %d\n",
             g_config.reclaimer_dlss_upscaler, g_config.reclaimer_dlss_mode, g_config.reclaimer_dlss_limit_output);

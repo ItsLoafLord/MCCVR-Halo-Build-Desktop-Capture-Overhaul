@@ -2,16 +2,16 @@
 
 // These indices are saved in existing player configs. Append new choices.
 namespace stereo_fg {
-inline constexpr int Off=0, Adaptive=1, Validate=2, Fixed=3;
+inline constexpr int Off=0, Adaptive=1, Validate=2, Fixed=3, Nvidia=4;
 inline constexpr int Mode(int value) noexcept {
-    return value>=Off && value<=Fixed ? value : Off;
+    return value>=Off && value<=Nvidia ? value : Off;
 }
 inline constexpr const char* Name(int mode) noexcept {
-    return mode==Fixed ? "Fixed 2x" : mode==Adaptive ? "Adaptive 2x" :
+    return mode==Nvidia ? "NVIDIA DLSS-G 2x" : mode==Fixed ? "Fixed 2x" : mode==Adaptive ? "Adaptive 2x" :
         mode==Validate ? "Measure" : "Off";
 }
 inline constexpr bool Generates(int mode) noexcept {
-    return mode==Fixed || mode==Adaptive;
+    return mode==Nvidia || mode==Fixed || mode==Adaptive;
 }
 }
 
@@ -32,7 +32,7 @@ struct StereoCadence {
     // measurement also needs consecutive samples, but never submits them.
     bool CaptureMode(int mode, double elapsedMs, double periodMs) noexcept {
         if (mode==stereo_fg::Adaptive) return Allow(elapsedMs,periodMs);
-        return mode==stereo_fg::Fixed || mode==stereo_fg::Validate;
+        return mode==stereo_fg::Nvidia || mode==stereo_fg::Fixed || mode==stereo_fg::Validate;
     }
     bool Allow(double elapsedMs, double periodMs) noexcept {
         if (!(periodMs > 0 && elapsedMs > 0 && elapsedMs <= 3.5*periodMs)) {

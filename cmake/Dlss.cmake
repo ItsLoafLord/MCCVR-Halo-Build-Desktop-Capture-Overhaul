@@ -13,7 +13,7 @@ set(HALOMCCVR_DLSS_NGX_LIB
 if(NOT EXISTS "${HALOMCCVR_DLSS_NGX_LIB}")
     message(FATAL_ERROR "Pinned NVIDIA NGX static loader is missing")
 endif()
-target_sources(halo3xr PRIVATE src/dll/dlss.cpp src/dll/nvof.cpp)
+target_sources(halo3xr PRIVATE src/dll/dlss.cpp src/dll/dlssg.cpp src/dll/nvof.cpp)
 target_include_directories(halo3xr PRIVATE "${dlss_sdk_SOURCE_DIR}/include")
 target_link_libraries(halo3xr PRIVATE
     "${HALOMCCVR_DLSS_NGX_LIB}" d3d12 version)
@@ -26,7 +26,14 @@ if(NOT HALOMCCVR_DLSS_RUNTIME_SHA256 STREQUAL
     "be6e434a94ca32499515eb62ca0e6c274526055d568d0426e4c652dcdfb6ee6e")
     message(FATAL_ERROR "Pinned NVIDIA DLSS release runtime hash mismatch")
 endif()
-install(FILES "${HALOMCCVR_DLSS_RUNTIME}" DESTINATION . COMPONENT dist)
+# Use the NGX release runtime from the same pinned SDK as Super Resolution.
+set(HALOMCCVR_DLSSG_RUNTIME "${dlss_sdk_SOURCE_DIR}/lib/Windows_x86_64/rel/nvngx_dlssg.dll")
+file(SHA256 "${HALOMCCVR_DLSSG_RUNTIME}" HALOMCCVR_DLSSG_RUNTIME_SHA256)
+if(NOT HALOMCCVR_DLSSG_RUNTIME_SHA256 STREQUAL
+    "135eaf0733c1e37381a8c28abcf7a862404a54132b81787c04e35d09efc5e36f")
+    message(FATAL_ERROR "Pinned NVIDIA Frame Generation release runtime hash mismatch")
+endif()
+install(FILES "${HALOMCCVR_DLSS_RUNTIME}" "${HALOMCCVR_DLSSG_RUNTIME}" DESTINATION . COMPONENT dist)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dlss/LICENSE.txt"
               "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dlss/NOTICE.txt"
     DESTINATION licenses/NVIDIA-DLSS COMPONENT dist)

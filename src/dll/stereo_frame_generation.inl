@@ -33,6 +33,11 @@ struct StereoFrameGenerator
     double latencySum{}, predictionDelaySum{}, gpuSum{};
     LONGLONG captureQpc{};
 
+    unsigned renderW{}, renderH{};
+    dlss::CameraSample previousCamera[2]{};
+    Sample previousSample{};
+    bool ngxReady{};
+    unsigned ngxPairs{};
     StereoCadence cadence{};
     XrTime lastRealTime{}, currentTime{};
     unsigned unavailable{}, uneven{};
@@ -66,11 +71,24 @@ struct StereoFrameGenerator
         latencySum=predictionDelaySum=gpuSum=0;
     }
     void Reset() {
+        if (mode==stereo_fg::Nvidia) dlssg::Stop();
+        g_dlssgFailed=false;
         if (chain) xrDestroySwapchain(chain);
         *this = {};
     }
+    void Waiting(const char* reason) {
+        char text[192]{};
+        sprintf_s(text,"DLSS-G using real frames only: %.148s",reason);
+        if (strcmp(text,g_status.dlssgStatus)) {
+            strcpy_s(g_status.dlssgStatus,text);
+            LOG("%s",text);
+        }
+    }
     void Fail(const char* stage) {
+        const bool nvidia=mode==stereo_fg::Nvidia;
+        if (nvidia) Waiting(stage);
         Reset();
+        g_dlssgFailed=nvidia;
         failed=true;
         LOG("Stereo FG: %s failed; native stereo active. Switch Off to retry.",stage);
     }
@@ -106,6 +124,9 @@ struct StereoFrameGenerator
             return SUCCEEDED(g_device->CreateTexture2D(&desc,nullptr,&readback)) &&
                    SUCCEEDED(g_device->CreateQuery(&q,&finished));
         }
+        return AllocatePresentation(w,h);
+    }
+    bool AllocatePresentation(unsigned w,unsigned h) {
         D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
         if (FAILED(g_device->CreateQuery(&q,&clock))) return false;
         q.Query=D3D11_QUERY_TIMESTAMP;
@@ -195,6 +216,7 @@ struct StereoFrameGenerator
             count=0;
             return false; // no history copies, compute, or extra XR wait
         }
+        if (requested==stereo_fg::Nvidia) return CaptureNvidia(image,s);
         // A fast native session should not even allocate the extra stereo
         // swapchain, history textures or shader until it needs a midpoint.
         if (!shader) {
@@ -243,15 +265,87 @@ struct StereoFrameGenerator
             g_context->CopyResource(readback.Get(),output.Get()); g_context->End(finished.Get()); reading=true;
             return false;
         }
+        return Publish(first.sample,s);
+    }
+    bool Publish(const Sample& older,const Sample& s) {
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
         XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout=XR_INFINITE_DURATION;
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         uint32_t idx=0;
         if (xrAcquireSwapchainImage(chain,&ai,&idx)!=XR_SUCCESS ||
             xrWaitSwapchainImage(chain,&wi)!=XR_SUCCESS || idx>=images.size()) { Fail("midpoint acquire/wait"); return false; }
-        g_context->CopyResource(images[idx].texture,output.Get());
+        if (mode==stereo_fg::Nvidia) {
+            for (unsigned eye=0;eye<2;++eye)
+                g_context->CopySubresourceRegion(images[idx].texture,eye,0,0,0,dlssg::Output(eye),0,nullptr);
+        } else g_context->CopyResource(images[idx].texture,output.Get());
         if (xrReleaseSwapchainImage(chain,&ri)!=XR_SUCCESS) { Fail("midpoint release"); return false; }
-        SetPose(first.sample,s);
+        SetPose(older,s);
+        return true;
+    }
+    bool CaptureNvidia(ID3D11Texture2D* image,const Sample& s) {
+        if (!g_waitThread || g_waitThreadStop.load() || g_waitPipelineFaulted.load() ||
+            g_waitedStateFailed.load() || (g_waitedStateValid.load(std::memory_order_acquire) &&
+               !g_waitedFrameState.shouldRender)) {
+            ++unavailable; count=0;
+            Waiting("OpenXR frame wait unavailable"); return false;
+        }
+        dlss::CameraSample cameras[2]{};
+        for (int i=0;i<2;++i) {
+            const auto& e=g_dlssEye[i];
+            if (!e.published || !e.current.valid || !e.depthValid || e.depthDirect || e.depthSerial!=s.serial ||
+                !e.depthCopySrv || !e.depthCopyDesc.Width || !e.depthCopyDesc.Height) {
+                count=0;
+                Waiting("waiting for matching scene depth and camera for both eyes"); return false;
+            }
+            cameras[i]=e.current;
+        }
+        const auto& left=g_dlssEye[0].depthCopyDesc;
+        const auto& right=g_dlssEye[1].depthCopyDesc;
+        if (left.Width!=right.Width || left.Height!=right.Height) {
+            count=0; Waiting("eye depth dimensions differ"); return false;
+        }
+        // The XR slice holds the full rendered cover. The runtime crops with
+        // imageRect after interpolation. Map raw depth to the same full UVs.
+        const unsigned rw=std::min(width,left.Width), rh=std::min(height,left.Height);
+        if (ngxReady && (rw!=renderW || rh!=renderH)) {
+            Reset(); return false;
+        }
+        if (!ngxReady) {
+            if ((g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && g_xrFormat!=DXGI_FORMAT_R8G8B8A8_UNORM) ||
+                !EnsureDlssMotionPipeline() || !AllocatePresentation(width,height)) {
+                Fail("XR format, motion pipeline or swapchain"); return false;
+            }
+            renderW=rw; renderH=rh;
+            if (!dlssg::Start(g_device,g_context,width,height,rw,rh)) {
+                Fail(dlssg::Error()); return false;
+            }
+            ngxReady=true;
+        }
+        const bool reset=!count || !Compatible(previousSample,s) ||
+                         dlssg::ResetPair(cameras,previousCamera);
+        const bool measure=!timing;
+        if (measure) { g_context->Begin(clock.Get()); g_context->End(gpuStart.Get()); }
+        for (int i=0;i<2;++i)
+            RunDlssMotionPass(g_dlssEye[i],reset?cameras[i]:previousCamera[i],rw,rh,
+                              dlssg::Motion(i),dlssg::Depth(i));
+        const auto result=dlssg::Evaluate(image,cameras,previousCamera,reset);
+        if (measure) { g_context->End(gpuEnd.Get()); g_context->End(clock.Get()); timing=true; }
+        if (result==dlssg::Result::Failed) { Fail(dlssg::Error()); return false; }
+        if (result==dlssg::Result::Busy) {
+            ++unavailable; count=0; Waiting("GPU queue busy"); return false;
+        }
+        const Sample older=previousSample;
+        previousSample=s;
+        previousCamera[0]=cameras[0]; previousCamera[1]=cameras[1];
+        count=1;
+        // NGX returns a copy on reset. It seeds the histories but is never
+        // submitted as a generated frame or counted towards the XR rate.
+        if (reset) {
+            strcpy_s(g_status.dlssgStatus,"DLSS-G priming both eyes on a real frame");
+            return false;
+        }
+        if (!Publish(older,s)) return false;
+        if (!ngxPairs++) LOG("NVIDIA DLSS-G: both eyes evaluated and copied to the OpenXR midpoint chain");
         return true;
     }
     void Report(bool real, bool generated, XrDuration delay) {
@@ -262,6 +356,8 @@ struct StereoFrameGenerator
             latencySum+=QpcMs(t.QuadPart-captureQpc); predictionDelaySum+=delay/1e6;
         }
         if (generated) ++acceptedGenerated;
+        if (mode==stereo_fg::Nvidia && generated && real)
+            strcpy_s(g_status.dlssgStatus,"NVIDIA DLSS-G active in last gameplay. Both eyes submitted to OpenXR.");
         const auto now=GetTickCount64();
         if (!reportStart) reportStart=now;
         if (now-reportStart<3000) return;
@@ -270,7 +366,7 @@ struct StereoFrameGenerator
             "real capture to xrEndFrame return %.2f ms, extra predicted display delay %.2f ms; "
             "stereo midpoint GPU %.2f ms (%u samples); %s; bypassed %u unready, %u uneven",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
             latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
-            mode==stereo_fg::Validate ? "validation" : acceptedGenerated ? "generating" : "native cadence",unavailable,uneven);
+            mode==stereo_fg::Validate ? "validation" : acceptedGenerated ? stereo_fg::Name(mode) : "native cadence",unavailable,uneven);
         unavailable=uneven=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;

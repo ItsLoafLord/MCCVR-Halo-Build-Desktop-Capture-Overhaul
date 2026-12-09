@@ -39,7 +39,7 @@ includes the older game-launch/injection helper, not the new installer/updater
 interface. To install using the complete Launcher's ZIP instead:
 Create Halo_MCC_VR inside the MCC root (beside MCC, not inside Binaries/Win64).
 Copy the CONTENTS of ModFiles into Halo_MCC_VR, including its assets, licenses
-and optional DLSS runtime. On updates, retain halomccvr.cfg to keep your settings;
+and both optional NVIDIA runtimes. On updates, retain halomccvr.cfg to keep your settings;
 missing settings receive defaults. The launcher can append the new keys for you.
 After installing the Windows Manual ZIP, start MCC by running
 HaloMCCVRLauncher.exe from Halo_MCC_VR. It starts MCC with anti-cheat disabled
@@ -94,6 +94,18 @@ DLSS uses compatible NVIDIA hardware. Missing/failed optional features preserve
 the ordinary renderer. Actual title/renderer support and limits are documented
 in RELEASE-NOTES.md; a fallback is not proof that DLSS ran. The Picture page
 shows status and current versus planned render size.
+
+NVIDIA DLSS Frame Generation 2x (Project Reclaimer, Halo 3 stereo)
+Keep nvngx_dlssg.dll beside HaloMCCVR.dll. Use F1 > Picture > Optional
+temporal upscaling > Stereo frame generation > NVIDIA DLSS Frame Generation
+2x. This is a separate choice from the legacy shader modes. Existing settings
+are preserved. Start with Upscaler Off, close F1 and play for a few seconds.
+Reopen F1 to check the real and generated rates. At 90 Hz the target is 45
+real views plus 45 generated views per second. Interpolation adds latency.
+Requires a supported RTX 40 series or newer GPU and driver. Pauses in menus,
+zoom and mono. The mod reconstructs per-eye camera motion from depth. It
+does not receive native moving-player velocities. Check HaloMCCVR.log for
+NVIDIA DLSS-G messages. If unavailable, rendering continues with real frames.
 
 TROUBLESHOOTING AND REPORTS
 --------------------------

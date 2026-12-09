@@ -90,6 +90,7 @@
 #include "d3d_state.h"
 #include "smaa_resource.h"
 #include "dlss.h"
+#include "dlssg.h"
 #include "dlss_camera_ps.h"
 #include "dlss_debug_ps.h"
 #include "dlss_copy_ps.h"
@@ -972,6 +973,7 @@ namespace
         dlss::CameraSample previous{};
         bool published = false;   // a camera sample arrived for this eye render
         bool depthValid = false;  // the depth copy landed for this eye render
+        uint64_t depthSerial{}; // geometry must belong to the submitted pair
         bool depthDirect = false; // read the engine SRV before the next eye
         bool resetPending = true; // tell DLSS to drop its history next time
         ID3D11Texture2D* depthCopy = nullptr;            // engine depth, typeless
@@ -4337,9 +4339,18 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
 
     // Eye end, render thread: copy the depth buffer that represents this eye
     // before the other eye or the next frame overwrites it.
+    // Unlike the upscaler, DLSS-G also needs geometry when rendering natively.
+    // Never let it change the render plan, jitter or sampler settings.
+    std::atomic<bool> g_dlssgFailed{false};
+    bool DlssgWantsGeometry() {
+        return g_hostIsProjectReclaimer && g_hostOwnsRenderSize &&
+            g_config.reclaimer_frame_generation==stereo_fg::Nvidia && !g_dlssgFailed &&
+            TitleAdapter_GetActiveTitle()==GameTitle::Halo3;
+    }
+    bool NeedsEyeGeometry() { return DlssgWantsGeometry() || VR_DlssWantsEyeCamera(); }
     void DlssCaptureEyeDepth(int eye)
     {
-        if (eye < 0 || eye > 1 || !VR_DlssWantsEyeCamera() ||
+        if (eye < 0 || eye > 1 || !NeedsEyeGeometry() ||
             !g_context || !g_device)
             return;
         DlssEyeState& state = g_dlssEye[eye];
@@ -4417,7 +4428,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         bool plannedDlss = false, runtimePresent = false;
         D3D_GetRenderPlan(planRenderW, planRenderH, planOutputW, planOutputH,
                           plannedDlss, runtimePresent);
-        const bool direct = TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        const bool direct = !DlssgWantsGeometry() && TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
             !(dlss::kEnableDlss21StereoBatch && plannedDlss) && !g_config.dlss_debug_view &&
             !Dlss_UsesSharedTextures() &&
             (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) &&
@@ -4479,6 +4490,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         if (!usingDirect)
             g_context->CopySubresourceRegion(state.depthCopy, 0, 0, 0, 0, texture, 0, nullptr);
         state.depthValid = true;
+        state.depthSerial = g_preparedViewSerialPublished.load(std::memory_order_acquire);
         if (!g_dlssDepthSourceLogged)
         {
             g_dlssDepthSourceLogged = true;
@@ -5580,8 +5592,9 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             g_dlssBatchAttemptedThisFrame = false;
             g_dlssBatchFailedFrames = 0;
             g_dlssBatchSuppressed = false;
-            if (g_dlssEye[0].output || g_dlssEye[1].output || g_dlssSceneDepthDsv ||
-                g_dlssDepthViewCount)
+            if (g_dlssEye[0].output || g_dlssEye[1].output ||
+                (!DlssgWantsGeometry() && (g_dlssSceneDepthDsv || g_dlssDepthViewCount ||
+                    g_dlssEye[0].depthCopy || g_dlssEye[1].depthCopy)))
             {
                 ReleaseDlssResources();
                 LOG("DLSS: disabled or optional runtime absent; resources released");
@@ -18695,6 +18708,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         const int fgRequested=stereo_fg::Mode(g_config.reclaimer_frame_generation);
         if (g_hostIsProjectReclaimer && fgRequested!=g_lastRequestedFg) {
             LOG("Stereo FG selection: %s (%d)",stereo_fg::Name(fgRequested),fgRequested);
+            g_stereoFg.Reset();
+            g_dlssgFailed=false;
+            g_status.dlssgStatus[0]=0;
+            g_status.lastStereoMode=0;
             g_lastRequestedFg=fgRequested;
             g_gameplayRates={};
         }
@@ -19808,11 +19825,16 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
                             g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
                             g_fgEyeSerial[1].load()==g_preparedFrame.serial;
+                        const bool nativePair=g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
+                            !reclaimerDlss && reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
+                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height);
+                        const bool nvidia=fgRequested==stereo_fg::Nvidia;
+                        if (gameplayPair && nvidia && !g_dlssgFailed && (!g_fgCopySupported ||
+                            (!nativePair && !reclaimerPairReady)))
+                            g_stereoFg.Waiting(!g_fgCopySupported ? "XR runtime declined stereo copies" :
+                                "waiting for both reconstructed eyes or native resolution");
                         if (gameplayPair && g_hostOwnsRenderSize && g_fgCopySupported && fgRequested &&
-                            g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
-                            !reclaimer_dlss::ActiveCanvas().dlss &&
-                            reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
-                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height)) {
+                            (nativePair || (nvidia && reclaimerPairReady))) {
                             StereoFrameGenerator::Sample sample{};
                             sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
                             const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
@@ -23807,6 +23829,7 @@ void VR_BeforePresent(IDXGISwapChain* sc)
         ReleaseDesktopViewerResources();
         ReleaseSpectatorFlatCopy();
         ReleaseSourceViews();
+        g_stereoFg.Reset();
         ReleaseDlssResources();
         if (g_sceneColorRtv)
         {
@@ -24651,7 +24674,7 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
     if (eye < 0 || eye > 1)
         return;
     DlssEyeState& state = g_dlssEye[eye];
-    if (!VR_DlssWantsEyeCamera())
+    if (!NeedsEyeGeometry())
     {
         state.published = false;
         return;
@@ -26830,9 +26853,9 @@ bool VR_RedirectRenderTargets(ID3D11DeviceContext* context, UINT count,
         }
     }
     // DLSS depth tracking: pointer compares only, and only inside a real eye
-    // render while the upscaler is selected.
+    // render while the upscaler or NVIDIA Frame Generation needs it.
     if (depth && !scope && eye >= 0 && eye <= 1 &&
-        VR_DlssWantsEyeCamera())
+        NeedsEyeGeometry())
         DlssNoteEyeDepth(depth, sceneChanged);
     return changed;
 }

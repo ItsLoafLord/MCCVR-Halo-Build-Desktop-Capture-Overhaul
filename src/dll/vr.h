@@ -1321,6 +1321,7 @@ struct VrStatus
     unsigned gameWidth, gameHeight;
     float fps;
     // Zero means no complete gameplay window. Persist the last one while F1 is open.
+    char dlssgStatus[192];
     int lastStereoMode; // mode + 1, including Off
     float lastRealFps, lastGeneratedFps, lastPanelHz;
 };
