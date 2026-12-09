@@ -6,6 +6,13 @@
 struct StereoCadence {
     unsigned samples{}, slow{}, remaining{};
     double total{}, baseline{};
+    // Do not put a synthetic view in front of a real one unless the
+    // runtime has already offered two adjacent display opportunities.
+    static bool Adjacent(bool render, double beforeMs, double afterMs, double periodMs) noexcept {
+        return render && periodMs > 0 &&
+            beforeMs >= .8*periodMs && beforeMs <= 1.2*periodMs &&
+            afterMs >= .8*periodMs && afterMs <= 1.2*periodMs;
+    }
     bool Allow(double elapsedMs, double periodMs) noexcept {
         if (!(periodMs > 0 && elapsedMs > 0 && elapsedMs <= 3.5*periodMs)) {
             *this = {};

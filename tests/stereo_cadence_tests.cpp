@@ -5,6 +5,12 @@
 int main() {
     for (double hz : {72., 90., 120.}) {
         const double p = 1000/hz;
+        CHECK(StereoCadence::Adjacent(true,p,p,p));
+        CHECK(!StereoCadence::Adjacent(false,p,p,p));
+        CHECK(!StereoCadence::Adjacent(true,2*p,p,p));
+        CHECK(!StereoCadence::Adjacent(true,p,2*p,p));
+        CHECK(!StereoCadence::Adjacent(true,p,0,p));
+        CHECK(!StereoCadence::Adjacent(true,p,-p,p));
         StereoCadence gate;
         for (int i=0; i<240; ++i) CHECK(!gate.Allow(p*(i%8 ? 1.2 : 3),p));
         for (int i=0; i<23; ++i) CHECK(!gate.Allow(2*p,p));

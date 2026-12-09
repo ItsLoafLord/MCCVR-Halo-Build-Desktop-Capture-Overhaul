@@ -34,10 +34,32 @@ struct StereoFrameGenerator
     LONGLONG captureQpc{};
 
     StereoCadence cadence{};
+    XrTime lastRealTime{}, currentTime{};
+    unsigned unavailable{}, uneven{};
+    bool EndpointReady(const Sample& s) {
+        // Once valid, this packet is immutable until the single render
+        // consumer acknowledges it. Peek only. PrepareNextFrame owns the
+        // sequence handshake and is still the sole Begin for the endpoint.
+        const auto epoch=g_framePacingSessionEpoch.load(std::memory_order_acquire);
+        if (!g_waitThread || g_waitThreadStop.load() || g_waitPipelineFaulted.load() ||
+            !g_waitedStateValid.load(std::memory_order_acquire) ||
+            g_waitedSessionEpochStart.load()!=epoch || g_waitedSessionEpochEnd.load()!=epoch ||
+            g_waitedPacketSequence.load()!=g_waitConsumedSequence.load()+1) {
+            ++unavailable;
+            return false;
+        }
+        if (!lastRealTime || !StereoCadence::Adjacent(g_waitedFrameState.shouldRender!=0,
+                (s.time-lastRealTime)/1e6, (g_waitedFrameState.predictedDisplayTime-s.time)/1e6, s.periodMs)) {
+            ++uneven;
+            return false;
+        }
+        return true;
+    }
     void BreakHistory() {
         count=0;
         cadence={};
         captureQpc=0;
+        lastRealTime=0;
     }
     void Reset() {
         if (chain) xrDestroySwapchain(chain);
@@ -164,6 +186,7 @@ struct StereoFrameGenerator
         const double elapsed=captureQpc ? QpcMs(now.QuadPart-captureQpc) : 0;
         captureQpc=now.QuadPart;
         ++rendered;
+        currentTime=s.time;
         if (mode==1 && !cadence.Allow(elapsed,s.periodMs)) {
             count=0;
             return false; // no history copies, compute, or extra XR wait
@@ -186,6 +209,7 @@ struct StereoFrameGenerator
         next=(next+1)%slots; count=std::min(count+1,slots);
 
         if (count<slots) return false;
+        if (mode==1 && !EndpointReady(s)) return false;
         if (mode==2) {
             const auto d1=prev.sample.time-first.sample.time, d2=s.time-prev.sample.time;
             if (reading || GetTickCount64()<nextQualityMs || std::abs(d1-d2)>std::min(d1,d2)/5) return false;
@@ -221,6 +245,7 @@ struct StereoFrameGenerator
     void Report(bool real, bool generated, XrDuration delay) {
         if (!mode || !captureQpc) return;
         if (real) {
+            lastRealTime=currentTime+delay;
             ++acceptedReal; LARGE_INTEGER t{}; QueryPerformanceCounter(&t);
             latencySum+=QpcMs(t.QuadPart-captureQpc); predictionDelaySum+=delay/1e6;
         }
@@ -231,9 +256,10 @@ struct StereoFrameGenerator
         double seconds=(now-reportStart)/1000.;
         LOG("Stereo FG: %.1f real renders/s, XR accepted %u real + %u generated in %.2fs; "
             "real capture to xrEndFrame return %.2f ms, extra predicted display delay %.2f ms; "
-            "stereo midpoint GPU %.2f ms (%u samples); %s",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
+            "stereo midpoint GPU %.2f ms (%u samples); %s; bypassed %u unready, %u uneven",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
             latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
-            mode==2 ? "validation" : cadence.remaining ? "generating" : "native cadence");
+            mode==2 ? "validation" : cadence.remaining ? "generating" : "native cadence",unavailable,uneven);
+        unavailable=uneven=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;
     }
