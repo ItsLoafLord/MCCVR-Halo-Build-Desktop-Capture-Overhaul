@@ -5,12 +5,42 @@
 // scale in the frame (HudScale) is every title's.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace aim_frame
 {
     inline constexpr float kDegToRad = 0.01745329f;
     inline constexpr float kRadToDeg = 57.29578f;
+
+    // Compare the observer's stock vertical half-angle tangents. A zoom detent
+    // is an index, and different weapons can use different optics at that index.
+    struct StockZoomReference
+    {
+        uint32_t generation{};
+        float hipTangent{};
+        uint64_t lastZoomMs{};
+
+        float Observe(uint32_t currentGeneration, int level, float fovRadians, uint64_t nowMs)
+        {
+            if (generation != currentGeneration) {
+                *this = {};
+                generation = currentGeneration;
+            }
+            if (!generation || !(fovRadians > .001f && fovRadians < 3.1f))
+                return 1.f;
+            const float tangent = std::tan(.5f * fovRadians);
+            if (level < 0) {
+                // The zoom level can clear before the camera finishes widening.
+                if (!lastZoomMs || nowMs - lastZoomMs > 500 || tangent > hipTangent)
+                    hipTangent = tangent;
+                return 1.f;
+            }
+            lastZoomMs = nowMs;
+            return hipTangent > 0.f ? std::clamp(hipTangent / tangent, 1.f, 32.f) : 1.f;
+        }
+    };
 
     // The width to show a picture of the tangents `tanX` x `tanY` at, for the frame-size setting `sizeDeg`, which is
     // the width of a frame of the flat game's `flatAspect`. A squarer picture keeps that frame's height: shown at the

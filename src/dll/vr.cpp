@@ -131,6 +131,7 @@
 #include "../common/log.h"
 #include "../common/config.h"
 #include "../common/halo3_presentation.h"
+#include "../common/aim_frame_logic.h"
 #include "../common/cutscene_theater_logic.h"
 #include "../common/frame_pacing_logic.h"
 #include "../common/halo4_render_logic.h"
@@ -15602,6 +15603,41 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 #endif
     } g_handSmoothing;
 
+    // Runs before both the Halo 2 sight snapshot and the Aim Frame quad consume the hands.
+    float ScopedHandZoomFactor()
+    {
+        static aim_frame::StockZoomReference halo2Reference;
+        const GameTitle title = TitleAdapter_GetActiveTitle();
+        if (!g_config.zoom_smoothing || TitleAdapter_GetRuntimeMode() != RuntimeMode::Gameplay ||
+            (title != GameTitle::Halo3 && title != GameTitle::Halo2)) {
+            halo2Reference = {};
+            return 1.f;
+        }
+        if (title == GameTitle::Halo3)
+            halo2Reference = {};
+        if (VR_IsScopeActive())
+            return VR_GetScopeZoom();
+
+        int level = -1;
+        if (!Game_ReadZoomLevel(level))
+            return 1.f;
+        float factor = 1.f;
+        if (title == GameTitle::Halo2) {
+            float stockVerticalFov = 0.f;
+            if (!Halo2Observer6Dof_ReadStockVerticalFov(stockVerticalFov))
+                return 1.f;
+            factor = halo2Reference.Observe(TitleAdapter_GetGeneration(title), level, stockVerticalFov,
+                                            GetTickCount64());
+        } else {
+            factor = halo3_presentation::magnification.load(std::memory_order_relaxed);
+        }
+        if (level < 0)
+            return 1.f;
+        if (Game_AimFrameZoomOwnsZoom() && !VR_DlssWantsEyeCamera())
+            factor *= g_config.aim_frame_strength[level > 0 ? 1 : 0];
+        return factor;
+    }
+
     // `aim[h]` is the hand's located aim pose and `grip[h]` its grip position, both raw; on return they are the
     // steadied pair, rigidly related as they were. The grip's position is the one filtered when it was located
     // (as in Campaign Evolved, so turning the wrist in place does not drag the hand), the aim pose's own
@@ -15612,18 +15648,22 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         auto& runtime = g_handSmoothing;
         const bool on = g_config.hand_smoothing;
         const int hands = std::clamp(g_config.hand_smoothing_hands, 0, 2);
-        float zoomTime=0;
-        if (g_config.zoom_smoothing && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
-            TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay) {
-            int level=-1;
-            float factor=1;
-            if (VR_IsScopeActive()) factor=VR_GetScopeZoom();
-            else if (Game_ReadZoomLevel(level) && level>=0) {
-                factor=halo3_presentation::magnification.load(std::memory_order_relaxed);
-                if (Game_AimFrameZoomOwnsZoom() && !VR_DlssWantsEyeCamera())
-                    factor*=g_config.aim_frame_strength[level>0 ? 1 : 0];
+        const float zoomFactor = ScopedHandZoomFactor();
+        const float zoomTime = halo3_presentation::ZoomTime(zoomFactor, g_config.zoom_smoothing_ms,
+                                                             g_config.zoom_smoothing_max_ms);
+        // Report the settled setting too, since the stock FOV animates into zoom.
+        static float reportedZoomMs = 0.f;
+        static uint64_t lastZoomReport = 0;
+        if (TitleAdapter_GetActiveTitle() == GameTitle::Halo2 && zoomTime > 0.f) {
+            const float ms = zoomTime * 1000.f;
+            const uint64_t now = GetTickCount64();
+            if (!reportedZoomMs || (now - lastZoomReport >= 500 && std::abs(ms - reportedZoomMs) >= 1.f)) {
+                LOG("Halo 2 scoped hand smoothing: %.2fx, %.1f ms", zoomFactor, ms);
+                reportedZoomMs = ms;
+                lastZoomReport = now;
             }
-            zoomTime=halo3_presentation::ZoomTime(factor,g_config.zoom_smoothing_ms,g_config.zoom_smoothing_max_ms);
+        } else {
+            reportedZoomMs = 0.f;
         }
         if (runtime.reportedOn != (on ? 1 : 0) || runtime.reportedHands != hands)
         {

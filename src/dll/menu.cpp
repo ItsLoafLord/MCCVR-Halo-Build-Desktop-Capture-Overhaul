@@ -3275,7 +3275,7 @@ namespace
         {
         if (SectionHeader("Aim Frame Zoom (every game)##section", ImGuiTreeNodeFlags_None))
         {
-        changed |= ImGui::Checkbox("Steady weapon while zoomed (Halo 3 / Reclaimer)", &g_config.zoom_smoothing);
+        changed |= ImGui::Checkbox("Steady weapon while zoomed (Halo 2 / Halo 3 / Reclaimer)", &g_config.zoom_smoothing);
         if (g_config.zoom_smoothing) {
             changed |= vr_menu::SliderFloat("Smoothing per doubling of zoom", &g_config.zoom_smoothing_ms,0,200,"%.0f ms");
             changed |= vr_menu::SliderFloat("Maximum zoom smoothing", &g_config.zoom_smoothing_max_ms,0,200,"%.0f ms");

@@ -145,6 +145,15 @@ void Refusals()
 
 int main()
 {
+    StockZoomReference reference;
+    const float hip = 2.f * std::atan(1.3f);
+    const float scoped = 2.f * std::atan(1.3f / 3.f);
+    Check(reference.Observe(1, -1, hip, 100) == 1.f, "hip fire stays unfiltered");
+    Check(Near(reference.Observe(1, 0, scoped, 200), 3.f, .001f), "first zoom detent uses the measured optic");
+    Check(reference.Observe(1, -1, scoped, 220) == 1.f, "release ends smoothing immediately");
+    Check(Near(reference.Observe(1, 0, scoped, 250), 3.f, .001f), "rapid rezoom keeps the hip reference");
+    Check(reference.Observe(2, 0, scoped, 300) == 1.f, "new level discards the previous camera");
+    Check(reference.Observe(2, 0, kNaN, 320) == 1.f, "invalid camera leaves the filter off");
     ShownWidth();
     Readback();
     EyeAlongTheAim();
