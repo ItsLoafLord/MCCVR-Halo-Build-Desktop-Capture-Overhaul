@@ -118,7 +118,7 @@ bool VR_IsTwoHandAiming() { return false; }
 const char* VR_ControllerProfileName(bool) { return "none: no headset session"; }
 uint32_t VR_HolsterCaptureCount() noexcept { return 0; }
 uint32_t VR_HolsterCaptureTimedOut() noexcept { return 0; }
-void VR_GetDlssStatus(char* out, size_t size) { Blank(out, size); }
+bool VR_GetDlssStatus(char* out, size_t size) { Blank(out, size); return false; }
 void VR_GetStatus(VrStatus& status) { status = VrStatus{}; }
 void VR_HolsterCaptureArm(bool) noexcept {}
 void VR_RecalibratePhysicalCrouch() noexcept {}

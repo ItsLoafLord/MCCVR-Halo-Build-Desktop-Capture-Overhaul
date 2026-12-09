@@ -44,6 +44,7 @@
 #include "../common/roomscale_recenter_logic.h"
 #include "../common/reclaimer_host_logic.h"
 #include "../common/reclaimer_dlss_quality.h"
+#include "dlssg_profile.h"
 #include "../common/weapon_interaction_logic.h"
 #include "../common/vr_action_passthrough.h"
 #include "../common/grenade_throw_gesture_logic.h"
@@ -256,6 +257,54 @@ namespace
         NamedDropdown named(label);
         return ImGui::Combo(label,std::forward<Args>(args)...);
     }
+    void DrawDlssgProfile()
+    {
+#if HALOMCCVR_SETTINGS_WINDOW
+        ImGui::TextWrapped("DLSS-G model presets are available in F1 while the game is running.");
+#else
+        if (!ImGui::TreeNode("DLSS-G model preset (NVIDIA driver)"))
+            return;
+        static dlssg_profile::Result result{};
+        static int choice = dlssg_profile::Default;
+        static bool pending = false;
+        if (dlssg_profile::mailbox.receive(result))
+        {
+            pending = false;
+            choice = result.profile.selection();
+        }
+        ImGui::TextWrapped("Applies to this game's NVIDIA profile and persists across restarts. "
+            "The driver may ignore a request. Preset B needs extra UI support that MCCVR cannot verify.");
+        if (pending)
+            ImGui::TextDisabled("Waiting for the NVIDIA driver...");
+        else
+        {
+            if (ImGui::Button("Read NVIDIA profile"))
+                pending = dlssg_profile::mailbox.read();
+            if (result.message[0])
+                ImGui::TextWrapped("%s", result.message);
+            if (result.ready)
+            {
+                const auto& profile = result.profile;
+                if (profile.apps)
+                    ImGui::TextWrapped("%s applies to %u program entries.", profile.name, profile.apps);
+                else
+                    ImGui::TextWrapped("Apply will create a driver profile named %s.", profile.name);
+                constexpr const char* names[]{"Driver default", "Preset A", "Preset B (experimental)", "Custom"};
+                ImGui::TextWrapped("Saved request   %s", names[profile.selection()]);
+                if (profile.selection() == dlssg_profile::Custom)
+                    ImGui::TextWrapped("The existing override is custom. Applying replaces it.");
+                Combo("DLSS-G preset", &choice, names, 3);
+                if (choice == dlssg_profile::Default)
+                    ImGui::TextWrapped("Default removes the two local FG model overrides and allows inherited settings.");
+                if (!pending && choice != dlssg_profile::Custom && choice != profile.selection() &&
+                    ImGui::Button("Apply to NVIDIA profile"))
+                    pending = dlssg_profile::mailbox.apply(choice);
+            }
+        }
+        ImGui::TreePop();
+#endif
+    }
+
     bool BeginCombo(const char* label,const char* preview,ImGuiComboFlags flags=0)
     {
         NamedDropdown named(label);
@@ -3939,6 +3988,7 @@ namespace
                              "Off\0Adaptive 2x (legacy shader)\0Measure legacy shader\0Fixed 2x (legacy shader)\0NVIDIA DLSS Frame Generation 2x\0");
             else
                 changed |= ImGui::Checkbox("NVIDIA DLSS Frame Generation 2x (MCC)", &g_config.mcc_dlssg);
+            DrawDlssgProfile();
             const int requested = stereo_fg::Selection(reclaimer, g_config.mcc_dlssg, g_config.reclaimer_frame_generation);
             if (requested==stereo_fg::Nvidia) {
                 ImGui::TextWrapped("Experimental stereo gameplay only. Close F1 to play. Works with Upscaler Off or DLSS. At 90 Hz, targets 45 real and 45 generated FPS. Adds latency.");
@@ -3975,10 +4025,15 @@ namespace
         if (upscaler == dlss::kUpscalerDlss)
         {
             changed |= Combo("DLSS quality", &quality, "DLAA\0Quality\0Balanced\0Performance\0Ultra Performance\0");
-            changed|=Combo("DLSS model",&g_config.dlss_preset,"Runtime default\0F (CNN)\0J\0K\0L\0M\0E (CNN)\0");
+            changed|=Combo("DLSS upscaling model",&g_config.dlss_preset,"Runtime default\0F (CNN)\0J\0K\0L\0M\0E (CNN)\0");
             changed|=ImGui::Checkbox("Temporal jitter",&g_config.dlss_jitter);
-            char status[512]{};VR_GetDlssStatus(status,sizeof(status));
-            ImGui::TextWrapped("%s",status);
+            char status[512]{};
+            const bool fallback = VR_GetDlssStatus(status, sizeof(status));
+            if (fallback)
+                ImGui::PushStyleColor(ImGuiCol_Text, Rgb(kWarning));
+            ImGui::TextWrapped("%s", status);
+            if (fallback)
+                ImGui::PopStyleColor();
             if (reclaimer)
             {
                 changed |= ImGui::Checkbox("Limit DLSS output to headset pixel count", &g_config.reclaimer_dlss_limit_output);

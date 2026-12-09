@@ -1416,7 +1416,8 @@ void VR_DlssBeginEyeDepthWindow(int eye);
 void VR_DlssEndEyeDepthWindow(int eye);
 // Plain-language DLSS state for the F1 menu ("off", "ready ...",
 // "unavailable: ...", "active ...").
-void VR_GetDlssStatus(char* out, size_t bytes);
+// Returns true when stereo DLSS failed repeatedly and the VR resolve took over.
+bool VR_GetDlssStatus(char* out, size_t bytes);
 // This session's render plan for the F1 menu: what the game is rendering now
 // (zero until its backbuffer exists), what this start planned, the headset
 // picture size the DLSS output has, whether the render was shrunk for DLSS,

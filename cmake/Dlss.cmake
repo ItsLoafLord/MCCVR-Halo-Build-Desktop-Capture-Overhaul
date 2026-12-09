@@ -8,6 +8,21 @@ FetchContent_Declare(dlss_sdk
     GIT_SHALLOW FALSE
     GIT_SUBMODULES "")
 FetchContent_MakeAvailable(dlss_sdk)
+
+# The NGX stereo evaluation API has no model hint for FG. Use the NVIDIA
+# driver profile API only on explicit F1 requests. Its loader is static.
+FetchContent_Declare(nvapi_sdk
+    GIT_REPOSITORY https://github.com/NVIDIA/nvapi.git
+    GIT_TAG 51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e
+    GIT_SHALLOW FALSE
+    GIT_SUBMODULES "")
+FetchContent_MakeAvailable(nvapi_sdk)
+target_sources(halo3xr PRIVATE src/dll/dlssg_profile.cpp)
+target_include_directories(halo3xr SYSTEM PRIVATE "${nvapi_sdk_SOURCE_DIR}")
+target_link_libraries(halo3xr PRIVATE "${nvapi_sdk_SOURCE_DIR}/amd64/nvapi64.lib")
+install(FILES "${nvapi_sdk_SOURCE_DIR}/License.txt"
+    DESTINATION licenses/NVIDIA-NVAPI COMPONENT dist)
+
 set(HALOMCCVR_DLSS_NGX_LIB
     "${dlss_sdk_SOURCE_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib")
 if(NOT EXISTS "${HALOMCCVR_DLSS_NGX_LIB}")

@@ -93,6 +93,7 @@
 #include "smaa_resource.h"
 #include "dlss.h"
 #include "dlssg.h"
+#include "dlssg_profile.h"
 #include "dlss_camera_ps.h"
 #include "dlss_debug_ps.h"
 #include "dlss_copy_ps.h"
@@ -1089,6 +1090,7 @@ namespace
     // Plain-language state for the F1 menu.
     SRWLOCK g_dlssStatusLock = SRWLOCK_INIT;
     char g_dlssStatusText[256] = "off";
+    bool g_dlssStatusFallback = false; // protected by g_dlssStatusLock
     uint64_t g_dlssStatusMs = 0;
 
     // Halo 4 scene-target discovery state. Two-phase, because deciding at bind
@@ -4117,9 +4119,10 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         }
     }
 
-    void SetDlssStatus(const char* text)
+    void SetDlssStatus(const char* text, bool fallback = false)
     {
         AcquireSRWLockExclusive(&g_dlssStatusLock);
+        g_dlssStatusFallback = fallback;
         snprintf(g_dlssStatusText, sizeof(g_dlssStatusText), "%s", text);
         ReleaseSRWLockExclusive(&g_dlssStatusLock);
     }
@@ -5668,13 +5671,15 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
                 ReleaseDlssResources();
                 if (hostPlan.dlss) {
                     LOG("Reclaimer DLSS: repeated incomplete stereo evaluations; using spatial resolve at the startup canvas");
-                    SetDlssStatus("Reclaimer DLSS: incomplete stereo evaluations; spatial resolve");
+                    SetDlssStatus("DLSS fallback. Reclaimer is using spatial scaling.", true);
                 } else {
                 LOG("DLSS: eye resolve failed for 16 consecutive admitted "
                     "frames; releasing it and requesting the full-resolution "
                     "stock resolve (change a DLSS setting to retry)");
-                SetDlssStatus("not running: persistent eye-resolve failure; "
-                    "returning to full resolution (change a DLSS setting to retry)");
+                char failure[256]{};
+                snprintf(failure, sizeof(failure), "DLSS fallback. Returning to full resolution. "
+                    "%.125s Change quality or model to retry.", g_dlssFallbackReason);
+                SetDlssStatus(failure, true);
                 }
             }
         }
@@ -24144,6 +24149,7 @@ void VR_AfterPresent(IDXGISwapChain* sc, int64_t presentStartQpc,
 
 void VR_FramePacingWorkerPoll()
 {
+    dlssg_profile::Poll();
     NativeMenuPointer_ReportFailures();
     Input_ReportGamePolls();
     // Keep exceptional pipeline reporting off the game's render path. Packet
@@ -24895,13 +24901,15 @@ bool VR_GetEyeJitter(int eye, float& outNdcX, float& outNdcY)
     return true;
 }
 
-void VR_GetDlssStatus(char* out, size_t bytes)
+bool VR_GetDlssStatus(char* out, size_t bytes)
 {
     if (!out || !bytes)
-        return;
+        return false;
     AcquireSRWLockShared(&g_dlssStatusLock);
     snprintf(out, bytes, "%s", g_dlssStatusText);
+    const bool fallback = g_dlssStatusFallback;
     ReleaseSRWLockShared(&g_dlssStatusLock);
+    return fallback;
 }
 
 bool VR_GetRuntimeEyeResolution(unsigned& width, unsigned& height)

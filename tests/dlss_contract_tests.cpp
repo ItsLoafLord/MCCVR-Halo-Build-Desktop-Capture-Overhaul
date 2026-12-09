@@ -1,5 +1,6 @@
 // Adapted from pancreations 3f86346: production math and frame ownership tests.
 #include "../src/common/dlss_logic.h"
+#include "../src/dll/dlssg_profile.h"
 #include "../src/common/dlss_frame_result.h"
 #include "../src/common/live_resize_logic.h"
 #include "../src/common/dlss_depth_tracking.h"
@@ -13,6 +14,46 @@ static void Check(bool condition, const char* reason) {
     if (!condition) { ++g_failures; std::cerr << reason << "\n"; }
 }
 int main() {
+    {
+        using namespace dlssg_profile;
+        Mailbox box;
+        Result ui{};
+        unsigned writes = 0;
+        auto worker = [&](int request, const Profile& before) {
+            Result r{};
+            r.ready = true;
+            r.profile = before;
+            if (request >= 0) {
+                ++writes;
+                r.profile.enabled = {1, request != Default};
+                r.profile.model = {static_cast<unsigned>(request), request != Default};
+            }
+            return r;
+        };
+        box.poll(worker);
+        Check(!box.apply(A) && box.read() && !box.read() && !box.apply(B),
+              "a profile read must complete before applying");
+        box.poll(worker);
+        Check(!box.apply(A) && box.receive(ui) && !box.receive(ui) && !writes &&
+              !box.apply(Default) && !box.apply(Custom) && !box.apply(-1),
+              "profile reads never write or enable invalid presets");
+        for (int preset : {A, B, Default}) {
+            Check(box.apply(preset) && !box.apply(preset), "one outstanding preset request");
+            box.poll(worker);
+            box.poll(worker);
+            Check(box.receive(ui) && ui.profile.selection() == preset && !box.apply(preset),
+                  "read back each selection once");
+        }
+        Check(writes == 3, "polling an idle worker never reapplies a preset");
+        Profile other{};
+        other.model = {B, false};
+        Check(other.selection() == Default, "inherited requests stay inherited");
+        other.model.local = true;
+        Check(other.selection() == Custom, "partial overrides must not be called active");
+        other.enabled = {1, true};
+        other.model.data = 47;
+        Check(other.selection() == Custom, "unknown driver presets are never silently replaced");
+    }
     {
         const auto raw = dlss::PlanRender(2912, 2100, 1.32f, dlss::kUpscalerDlss,
             static_cast<int>(dlss::Quality::MaxQuality), true);
@@ -30,17 +71,31 @@ int main() {
             dlss::PlanPresentation(raw, RuntimeMode::Paused), h2, true);
         Check(!menu.dlss && menu.renderW == 3844 && menu.renderH == 2772,
               "flat presentation retains its configured canvas");
+        struct Case { dlss::Quality mode; int w, h; };
+        constexpr Case recorded[] = {
+            {dlss::Quality::Balanced, 2228, 1608},
+            {dlss::Quality::MaxPerformance, 1924, 1388},
+            {dlss::Quality::UltraPerformance, 1280, 924},
+        };
+        for (const auto& row : recorded) {
+            const auto request = dlss::PlanRender(2912, 2100, 1.32f, dlss::kUpscalerDlss,
+                static_cast<int>(row.mode), true);
+            const auto aligned = dlss::AlignAnniversaryPlan(request, h2, true);
+            Check(aligned.renderW == row.w && aligned.renderH == row.h &&
+                  aligned.mode == row.mode && aligned.dlss,
+                  "Saber lower quality settings use matching four-pixel depth grids");
+        }
         for (int mode=0; mode<=dlss::kModeMax; ++mode)
             for (int pct=50; pct<=200; ++pct) {
                 const auto plan = dlss::PlanRender(2912, 2100, pct/100.f,
                     dlss::kUpscalerDlss, mode, true);
                 const auto aligned = dlss::AlignAnniversaryPlan(plan, h2, true);
                 const float inverse = 1.f / dlss::ModeRatio(plan.mode);
-                Check(aligned.dlss && !(aligned.renderW%2) && !(aligned.renderH%2) &&
+                Check(aligned.dlss && !(aligned.renderW%4) && !(aligned.renderH%4) &&
                       aligned.renderW == dlss::ScaleRender(aligned.outputW, inverse) &&
                       aligned.renderH == dlss::ScaleRender(aligned.outputH, inverse) &&
-                      std::abs(aligned.outputW-plan.outputW)<=4 &&
-                      std::abs(aligned.outputH-plan.outputH)<=4 &&
+                      std::abs(aligned.outputW-plan.outputW)<=6 &&
+                      std::abs(aligned.outputH-plan.outputH)<=6 &&
                       dlss::PlannedOutput(aligned.renderW,aligned.renderH,
                           aligned.outputW,aligned.outputH,2112,2304).width != 0,
                       "Anniversary preserves NGX ratios and admissible output aspect");
