@@ -17,6 +17,7 @@
 #include "weapon_interaction_logic.h"
 #include "flashlight_input.h"
 #include "dlss_logic.h"
+#include "stereo_cadence.h"
 #include "roomscale_recenter_logic.h"
 #include "aim_lead_logic.h"
 #include "vr_desktop_mirror_logic.h"
@@ -2062,7 +2063,7 @@ void ConfigLoad(const wchar_t* path)
         }
         if (!strcmp(key, "reclaimer_frame_generation"))
         {
-            g_config.reclaimer_frame_generation = std::clamp(atoi(val), 0, 2);
+            g_config.reclaimer_frame_generation = stereo_fg::Mode(atoi(val));
             continue;
         }
         if (!strcmp(key, "reclaimer_dlss_upscaler"))

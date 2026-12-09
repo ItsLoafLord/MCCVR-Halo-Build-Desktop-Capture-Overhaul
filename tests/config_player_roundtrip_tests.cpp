@@ -83,6 +83,7 @@ int main()
     g_config.aim_frame_hud_size = 0.75f;
     g_config.aim_frame_hud_width_scale = 1.2f;
     g_config.aim_frame_hud_height_scale = 0.9f;
+    g_config.reclaimer_frame_generation = 3;
     g_config.reclaimer_share_device = false;
     g_config.desktop_mirror = false;
     g_config.desktop_mirror_eye = 1;
@@ -117,6 +118,7 @@ int main()
     for (const std::string& line : g_unknownKeys)
         std::printf("FAIL: written by a player build and not read by one: %s\n", line.c_str());
     failures += static_cast<int>(g_unknownKeys.size());
+    Check(g_config.reclaimer_frame_generation==3, "fixed stereo 2x is remembered");
     Check(g_config.mono_rendering, "mono_rendering is remembered");
     Check(g_config.hook_cost_frames == 503, "hook_cost_frames is remembered");
     Check(!g_config.host_ui_panel, "host_ui_panel is remembered");
@@ -192,6 +194,7 @@ int main()
         std::fputs("left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n",legacy);
         std::fclose(legacy);
         ConfigLoad(path);
+        Check(g_config.reclaimer_frame_generation==0, "missing FG key stays off");
         Check(g_config.scoped_visual_recoil_strength == kDefaultScopedRecoilStrength,
               "existing config gets default scope recoil when the key is absent");
         const auto closeTo=[](float a,float b){return std::fabs(a-b)<.0001f;};

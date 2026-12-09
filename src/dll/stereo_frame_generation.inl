@@ -60,6 +60,10 @@ struct StereoFrameGenerator
         cadence={};
         captureQpc=0;
         lastRealTime=0;
+        // Menu, loading and scope time must not dilute the next gameplay rate.
+        reportStart=0;
+        rendered=acceptedReal=acceptedGenerated=gpuSamples=unavailable=uneven=0;
+        latencySum=predictionDelaySum=gpuSum=0;
     }
     void Reset() {
         if (chain) xrDestroySwapchain(chain);
@@ -72,7 +76,7 @@ struct StereoFrameGenerator
     }
     bool Allocate(int requested, unsigned w, unsigned h) {
         mode=requested; width=w; height=h;
-        const bool validate=mode==2;
+        const bool validate=mode==stereo_fg::Validate;
         const D3D_SHADER_MACRO validation[]={{"VALIDATE","1"},{nullptr,nullptr}};
         Ptr<ID3DBlob> code, message;
         if (FAILED(D3DCompile(kStereoOpticalFlowCs,sizeof(kStereoOpticalFlowCs)-1,"stereo midpoint",
@@ -175,11 +179,11 @@ struct StereoFrameGenerator
         }
     }
     bool Capture(ID3D11Texture2D* image,const Sample& s,int requested) {
-        if (failed) return false;
+        if (failed || stereo_fg::Mode(requested)==stereo_fg::Off) return false;
         if (mode!=requested || width!=g_stereoW || height!=g_stereoH) {
             Reset();
             mode=requested; width=g_stereoW; height=g_stereoH;
-            LOG("Stereo FG: %s at %ux%u per eye",mode==2 ? "held-out validation" : "adaptive 2x (optical flow, native cadence check)",width,height);
+            LOG("Stereo FG: %s at %ux%u per eye",stereo_fg::Name(mode),width,height);
         }
         Poll();
         LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
@@ -187,7 +191,7 @@ struct StereoFrameGenerator
         captureQpc=now.QuadPart;
         ++rendered;
         currentTime=s.time;
-        if (mode==1 && !cadence.Allow(elapsed,s.periodMs)) {
+        if (!cadence.CaptureMode(mode,elapsed,s.periodMs)) {
             count=0;
             return false; // no history copies, compute, or extra XR wait
         }
@@ -199,7 +203,7 @@ struct StereoFrameGenerator
             QueryPerformanceCounter(&now);
             captureQpc=now.QuadPart;
         }
-        unsigned slots=mode==2 ? 3 : 2;
+        unsigned slots=mode==stereo_fg::Validate ? 3 : 2;
         Frame& curr=frames[next];
         Frame& prev=frames[(next+slots-1)%slots];
         Frame& first=frames[(next+1)%slots];
@@ -209,13 +213,21 @@ struct StereoFrameGenerator
         next=(next+1)%slots; count=std::min(count+1,slots);
 
         if (count<slots) return false;
-        if (mode==1 && !EndpointReady(s)) return false;
-        if (mode==2) {
+        // The regular OpenXR wait worker still owns the endpoint. Fixed
+        // waits for its next slot instead of requiring an early handoff.
+        if (mode==stereo_fg::Adaptive && !EndpointReady(s)) return false;
+        if (mode==stereo_fg::Fixed && (!g_waitThread || g_waitThreadStop.load() ||
+            g_waitPipelineFaulted.load() || g_waitedStateFailed.load() ||
+            (g_waitedStateValid.load(std::memory_order_acquire) && !g_waitedFrameState.shouldRender))) {
+            ++unavailable;
+            return false;
+        }
+        if (mode==stereo_fg::Validate) {
             const auto d1=prev.sample.time-first.sample.time, d2=s.time-prev.sample.time;
             if (reading || GetTickCount64()<nextQualityMs || std::abs(d1-d2)>std::min(d1,d2)/5) return false;
             nextQualityMs=GetTickCount64()+1000;
         }
-        ID3D11ShaderResourceView* srvs[]={first.srv.Get(),curr.srv.Get(),mode==2 ? prev.srv.Get() : nullptr};
+        ID3D11ShaderResourceView* srvs[]={first.srv.Get(),curr.srv.Get(),mode==stereo_fg::Validate ? prev.srv.Get() : nullptr};
         ID3D11UnorderedAccessView* uav=target.Get();
         deferred->CSSetShader(shader.Get(),nullptr,0);
         deferred->CSSetShaderResources(0,3,srvs);
@@ -223,11 +235,11 @@ struct StereoFrameGenerator
         deferred->Dispatch((width+15)/16,(height+15)/16,2);
         Ptr<ID3D11CommandList> commands;
         if (FAILED(deferred->FinishCommandList(FALSE,&commands))) { Fail("compute recording"); return false; }
-        const bool measure=mode==1 && !timing;
+        const bool measure=stereo_fg::Generates(mode) && !timing;
         if (measure) { g_context->Begin(clock.Get()); g_context->End(gpuStart.Get()); }
         g_context->ExecuteCommandList(commands.Get(),TRUE);
         if (measure) { g_context->End(gpuEnd.Get()); g_context->End(clock.Get()); timing=true; }
-        if (mode==2) {
+        if (mode==stereo_fg::Validate) {
             g_context->CopyResource(readback.Get(),output.Get()); g_context->End(finished.Get()); reading=true;
             return false;
         }
@@ -258,7 +270,7 @@ struct StereoFrameGenerator
             "real capture to xrEndFrame return %.2f ms, extra predicted display delay %.2f ms; "
             "stereo midpoint GPU %.2f ms (%u samples); %s; bypassed %u unready, %u uneven",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
             latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
-            mode==2 ? "validation" : cadence.remaining ? "generating" : "native cadence",unavailable,uneven);
+            mode==stereo_fg::Validate ? "validation" : acceptedGenerated ? "generating" : "native cadence",unavailable,uneven);
         unavailable=uneven=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;

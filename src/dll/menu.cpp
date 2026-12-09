@@ -16,6 +16,7 @@
 #include "lifted_engine.h"
 #include "menu.h"
 #include "../common/hotkey_logic.h"
+#include "../common/stereo_cadence.h"
 #include "../common/flashlight_input.h"
 #include "native_menu_pointer.h"
 #include "host_unload_gate.h"
@@ -3932,9 +3933,24 @@ namespace
         changed |= Combo("Upscaler", &upscaler, "Off\0NVIDIA DLSS (experimental)\0");
         if (reclaimer) {
             changed |= Combo("Stereo frame generation", &g_config.reclaimer_frame_generation,
-                             "Off\0Adaptive 2x (experimental)\0Measure midpoint quality\0");
-            if (g_config.reclaimer_frame_generation) ImGui::TextWrapped(
-                "Requires Upscaler Off and Halo 3 stereo gameplay. Adaptive 2x stays native above half refresh. Measure checks optical flow without submitting extra frames. See Stereo FG in HaloMCCVR.log.");
+                             "Off\0Adaptive 2x (experimental)\0Measure midpoint quality\0Fixed 2x (experimental)\0");
+            if (g_config.reclaimer_frame_generation) {
+                ImGui::TextWrapped("Requires Upscaler Off and Halo 3 stereo gameplay. Close F1 to resume.");
+                if (g_config.reclaimer_frame_generation==stereo_fg::Fixed)
+                    ImGui::TextWrapped("Fixed 2x requests one generated frame per compatible pair. At 90 Hz this can reduce fresh views to 45 FPS and add latency.");
+                else if (g_config.reclaimer_frame_generation==stereo_fg::Adaptive)
+                    ImGui::TextWrapped("Adaptive 2x stays native above roughly half refresh.");
+                else
+                    ImGui::TextWrapped("Measure checks optical flow without submitting extra frames.");
+            }
+            VrStatus timing{};
+            VR_GetStatus(timing);
+            if (timing.lastStereoMode>0) {
+                ImGui::TextWrapped("Last gameplay (%s)   %.1f real + %.1f generated FPS",
+                    stereo_fg::Name(timing.lastStereoMode-1),timing.lastRealFps,timing.lastGeneratedFps);
+                if (timing.lastPanelHz>0)
+                    ImGui::TextDisabled("Headset reported %.1f Hz",timing.lastPanelHz);
+            }
         }
         if (upscaler == dlss::kUpscalerDlss)
         {

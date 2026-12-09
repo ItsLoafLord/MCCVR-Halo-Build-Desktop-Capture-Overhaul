@@ -1320,6 +1320,9 @@ struct VrStatus
     char sessionState[32];
     unsigned gameWidth, gameHeight;
     float fps;
+    // Zero means no complete gameplay window. Persist the last one while F1 is open.
+    int lastStereoMode; // mode + 1, including Off
+    float lastRealFps, lastGeneratedFps, lastPanelHz;
 };
 void VR_GetStatus(VrStatus& out);
 

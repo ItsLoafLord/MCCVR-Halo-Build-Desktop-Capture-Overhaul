@@ -223,10 +223,10 @@ namespace
             weapon_interaction::Button(g_config.weapon_switch_button[index]);
     }
     bool g_touchProProfileEnabled = false;
-    // The headset's real panel rate, read once from the runtime (0 = the runtime
-    // does not expose it). Compared against the rate xrWaitFrame targets us at,
-    // which is a FRACTION of this whenever the runtime reprojects. No rate is
-    // ever assumed: 72, 80, 90, 120, 144 all come from these two numbers.
+    // Read-only runtime rate, distinct from the predicted application period.
+    PFN_xrGetDisplayRefreshRateFB g_readPanelRate=nullptr;
+    StereoRateWindow g_gameplayRates{};
+    int g_lastRequestedFg=-1;
     bool g_refreshRateExtEnabled = false;
     // XR_KHR_composition_layer_color_scale_bias: lets one layer's colour and alpha be scaled at composition.
     // The crosshair's opacity and brightness sliders are that scale on the crosshair's own quad: the same
@@ -17094,14 +17094,33 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         return true;
     }
 
-    // Read the headset's REAL panel rate once, so the log can separate two very
-    // different things that look identical from the frame period alone:
-    //   - the headset is genuinely running slow, versus
-    //   - the runtime is TARGETING us at a fraction of the panel (reprojection),
-    //     which pins us to panel/2 or panel/3 no matter what the GPU could do.
-    // Works for any rate (72, 80, 90, 120, 144); nothing here assumes a number.
+    // Resolve once per session. Reclaimer can move between streaming rates
+    // during a match, so also refresh the reading on the FPS timer.
+    void RefreshPanelRate()
+    {
+        if (!g_readPanelRate || !g_session) return;
+        float hz=0;
+        const XrResult result=g_readPanelRate(g_session,&hz);
+        if (XR_FAILED(result) || !std::isfinite(hz) || hz<=0) {
+            if (g_panelRefreshHz.exchange(0.0f)>0)
+                LOG("headset: live panel rate unavailable (%s)",XrStr(result));
+            return;
+        }
+        const float old=g_panelRefreshHz.exchange(hz);
+        if (std::fabs(hz-old)>.1f) {
+            LOG("headset: panel is running at %.1fHz (previous %.1fHz)",hz,old);
+            g_gameplayRates={};
+            g_stereoFg.BreakHistory();
+        }
+    }
+
     void LogHeadsetPanelRate()
     {
+        g_readPanelRate=nullptr;
+        g_panelRefreshHz.store(0.0f);
+        g_gameplayRates={};
+        g_lastRequestedFg=-1;
+        g_status.lastStereoMode=0;
         if (!g_refreshRateExtEnabled)
         {
             LOG("headset: this runtime does not expose %s, so the panel rate is "
@@ -17118,16 +17137,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 "is enabled; panel rate unknown");
             return;
         }
-        float hz = 0.0f;
-        const XrResult r = getRate(g_session, &hz);
-        if (XR_FAILED(r) || hz <= 0.0f)
-        {
-            LOG("headset: panel rate query failed (%s); panel rate unknown",
-                XrStr(r));
-            return;
-        }
-        g_panelRefreshHz.store(hz, std::memory_order_relaxed);
-        LOG("headset: panel is running at %.1fHz", hz);
+        g_readPanelRate=getRate;
+        RefreshPanelRate();
     }
 
     // --------------------------------------------------------------- frame
@@ -18680,8 +18691,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (!g_preparedFrame.begun)
             return;
         const XrFrameState fs = g_preparedFrame.state;
-        bool fgCandidate=false, fgFresh=false;
-        if (!g_config.reclaimer_frame_generation && (g_stereoFg.mode || g_stereoFg.failed))
+        bool fgCandidate=false, fgFresh=false, gameplayPair=false;
+        const int fgRequested=stereo_fg::Mode(g_config.reclaimer_frame_generation);
+        if (g_hostIsProjectReclaimer && fgRequested!=g_lastRequestedFg) {
+            LOG("Stereo FG selection: %s (%d)",stereo_fg::Name(fgRequested),fgRequested);
+            g_lastRequestedFg=fgRequested;
+            g_gameplayRates={};
+        }
+        if (!fgRequested && (g_stereoFg.mode || g_stereoFg.failed))
             g_stereoFg.Reset();
         HaloCE_SetDlssRequested(TitleAdapter_GetActiveTitle()==GameTitle::HaloCE&&
             g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable());
@@ -19782,20 +19799,20 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 }
                             }
                         }
-                        if (g_fgCopySupported && g_config.reclaimer_frame_generation && everyEyeUploaded && !monoFrame &&
+                        gameplayPair=g_hostIsProjectReclaimer && everyEyeUploaded && !monoFrame &&
                             !theaterProjectionAttempted && !theaterPresentation && !Menu_IsOpen() &&
                             !VR_IsPausePresentation() && g_aimFramePicture.eye.load()<0 &&
                             !g_scopeActive.load() && comfortFadeAlpha<=.01f &&
-                            g_hostIsProjectReclaimer && g_hostOwnsRenderSize &&
                             TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
                             TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay &&
                             g_sessionState==XR_SESSION_STATE_FOCUSED && projectionViews.size()==2 &&
+                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
+                            g_fgEyeSerial[1].load()==g_preparedFrame.serial;
+                        if (gameplayPair && g_hostOwnsRenderSize && g_fgCopySupported && fgRequested &&
                             g_config.reclaimer_dlss_upscaler==dlss::kUpscalerOff &&
                             !reclaimer_dlss::ActiveCanvas().dlss &&
                             reclaimer_dlss::MatchesCanvas(reclaimer_dlss::nativeCanvas,
-                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height) &&
-                            g_fgEyeSerial[0].load()==g_preparedFrame.serial &&
-                            g_fgEyeSerial[1].load()==g_preparedFrame.serial) {
+                                g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height)) {
                             StereoFrameGenerator::Sample sample{};
                             sample.serial=g_preparedFrame.serial; sample.time=fs.predictedDisplayTime;
                             const float panel=g_panelRefreshHz.load(std::memory_order_relaxed);
@@ -19803,7 +19820,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             sample.epoch=g_contactSpaceEpoch.load();
                             sample.generation=TitleAdapter_GetGeneration(GameTitle::Halo3);
                             std::copy_n(projectionViews.data(),2,sample.eye);
-                            fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,g_config.reclaimer_frame_generation);
+                            fgCandidate=g_stereoFg.Capture(g_stereoImages[idx],sample,fgRequested);
                             fgFresh=!g_stereoFg.failed;
                         }
                         const XrResult stereoRelease =
@@ -19820,7 +19837,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                           : "Reach world swapchain release did "
                                             "not complete")
                             : XR_SUCCEEDED(stereoRelease);
-                        if (!stereoReleased) fgCandidate=fgFresh=false;
+                        if (!stereoReleased) gameplayPair=fgCandidate=fgFresh=false;
                         if (theaterProjectionAttempted &&
                             !theaterProjectionReady)
                         {
@@ -22168,9 +22185,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         QueryPerformanceCounter(&endStart);
         if (g_beginFrameQpc.QuadPart)
             g_renderWindowMs.Add(QpcMs(endStart.QuadPart - g_beginFrameQpc.QuadPart));
-        const bool fgWorld=fgFresh && std::find(layers.begin(),layers.end(),
+        const bool stereoWorld=gameplayPair && std::find(layers.begin(),layers.end(),
             reinterpret_cast<XrCompositionLayerBaseHeader*>(&projection))!=layers.end();
-        if (!fgWorld) g_stereoFg.BreakHistory();
+        const bool fgWorld=fgFresh && stereoWorld;
+        if (!fgWorld && g_stereoFg.mode) g_stereoFg.BreakHistory();
         bool midpointAccepted=false;
         bool endpointAvailable=true;
         if (fgWorld && fgCandidate) {
@@ -22189,6 +22207,19 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             }
         }
         XrResult r = endpointAvailable ? xrEndFrame(g_session, &ei) : XR_ERROR_RUNTIME_FAILURE;
+        if (g_hostIsProjectReclaimer) {
+            if (!stereoWorld || r!=XR_SUCCESS || !ei.layerCount)
+                g_gameplayRates={};
+            else if (g_gameplayRates.Add(fgRequested,GetTickCount64(),midpointAccepted)) {
+                g_status.lastStereoMode=fgRequested+1;
+                g_status.lastRealFps=g_gameplayRates.realFps;
+                g_status.lastGeneratedFps=g_gameplayRates.generatedFps;
+                g_status.lastPanelHz=g_panelRefreshHz.load(std::memory_order_relaxed);
+                LOG("Reclaimer stereo: %s, XR accepted %.1f real + %.1f generated per second; panel %.1f Hz, predicted %.1f Hz",
+                    stereo_fg::Name(fgRequested),g_status.lastRealFps,g_status.lastGeneratedFps,
+                    g_status.lastPanelHz,VR_HeadsetRefreshHz());
+            }
+        }
         if (g_stereoFg.mode) {
             const bool accepted=fgWorld && r==XR_SUCCESS && ei.layerCount!=0;
             if (!accepted) g_stereoFg.BreakHistory();
@@ -23858,6 +23889,8 @@ void VR_BeforePresent(IDXGISwapChain* sc)
         g_status.fps = (float)g_fpsFrames * freq.QuadPart / (float)(now.QuadPart - g_fpsTimer.QuadPart);
         g_fpsFrames = 0;
         g_fpsTimer = now;
+        if (g_hostIsProjectReclaimer && g_sessionRunning)
+            RefreshPanelRate();
         // Every 10 s, put the frame rate in the log so performance reports
         // ("fps has been lower") can be tied to a session and a build.
         static int fpsLogCountdown = 10;
@@ -24600,7 +24633,7 @@ bool VR_CaptureRenderedEye(int eye)
     if (g_rasterRedirected[eye] && g_eyeCache[eye])
     {
         g_eyeHasImage[eye] = true;
-        if (g_config.reclaimer_frame_generation)
+        if (g_hostIsProjectReclaimer)
             g_fgEyeSerial[eye].store(g_preparedViewSerialPublished.load(std::memory_order_acquire));
         return true;
     }
