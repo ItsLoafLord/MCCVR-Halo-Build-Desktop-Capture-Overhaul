@@ -93,6 +93,19 @@ int main()
     Check(Crc32(h3Bytes,sizeof(h3Bytes))==kHalo3OdstConsumer&&Crc32(reachBytes,sizeof(reachBytes))==kReachConsumer,
         "independent known CRC fixtures");
     Bloom_ObserveShaderCreated(shader,h3Bytes,sizeof(h3Bytes));Bind(context.Get(),a.Get(),b.Get(),shader);
+    auto second=reinterpret_cast<ID3D11PixelShader*>(uintptr_t(0x12350));
+    Bloom_ObserveShaderCreated(second,h3Bytes,sizeof(h3Bytes));
+    Bloom_ObserveShaderCreated(shader,"other",5);
+    Bloom_ObserveShader(context.Get(),second,0,true);
+    Check(Bloom_Halo3ConsumerBound(),"compact lookup still sees a consumer beyond a vacant slot");
+    Bloom_ObserveShader(context.Get(),shader,0,true);
+    Check(!Bloom_Halo3ConsumerBound(),"reused pointer clears the consumer on the compact path");
+    Bloom_ObserveShader(context.Get(),second,1,true);
+    Check(!Bloom_Halo3ConsumerBound(),"dynamic shader bindings never substitute bloom");
+    Bloom_ObserveShaderCreated(second,"other",5);
+    Bloom_ObserveShaderCreated(shader,h3Bytes,sizeof(h3Bytes));
+    Bloom_ObserveShader(context.Get(),shader,0,true);
+    Check(Bloom_Halo3ConsumerBound(),"compact lookup admits a repopulated slot");
     sets=0;{BloomDrawScope scope(context.Get());}Check(sets==0,"default bloom setting performs no substitution");
     g_config.bloom_enabled[0]=false;
     eyeActive=false;{BloomDrawScope scope(context.Get());}Check(sets==0,"non-eye drawing remains native");eyeActive=true;

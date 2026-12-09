@@ -17,6 +17,8 @@
 
 #pragma intrinsic(_ReturnAddress)
 #include "d3d11_hook.h"
+#include "menu.h"
+#include "../common/reclaimer_draw.h"
 #include "game.h"
 #include "vr.h"
 #include "../common/dlss_logic.h"
@@ -51,11 +53,104 @@
 #include "../common/present_owner_logic.h"
 #include "lifted_engine.h"
 
+static inline bool ReclaimerHalo3FastPath() noexcept
+{
+#if HALOMCCVR_DEV_DIAGNOSTICS
+    return false; // retain the complete development shader census
+#else
+    return g_hostIsProjectReclaimer && reclaimer_draw::Eligible(g_hostIsProjectReclaimer,
+        TitleAdapter_GetActiveTitle(), reclaimer_draw::reference.load(std::memory_order_relaxed));
+#endif
+}
+
 // THE MOD'S OWN COST IN THE CALLS IT HOOKS (hook_cost_logic.h; hook_cost_frames in the settings file). One frame
 // in N, every context hook below reads the processor's cycle counter around itself and around the game's real
 // call (HookCostScope, HookCostNative). In every other frame a hook pays the one flag test.
 namespace
 {
+// Optional comparison, isolated from hook_cost_frames. No timing work on
+// ordinary frames. Each sample covers a single Present-to-Present interval.
+bool ReclaimerComparison(bool regularProfiler)
+{
+    using namespace reclaimer_draw;
+    const auto command = state.load(std::memory_order_acquire);
+    if (command != State::Requested && command != State::Running && command != State::Cancel)
+        return false;
+
+    static Series runs[2]{};
+    static unsigned accepted{}, frames{};
+    static uint64_t start{}, baseTsc{}, timer{};
+    static LARGE_INTEGER baseQpc{};
+    static RuntimeMode sampledView{};
+    if (command == State::Requested) {
+        if (regularProfiler || hook_cost::g_timing.load() || !g_hostIsProjectReclaimer) {
+            state.store(State::Unavailable);
+            return false;
+        }
+        runs[0] = runs[1] = {};
+        accepted = frames = 0;
+        progress.store(0);
+        timer = hook_cost::TimerTicks();
+        QueryPerformanceCounter(&baseQpc);
+        baseTsc = __rdtsc();
+        state.store(State::Running);
+        return true;
+    }
+
+    const auto view = TitleAdapter_GetRuntimeMode();
+    const bool valid = g_hostIsProjectReclaimer && TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        (view == RuntimeMode::Gameplay || view == RuntimeMode::Vehicle) &&
+        VR_IsStereoEnabled() && !Menu_IsOpen();
+    if (start) {
+        const auto elapsed = __rdtsc() - start;
+        hook_cost::g_timing.store(false, std::memory_order_relaxed);
+        const bool original = reference.exchange(false);
+        hook_cost::Totals counts[hook_cost::kSites]{};
+        hook_cost::TakeTotals(counts);
+        start = 0;
+        if (valid && view == sampledView &&
+            (counts[static_cast<size_t>(hook_cost::Site::DrawIndexed)].calls ||
+             counts[static_cast<size_t>(hook_cost::Site::Draw)].calls)) {
+            runs[original ? 0 : 1].add(counts, elapsed);
+            progress.store(++accepted);
+        }
+    }
+    if (command == State::Cancel || regularProfiler || !g_hostIsProjectReclaimer ||
+        TitleAdapter_GetActiveTitle() != GameTitle::Halo3) {
+        state.store(State::Idle);
+        return false;
+    }
+    if (accepted == kSamples) {
+        LARGE_INTEGER now{}, frequency{};
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        const auto delta = now.QuadPart - baseQpc.QuadPart;
+        const double ticksPerNs = delta > 0 ? double(__rdtsc() - baseTsc) * frequency.QuadPart /
+            (double(delta) * 1.0e9) : 0.0;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& r = runs[i];
+            const auto summary = hook_cost::Summarise(r.totals, r.frames, r.ticks, ticksPerNs, timer);
+            if (!summary.valid) {
+                state.store(State::Unavailable);
+                return true;
+            }
+            results[i] = {summary.ownMsAFrame, summary.callsAFrame};
+            char line[1536]{};
+            hook_cost::FormatSummary(line, sizeof(line), summary, kSpacing * 2);
+            LOG("Reclaimer CPU [%s] %s", i ? "optimized" : "reference", line);
+        }
+        state.store(State::Complete, std::memory_order_release);
+        return true;
+    }
+    if (valid && hook_cost::TimeThisFrame(++frames, kSpacing)) {
+        sampledView = view;
+        reference.store(Original(accepted));
+        start = __rdtsc();
+        hook_cost::g_timing.store(true, std::memory_order_relaxed);
+    }
+    return true;
+}
+
 // Once a presented frame, on the presenting thread, before the mod's own work of the present: ends a timed
 // frame, writes the figures every ten seconds, and starts the next frame that is due. A timed frame is present
 // to present: the mod's work at the present, the present, and the game's next frame.
@@ -65,6 +160,8 @@ void HookCostFrame()
     static LARGE_INTEGER baseQpc{};
     static ULONGLONG reportMs = 0;
     const uint32_t every = g_config.hook_cost_frames > 0 ? static_cast<uint32_t>(g_config.hook_cost_frames) : 0;
+    if (g_hostIsProjectReclaimer && ReclaimerComparison(every || timedFrames))
+        return;
     if (hook_cost::g_timing.load(std::memory_order_relaxed))
     {
         hook_cost::g_timing.store(false, std::memory_order_relaxed);
@@ -636,6 +733,16 @@ public:
     }
 };
 
+// Halo 3 has no draw-skip pass in PostEffects_ShouldSkipDraw. Keep the
+// complete path for the bloom consumer, hidden draws, both HUD sources and
+// host callbacks. Other draws need no Halo 2/4 state or HUD scratch arrays.
+static inline bool DirectReclaimerDraw() noexcept
+{
+    return ReclaimerHalo3FastPath() &&
+        reclaimer_draw::Ordinary(g_hostBindOpen, hud_visibility::Hidden(), hud_visibility::drawSource) &&
+        !Bloom_Halo3ConsumerBound();
+}
+
 // Exact shader identities keep this hook out of world/weapon/menu draws.
 // Stage 3F removes Stage 3E's disproven native-CHUD TLS conjunction and
 // mutates the actual context that reaches Draw/DrawIndexed. Every changed
@@ -646,6 +753,11 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
 {
     HookCostScope cost(hook_cost::Site::DrawIndexed);
     NoteFrameDraw(indexCount);
+    if (DirectReclaimerDraw()) {
+        HookCostNative native(cost);
+        g_origHalo2DrawIndexed(context, indexCount, startIndex, baseVertex);
+        return;
+    }
     if(PostEffects_ShouldSkipDraw(context))return;
     if (g_hostBindOpen && HostUiLayerOpen(_ReturnAddress(), context))
     {
@@ -679,6 +791,11 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
 {
     HookCostScope cost(hook_cost::Site::Draw);
     NoteFrameDraw(vertexCount);
+    if (DirectReclaimerDraw()) {
+        HookCostNative native(cost);
+        g_origHalo2Draw(context, vertexCount, startVertex);
+        return;
+    }
     if(PostEffects_ShouldSkipDraw(context))return;
     if (g_hostBindOpen && HostUiLayerOpen(_ReturnAddress(), context))
     {
@@ -799,7 +916,13 @@ static void STDMETHODCALLTYPE PixelShaderSetHook(
     ID3D11ClassInstance* const* classInstances, UINT classInstanceCount)
 {
     HookCostScope cost(hook_cost::Site::PixelShader);
-    Bloom_ObserveShader(context,shader,classInstanceCount);
+    const bool reclaimer = ReclaimerHalo3FastPath();
+    Bloom_ObserveShader(context,shader,classInstanceCount,reclaimer);
+    if (reclaimer) {
+        HookCostNative native(cost);
+        g_origPixelShaderSet(context, shader, classInstances, classInstanceCount);
+        return;
+    }
 #if HALOMCCVR_DEV_DIAGNOSTICS
     if (dev_ps_census::OnBind(shader))
     {

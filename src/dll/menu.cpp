@@ -44,6 +44,7 @@
 #include "../common/roomscale_recenter_logic.h"
 #include "../common/reclaimer_host_logic.h"
 #include "../common/reclaimer_dlss_quality.h"
+#include "../common/reclaimer_draw.h"
 #include "dlssg_profile.h"
 #include "../common/weapon_interaction_logic.h"
 #include "../common/vr_action_passthrough.h"
@@ -4418,6 +4419,37 @@ namespace
 
         if (CategorySection section{Cat_Advanced}; section.visible)
         {
+#if !HALOMCCVR_SETTINGS_WINDOW && !HALOMCCVR_DEV_DIAGNOSTICS
+        if (g_hostIsProjectReclaimer && TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+            SectionHeader("Reclaimer CPU timing##section", ImGuiTreeNodeFlags_None))
+        {
+            using namespace reclaimer_draw;
+            const auto phase = state.load(std::memory_order_acquire);
+            ImGui::TextWrapped("Measures the mod's Direct3D hook time in Halo 3. Close F1 and keep the same scene in view for 24 samples. Timed frames may hitch.");
+            if (phase == State::Running || phase == State::Requested || phase == State::Cancel) {
+                ImGui::Text("Samples   %u / %u", phase == State::Requested ? 0u : progress.load(), kSamples);
+                if (phase == State::Running && ImGui::Button("Cancel comparison"))
+                    state.store(State::Cancel);
+            } else {
+                if (phase == State::Complete) {
+                    for (unsigned i = 0; i < 2; ++i) {
+                        const auto& r = results[i];
+                        ImGui::Text("%s   %.3f ms/frame   %.0f calls/frame   %.1f ns/call",
+                            i ? "Optimized" : "Original", r.ms, r.calls, r.calls > 0 ? 1.e6*r.ms/r.calls : 0.);
+                    }
+                    ImGui::TextWrapped("Compare similar call counts. Detailed results are in HaloMCCVR.log.");
+                }
+                if (g_config.hook_cost_frames > 0)
+                    ImGui::TextWrapped("Continuous profiling is active. Set hook_cost_frames to 0 for this comparison.");
+                else {
+                    if (phase == State::Unavailable)
+                        ImGui::TextWrapped("Timing unavailable. Retry during stereo gameplay.");
+                    if (ImGui::Button("Compare CPU cost"))
+                        state.store(State::Requested);
+                }
+            }
+        }
+#endif
         if (SectionHeader("Co-op safe shots##section", ImGuiTreeNodeFlags_None))
         {
         changed |= ImGui::RadioButton("Automatic##coopsafe", &g_config.coop_safe_shots, 2);

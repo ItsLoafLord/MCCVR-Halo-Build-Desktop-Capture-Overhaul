@@ -39,6 +39,10 @@ struct StereoFrameGenerator
         unsigned count{};
     } submitTimes;
     LONGLONG captureQpc{};
+    // CPU wall time through geometry preparation and NGX submission only.
+    // GPU work, XR waits and initialization are reported separately.
+    double submitCpuMs{};
+    unsigned submitSamples{};
 
     unsigned renderW{}, renderH{};
     dlss::CameraSample previousCamera[2]{};
@@ -77,6 +81,7 @@ struct StereoFrameGenerator
         rendered=acceptedReal=acceptedGenerated=gpuSamples=unavailable=uneven=0;
         latencySum=predictionDelaySum=gpuSum=0;
         submitTimes={};
+        submitCpuMs=0; submitSamples=0;
     }
     void Reset() {
         if (mode==stereo_fg::Nvidia) dlssg::Stop();
@@ -358,6 +363,8 @@ struct StereoFrameGenerator
         }
         const bool reset=!count || !Compatible(previousSample,s) ||
                          dlssg::ResetPair(cameras,previousCamera);
+        LARGE_INTEGER cpuStart{};
+        QueryPerformanceCounter(&cpuStart);
         const bool measure=!timing;
         if (measure) { g_context->Begin(clock.Get()); g_context->End(gpuStart.Get()); }
         for (int i=0;i<2;++i)
@@ -368,6 +375,12 @@ struct StereoFrameGenerator
         if (result==dlssg::Result::Failed) { Fail(dlssg::Error()); return false; }
         if (result==dlssg::Result::Busy) {
             ++unavailable; count=0; Waiting("GPU queue busy"); return false;
+        }
+        if (!reset) {
+            LARGE_INTEGER cpuEnd{};
+            QueryPerformanceCounter(&cpuEnd);
+            submitCpuMs+=QpcMs(cpuEnd.QuadPart-cpuStart.QuadPart);
+            ++submitSamples;
         }
         const Sample older=previousSample;
         previousSample=s;
@@ -410,11 +423,15 @@ struct StereoFrameGenerator
             "stereo midpoint GPU %.2f ms (%u samples); %s; bypassed %u unready, %u uneven",rendered/seconds,acceptedReal,acceptedGenerated,seconds,
             latencySum/std::max(1u,acceptedReal),predictionDelaySum/std::max(1u,acceptedReal),gpuSum/std::max(1u,gpuSamples),gpuSamples,
             mode==stereo_fg::Validate ? "validation" : acceptedGenerated ? stereo_fg::Name(mode) : "native cadence",unavailable,uneven);
+        if (submitSamples)
+            LOG("Stereo FG CPU: motion and NGX submission %.3f ms per stereo pair (%u samples, excludes setup and XR)",
+                submitCpuMs/submitSamples, submitSamples);
         if (const unsigned n=submitTimes.count)
             LOG("Stereo FG XR: %u pairs, generated End %.2f ms, real Wait+Begin %.2f ms "
                 "(max %.2f), real End %.2f ms",n,submitTimes.midpointMs/n,
                 submitTimes.prepareMs/n,submitTimes.worstPrepareMs,submitTimes.endpointMs/n);
         submitTimes={};
+        submitCpuMs=0; submitSamples=0;
         unavailable=uneven=0;
         rendered=acceptedReal=acceptedGenerated=gpuSamples=0;
         latencySum=predictionDelaySum=gpuSum=0; reportStart=now;

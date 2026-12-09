@@ -18,6 +18,9 @@ struct CachedShader {
 };
 std::array<CachedView,512> views;
 std::array<CachedShader,32> shaders;
+// Only the factory grows this span under shaderColdLock. Holes from address
+// reuse stay searchable and are refilled using the existing sequence protocol.
+std::atomic<unsigned> shaderSpan{};
 unsigned viewCount{};
 uint64_t cacheBytes{};
 ID3D11Device* cachedDevice{}; // retained by the owned context and views
@@ -227,18 +230,24 @@ void Bloom_ObserveShaderCreated(ID3D11PixelShader* shader,const void* bytes,size
         selected->crc.store(role,std::memory_order_release);
         selected->source.store(role?shader:nullptr,std::memory_order_release);
         selected->sequence.fetch_add(1,std::memory_order_release);
+        const unsigned end = static_cast<unsigned>(selected - shaders.data()) + 1;
+        if (end > shaderSpan.load(std::memory_order_relaxed))
+            shaderSpan.store(end, std::memory_order_release);
     }
     else if(role)pressure.fetch_add(1);
     ReleaseSRWLockExclusive(&shaderColdLock);
 }
 
-void Bloom_ObserveShader(ID3D11DeviceContext* context,ID3D11PixelShader* shader,UINT classCount) noexcept
+void Bloom_ObserveShader(ID3D11DeviceContext* context,ID3D11PixelShader* shader,UINT classCount,bool compactSearch) noexcept
 {
     const bool post=context==postContext.load(std::memory_order_acquire);
     const bool legacy=context==trackedContext.load(std::memory_order_acquire);
     if(!post&&!legacy)return;
     uint32_t crc=0;
-    if(shader&&!classCount)for(const auto& entry:shaders) {
+    const unsigned end = compactSearch ? shaderSpan.load(std::memory_order_acquire)
+                                       : static_cast<unsigned>(shaders.size());
+    if(shader&&!classCount)for(unsigned i=0;i<end;++i) {
+        const auto& entry=shaders[i];
         const auto before=entry.sequence.load(std::memory_order_acquire);
         if(before&1u)continue;
         if(entry.source.load(std::memory_order_acquire)!=shader)continue;
@@ -248,6 +257,10 @@ void Bloom_ObserveShader(ID3D11DeviceContext* context,ID3D11PixelShader* shader,
     }
     if(legacy)boundShader.store(crc,std::memory_order_release);
     if(post)postShader.store(crc,std::memory_order_release);
+}
+bool Bloom_Halo3ConsumerBound() noexcept
+{
+    return boundShader.load(std::memory_order_acquire) == kHalo3OdstConsumer;
 }
 void Bloom_ObserveResources(ID3D11DeviceContext* context,UINT start,UINT count,ID3D11ShaderResourceView* const* input) noexcept
 {

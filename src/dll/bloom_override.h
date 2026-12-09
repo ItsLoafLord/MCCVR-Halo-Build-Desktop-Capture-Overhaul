@@ -10,7 +10,9 @@ bool PostEffects_ShouldSkipDraw(ID3D11DeviceContext*) noexcept;
 void Bloom_SetAvailable(bool available,BloomSetResourcesFn original) noexcept;
 void Bloom_ObserveSrvCreated(ID3D11Device*,ID3D11ShaderResourceView*) noexcept;
 void Bloom_ObserveShaderCreated(ID3D11PixelShader*,const void*,size_t) noexcept;
-void Bloom_ObserveShader(ID3D11DeviceContext*,ID3D11PixelShader*,UINT classCount) noexcept;
+void Bloom_ObserveShader(ID3D11DeviceContext*,ID3D11PixelShader*,UINT classCount,
+                         bool compactSearch=false) noexcept;
+bool Bloom_Halo3ConsumerBound() noexcept;
 void Bloom_ObserveResources(ID3D11DeviceContext*,UINT start,UINT count,ID3D11ShaderResourceView* const*) noexcept;
 void Bloom_Invalidate(ID3D11DeviceContext*,bool shaderToo=true) noexcept;
 void Bloom_ColdTick(GameTitle,uint32_t generation) noexcept;

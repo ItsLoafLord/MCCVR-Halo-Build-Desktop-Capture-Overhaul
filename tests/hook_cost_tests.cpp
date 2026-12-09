@@ -2,9 +2,11 @@
 // timer's own cost comes off, how the timed frames become a frame's figures, the log line) and its timers
 // (src/common/hook_cost_scope.h: what a hook's scope counts, and what it leaves alone).
 #include "../src/common/hook_cost_scope.h"
+#include "../src/common/reclaimer_draw.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 namespace
 {
@@ -24,6 +26,35 @@ int main()
 {
     using namespace hook_cost;
 
+    {
+        using namespace reclaimer_draw;
+        using Source = hud_visibility::DrawSource;
+        Check(Eligible(true, GameTitle::Halo3, false), "Reclaimer Halo 3 is eligible");
+        Check(!Eligible(false, GameTitle::Halo3, false) && !Eligible(true, GameTitle::Halo3, true),
+              "MCC and reference samples retain all checks");
+        for (GameTitle title : {GameTitle::Halo3ODST, GameTitle::HaloReach, GameTitle::Halo4,
+                GameTitle::Halo2, GameTitle::HaloCE, GameTitle::None, GameTitle::Unknown})
+            Check(!Eligible(true, title, false), "optimization is isolated to Halo 3");
+        Check(Ordinary(false, false, Source::None) &&
+              !Ordinary(true, false, Source::None) && !Ordinary(false, true, Source::None) &&
+              !Ordinary(false, false, Source::Widget) && !Ordinary(false, false, Source::MotionTracker),
+              "host panel, hidden HUD, captured widgets and radar keep the full path");
+        Series runs[2]{};
+        Totals counts[kSites]{};
+        for (unsigned n = 0; n < reclaimer_draw::kSamples; ++n) {
+            const bool original = Original(n);
+            counts[static_cast<size_t>(Site::Draw)] = {10000, original ? 800000u : 400000u, 1000000};
+            runs[original ? 0 : 1].add(counts, 12000000);
+        }
+        Check(kSpacing >= kMinEveryFrames && runs[0].frames == 12 && runs[1].frames == 12,
+              "equal numbers of sparse reference and optimized samples");
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& r = runs[i];
+            const auto stats = Summarise(r.totals, r.frames, r.ticks, 1., 0);
+            Check(stats.valid && Near(stats.ownMsAFrame, i ? .4 : .8, .00001) &&
+                  Near(stats.callsAFrame, 10000., .00001), "each path reports its own timing and volume");
+        }
+    }
     // Which frames are timed.
     {
         Check(!TimeThisFrame(250, 0) && !TimeThisFrame(0, 0), "off: no frame is timed");
