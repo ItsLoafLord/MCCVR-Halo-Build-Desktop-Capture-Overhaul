@@ -1219,22 +1219,43 @@ void D3D_ObserveRuntimeResolutionScale(unsigned percent)
 
 void D3D_ObserveRuntimeEyeSize(unsigned width, unsigned height)
 {
-    if (!g_runtimeResolutionCache[0] || !width || !height)
+    if (!width || !height || (width == g_cachedRuntimeEyeWidth && height == g_cachedRuntimeEyeHeight))
         return;
-    if (width == g_cachedRuntimeEyeWidth && height == g_cachedRuntimeEyeHeight)
-        return;
-    wchar_t value[32]{};
-    swprintf_s(value, L"%ux%u", width, height);
-    if (WritePrivateProfileStringW(L"OpenXR", L"EyeSize", value, g_runtimeResolutionCache))
+    g_cachedRuntimeEyeWidth = width;
+    g_cachedRuntimeEyeHeight = height;
+    if (g_runtimeResolutionCache[0])
     {
-        g_cachedRuntimeEyeWidth = width;
-        g_cachedRuntimeEyeHeight = height;
+        wchar_t value[32]{};
+        swprintf_s(value, L"%ux%u", width, height);
+        if (!WritePrivateProfileStringW(L"OpenXR", L"EyeSize", value, g_runtimeResolutionCache))
+            LOG("Reclaimer DLSS: could not save the OpenXR eye size for the next start");
     }
-    else
-        LOG("Reclaimer DLSS: could not save the OpenXR eye size for the next start");
 }
 
 static bool HostSwapchainForced();
+
+dlss::RenderPlan D3D_PlanReclaimerRender(bool enableDlss)
+{
+    const auto native = reclaimer_dlss::nativeCanvas;
+    if (!enableDlss || !g_planDlssRuntimePresent)
+        return native;
+    const unsigned budgetWidth = g_cachedRuntimeEyeWidth ? g_cachedRuntimeEyeWidth : kNativeRenderWidth;
+    const unsigned budgetHeight = g_cachedRuntimeEyeHeight ? g_cachedRuntimeEyeHeight : kNativeRenderHeight;
+    return reclaimer_dlss::Plan(native.outputW, native.outputH,
+        dlss::ModeFromConfig(g_config.reclaimer_dlss_mode),
+        g_config.reclaimer_dlss_limit_output ? budgetWidth : 0,
+        g_config.reclaimer_dlss_limit_output ? budgetHeight : 0);
+}
+
+static void PublishReclaimerCanvas(const dlss::RenderPlan& plan)
+{
+    g_planRenderW = plan.renderW;
+    g_planRenderH = plan.renderH;
+    g_planOutputW = plan.outputW;
+    g_planOutputH = plan.outputH;
+    g_planDlss = plan.dlss;
+    reclaimer_dlss::activeCanvas.store(reclaimer_dlss::Pack(plan), std::memory_order_release);
+}
 
 static void InitRenderPlan()
 {
@@ -1253,7 +1274,6 @@ static void InitRenderPlan()
         {
             g_cachedRuntimeEyeWidth = width;
             g_cachedRuntimeEyeHeight = height;
-            reclaimer_dlss::measuredHeadset = true;
         }
     }
     g_planDlssRuntimePresent = DlssRuntimeBesideMod();
@@ -1296,38 +1316,22 @@ static void InitRenderPlan()
     g_planRenderW = g_planOutputW.load();
     g_planRenderH = g_planOutputH.load();
     g_planDlss = false;
-    if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer &&
-        g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss)
+    if (g_hostIsProjectReclaimer && HostSwapchainForced())
     {
-        if (HostSwapchainForced() && g_planDlssRuntimePresent)
+        reclaimer_dlss::nativeCanvas = reclaimer_dlss::NativeCanvas(g_planOutputW.load(), g_planOutputH.load());
+        if (reclaimer_dlss::nativeCanvas.renderW)
         {
-            reclaimer_dlss::nativeCanvas = reclaimer_dlss::NativeCanvas(
-                g_planOutputW.load(), g_planOutputH.load());
-            const auto mode = dlss::ModeFromConfig(g_config.reclaimer_dlss_mode);
-            reclaimer_dlss::launchLimitOutput = g_config.reclaimer_dlss_limit_output;
-            const unsigned budgetWidth = reclaimer_dlss::measuredHeadset
-                ? g_cachedRuntimeEyeWidth : kNativeRenderWidth;
-            const unsigned budgetHeight = reclaimer_dlss::measuredHeadset
-                ? g_cachedRuntimeEyeHeight : kNativeRenderHeight;
-            reclaimer_dlss::launch = reclaimer_dlss::Plan(
-                g_planOutputW.load(), g_planOutputH.load(), mode,
-                reclaimer_dlss::launchLimitOutput ? budgetWidth : 0,
-                reclaimer_dlss::launchLimitOutput ? budgetHeight : 0);
-        }
-        const auto& hostPlan = reclaimer_dlss::launch;
-        if (hostPlan.dlss)
-        {
-            g_planRenderW = hostPlan.renderW;
-            g_planRenderH = hostPlan.renderH;
-            g_planOutputW = hostPlan.outputW;
-            g_planOutputH = hostPlan.outputH;
+            const bool dlssSelected = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss;
+            const auto startup = D3D_PlanReclaimerRender(dlssSelected);
+            reclaimer_dlss::launch = startup.dlss ? startup : reclaimer_dlss::nativeCanvas;
+            const auto& hostPlan = reclaimer_dlss::launch;
+            PublishReclaimerCanvas(hostPlan);
             HostWantRenderSize(hostPlan.renderW, hostPlan.renderH, true);
-            LOG("Reclaimer DLSS %s: startup game canvas %dx%d, reconstruction %dx%d, cached XR eye %ux%u, limit %s",
-                dlss::QualityName(hostPlan.mode), hostPlan.renderW, hostPlan.renderH, hostPlan.outputW, hostPlan.outputH,
-                g_cachedRuntimeEyeWidth, g_cachedRuntimeEyeHeight, reclaimer_dlss::launchLimitOutput ? (reclaimer_dlss::measuredHeadset ? "OpenXR" : "nominal") : "off");
+            LOG("Reclaimer render plan: startup %s, game canvas %dx%d, headset picture %dx%d",
+                hostPlan.dlss ? dlss::QualityName(hostPlan.mode) : "native",
+                hostPlan.renderW, hostPlan.renderH, hostPlan.outputW, hostPlan.outputH);
             return;
         }
-        LOG("Reclaimer DLSS: startup request unavailable (version, render dimensions or optional nvngx_dlss.dll); native sizing");
     }
     LOG("render plan: game renders %ux%u, headset picture %ux%u (%s%s)",
         g_planRenderW.load(), g_planRenderH.load(), g_planOutputW.load(), g_planOutputH.load(),
@@ -1371,9 +1375,29 @@ static dlss::FailedResizeSize g_liveResizeFailedSize;
 static ULONGLONG g_liveResizeRequestMs = 0;
 static dlss::LiveResizeDispatch g_liveResizeDispatch;
 static dlss::RenderPlan g_liveResizeCommittedBeforeDispatch;
+static dlss::RenderPlan g_pendingReclaimerCanvas;
 static UINT g_liveResizeActualW = 0;
 static UINT g_liveResizeActualH = 0;
 constexpr ULONGLONG kLiveResizeTimeoutMs = 4000;
+
+D3DRenderPlanResult D3D_RequestReclaimerRenderPlan(const dlss::RenderPlan& plan)
+{
+    if (!D3D_CanLiveResize() || g_liveResizeDispatch.Pending() || !plan.renderW || !plan.renderH)
+        return D3DRenderPlanResult::Unchanged;
+    const RuntimeMode mode = TitleAdapter_GetRuntimeMode();
+    if (!dlss::CanDispatchLiveResize(mode))
+        return D3DRenderPlanResult::Deferred;
+    if (reclaimer_dlss::MatchesCanvas(plan, g_planRenderW.load(), g_planRenderH.load()) &&
+        reclaimer_dlss::MatchesCanvas(plan, g_forcedRenderW.load(), g_forcedRenderH.load()))
+    {
+        PublishReclaimerCanvas(plan);
+        return D3DRenderPlanResult::Unchanged;
+    }
+    if (g_liveResizeFailedSize.Matches(plan.renderW, plan.renderH))
+        return D3DRenderPlanResult::Unchanged;
+    return g_liveResizeDispatch.Queue(plan, mode)
+        ? D3DRenderPlanResult::Requested : D3DRenderPlanResult::Deferred;
+}
 
 D3DRenderPlanResult D3D_RequestRenderPlan(
     unsigned renderW, unsigned renderH, unsigned outputW, unsigned outputH,
@@ -1383,13 +1407,8 @@ D3DRenderPlanResult D3D_RequestRenderPlan(
         return D3DRenderPlanResult::Unchanged;
     if (g_hostOwnsRenderSize)
     {
-        if (!reclaimer_dlss::launch.dlss)
-        {
-            HostWantRenderSize(outputW, outputH, false);
-            return D3DRenderPlanResult::Unchanged;
-        }
-        if (!D3D_CanLiveResize())
-            return D3DRenderPlanResult::RestartNeeded;
+        HostWantRenderSize(outputW, outputH, false);
+        return D3DRenderPlanResult::Unchanged;
     }
     static bool loggedLoadingDeferral = false;
     if (!dlss::CanDispatchLiveResize(TitleAdapter_GetRuntimeMode()))
@@ -1462,9 +1481,14 @@ bool D3D_BeginLiveResize(unsigned& renderW, unsigned& renderH)
     g_liveResizeCommittedBeforeDispatch.outputW = static_cast<int>(g_planOutputW.load());
     g_liveResizeCommittedBeforeDispatch.outputH = static_cast<int>(g_planOutputH.load());
     g_liveResizeCommittedBeforeDispatch.dlss = g_planDlss.load();
-    g_planOutputW = outputW;
-    g_planOutputH = outputH;
-    g_planDlss = dlss;
+    if (g_hostOwnsRenderSize)
+        g_pendingReclaimerCanvas = request;
+    else
+    {
+        g_planOutputW = outputW;
+        g_planOutputH = outputH;
+        g_planDlss = dlss;
+    }
     LOG("live resize: asking %s to render %ux%u instead of %ux%u "
         "(headset picture %ux%u%s); waiting for its swapchain resize",
         g_hostOwnsRenderSize ? "Project Reclaimer" : "MCC",
@@ -1523,6 +1547,14 @@ static void CheckLiveResize(IDXGISwapChain* sc)
     if (d.BufferDesc.Width == g_liveResizeRequestedW &&
         d.BufferDesc.Height == g_liveResizeRequestedH)
     {
+        if (g_hostOwnsRenderSize)
+        {
+            PublishReclaimerCanvas(g_pendingReclaimerCanvas);
+            LOG("Reclaimer render plan: committed %s at %ux%u -> %dx%d",
+                g_pendingReclaimerCanvas.dlss ? dlss::QualityName(g_pendingReclaimerCanvas.mode) : "native",
+                d.BufferDesc.Width, d.BufferDesc.Height,
+                g_pendingReclaimerCanvas.outputW, g_pendingReclaimerCanvas.outputH);
+        }
         LOG("live resize: %s now renders %ux%u", g_hostOwnsRenderSize ? "Project Reclaimer" : "MCC",
             d.BufferDesc.Width, d.BufferDesc.Height);
         g_liveResizeDispatch.Complete();
@@ -1630,11 +1662,11 @@ static void AdoptHostRenderSize(UINT width, UINT height, const char* when)
 {
     if (!g_hostOwnsRenderSize || !width || !height)
         return;
-    if (reclaimer_dlss::launch.dlss) {
+    if (reclaimer_dlss::nativeCanvas.renderW) {
         g_planRenderW = width;
         g_planRenderH = height;
-        g_planDlss = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss &&
-            reclaimer_dlss::MatchesCanvas(reclaimer_dlss::launch, width, height);
+        const auto active = reclaimer_dlss::ActiveCanvas();
+        g_planDlss = active.dlss && reclaimer_dlss::MatchesCanvas(active, width, height);
         return;
     }
     if (g_planRenderW == width && g_planRenderH == height && g_planOutputW == width && g_planOutputH == height)
@@ -4819,7 +4851,7 @@ bool InstallD3D11Hooks()
         // previous overflow behavior) rather than risk shrinking it into a crop.
         g_renderSizeActive = forceHookOk && clientRectHookOk && !g_hostOwnsRenderSize;
         g_reclaimerDlssResizeActive = forceHookOk && clientRectHookOk && g_hostOwnsRenderSize &&
-            reclaimer_dlss::launch.dlss && reclaimer_dlss::nativeCanvas.renderW > 0;
+            reclaimer_dlss::nativeCanvas.renderW > 0;
         if (g_hostOwnsRenderSize && !HostSwapchainForced()) {
             g_forcedRenderW=0;g_forcedRenderH=0;
         } else if (g_hostOwnsRenderSize) {

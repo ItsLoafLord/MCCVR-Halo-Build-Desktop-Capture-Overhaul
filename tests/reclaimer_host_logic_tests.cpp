@@ -688,6 +688,10 @@ int main()
         const auto capped = Plan(3816, 2752, mode, 2112, 2304);
         CHECK(full.dlss && full.mode == mode);
         CHECK(capped.dlss && capped.mode == mode);
+        const auto live = reclaimer_dlss::Unpack(reclaimer_dlss::Pack(capped));
+        CHECK(live.dlss && live.mode == capped.mode);
+        CHECK(live.outputW == capped.outputW && live.outputH == capped.outputH);
+        CHECK(reclaimer_dlss::MatchesCanvas(live, capped.renderW, capped.renderH));
         CHECK(capped.outputW * capped.outputH <= 2112 * 2304);
         CHECK(capped.outputW < full.outputW && capped.outputH < full.outputH);
         CHECK(std::abs(static_cast<double>(capped.outputW) / capped.outputH -
@@ -699,6 +703,9 @@ int main()
     }
     const auto native = reclaimer_dlss::NativeCanvas(3816, 2752);
     CHECK(!native.dlss && native.renderW == native.outputW && native.renderH == native.outputH);
+    const auto liveOff = reclaimer_dlss::Unpack(reclaimer_dlss::Pack(native));
+    CHECK(!liveOff.dlss && liveOff.outputW == 3816 && liveOff.outputH == 2752);
+    CHECK(reclaimer_dlss::Pack(native) != reclaimer_dlss::Pack(quality));
     CHECK(reclaimer_dlss::MatchesCanvas(native, 3816, 2752));
     CHECK(!reclaimer_dlss::MatchesCanvas(native, 1728, 1248));
     CHECK(!reclaimer_dlss::MatchesCanvas(reclaimer_dlss::NativeCanvas(0, 0), 0, 0));

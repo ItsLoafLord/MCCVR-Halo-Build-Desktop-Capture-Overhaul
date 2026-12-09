@@ -3893,7 +3893,7 @@ namespace
             else if(clientMode==reclaimer_host::ClientDisplayMode::Windowed||
                     clientMode==reclaimer_host::ClientDisplayMode::ExclusiveFullscreen)
                 ImGui::TextWrapped("It renders %u x %u now.",renderPlan.liveRenderW,renderPlan.liveRenderH);
-            else if (!reclaimer_dlss::launch.dlss &&
+            else if (!reclaimer_dlss::nativeCanvas.renderW &&
                      (renderPlan.liveRenderW != hostW || renderPlan.liveRenderH != hostH))
             {
                 ImGui::TextColored(Rgb(kWarning),"Restart Project Reclaimer to apply this resolution.");
@@ -3933,24 +3933,32 @@ namespace
             if (reclaimer)
             {
                 changed |= ImGui::Checkbox("Limit DLSS output to headset pixel count", &g_config.reclaimer_dlss_limit_output);
-                const auto& plan = reclaimer_dlss::launch;
-                if (!plan.dlss || plan.mode != dlss::ModeFromConfig(quality) ||
-                    reclaimer_dlss::launchLimitOutput != g_config.reclaimer_dlss_limit_output ||
-                    (g_config.reclaimer_dlss_limit_output && !reclaimer_dlss::measuredHeadset))
-                    ImGui::TextWrapped("Restart Project Reclaimer to apply the selection. The output limit uses "
-                                       "the OpenXR eye size saved when VR starts.");
+                const auto plan = reclaimer_dlss::ActiveCanvas();
+                unsigned actualWidth = 0, actualHeight = 0;
+                const int dlssResizeState = D3D_LiveResizeState(actualWidth, actualHeight);
                 if (plan.dlss)
-                    ImGui::TextDisabled("This launch: %s, %d x %d to %d x %d per eye",
-                                        dlss::QualityName(plan.mode), plan.renderW, plan.renderH, plan.outputW, plan.outputH);
-                ImGui::TextWrapped("DLSS runs in Halo 3 stereo gameplay and requires nvngx_dlss.dll beside the mod. "
-                                   "Turning it off stops DLSS immediately.");
+                    ImGui::TextDisabled("Active: %s, %d x %d to %d x %d per eye",
+                                        dlss::QualityName(plan.mode), plan.renderW, plan.renderH,
+                                        plan.outputW, plan.outputH);
+                if (dlssResizeState == 1)
+                    ImGui::TextWrapped("Applying DLSS render size...");
+                else if (dlssResizeState == 3)
+                {
+                    ImGui::TextWrapped("Project Reclaimer kept its current render size.");
+                    if (ImGui::Button("Retry DLSS render size"))
+                        D3D_RetryLiveResize();
+                }
+                else if (!D3D_CanLiveResize())
+                    ImGui::TextWrapped("Live switching is available during VR on supported Reclaimer versions.");
+                ImGui::TextWrapped("Halo 3 stereo gameplay. Quality and output-limit changes apply live. "
+                                   "Requires nvngx_dlss.dll beside the mod.");
             }
             else
                 ImGui::TextWrapped("Requires a compatible NVIDIA GPU. Camera-based motion can leave trails on moving objects. "
                     "Available across all six games, including both CE and Halo 2 graphics modes. "
                     "If a game's depth or camera data is unavailable, the ordinary full-resolution view is restored.");
         }
-        else if (reclaimer && reclaimer_dlss::launch.dlss)
+        else if (reclaimer && reclaimer_dlss::nativeCanvas.renderW)
         {
             const auto& native = reclaimer_dlss::nativeCanvas;
             unsigned actualWidth = 0, actualHeight = 0;

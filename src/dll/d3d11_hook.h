@@ -134,6 +134,9 @@ enum class D3DRenderPlanResult { Unchanged, Requested, RestartNeeded, Deferred }
 float D3D_GetConfiguredResolutionScale();
 void D3D_ObserveRuntimeResolutionScale(unsigned percent);
 void D3D_ObserveRuntimeEyeSize(unsigned width, unsigned height);
+namespace dlss { struct RenderPlan; }
+dlss::RenderPlan D3D_PlanReclaimerRender(bool enableDlss);
+D3DRenderPlanResult D3D_RequestReclaimerRenderPlan(const dlss::RenderPlan& plan);
 
 D3DRenderPlanResult D3D_RequestRenderPlan(
     unsigned renderW, unsigned renderH, unsigned outputW, unsigned outputH,

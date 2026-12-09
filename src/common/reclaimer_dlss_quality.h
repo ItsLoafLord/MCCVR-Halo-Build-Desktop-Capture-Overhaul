@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "dlss_logic.h"
 #include "reclaimer_host_logic.h"
 
@@ -22,8 +23,37 @@ namespace reclaimer_dlss
         return width && height && width == static_cast<unsigned>(plan.renderW) &&
             height == static_cast<unsigned>(plan.renderH);
     }
-    inline bool launchLimitOutput = false;
-    inline bool measuredHeadset = false;
+    // The render and window threads exchange one complete plan after DXGI
+    // confirms the resize. The host's maximum dimensions both fit in 13 bits.
+    inline constexpr unsigned kDimensionBits = 13;
+    inline constexpr uint64_t kDimensionMask = (uint64_t{1} << kDimensionBits) - 1;
+    static_assert(reclaimer_host::kNativeRenderMaxWidth <= kDimensionMask &&
+                  reclaimer_host::kNativeRenderMaxHeight <= kDimensionMask);
+
+    inline uint64_t Pack(const dlss::RenderPlan& plan) noexcept
+    {
+        return uint64_t(plan.renderW) | (uint64_t(plan.renderH) << kDimensionBits) |
+            (uint64_t(plan.outputW) << (2 * kDimensionBits)) |
+            (uint64_t(plan.outputH) << (3 * kDimensionBits)) |
+            (uint64_t(plan.mode) << (4 * kDimensionBits)) |
+            (uint64_t(plan.dlss) << (4 * kDimensionBits + 3));
+    }
+
+    inline dlss::RenderPlan Unpack(uint64_t value) noexcept
+    {
+        const auto dimension = [value](unsigned index) {
+            return static_cast<int>((value >> (index * kDimensionBits)) & kDimensionMask);
+        };
+        return {dimension(2), dimension(3), dimension(0), dimension(1),
+            static_cast<dlss::Quality>((value >> (4 * kDimensionBits)) & 7),
+            ((value >> (4 * kDimensionBits + 3)) & 1) != 0};
+    }
+
+    inline std::atomic<uint64_t> activeCanvas{0};
+    inline dlss::RenderPlan ActiveCanvas() noexcept
+    {
+        return Unpack(activeCanvas.load(std::memory_order_acquire));
+    }
 
     inline unsigned AlignedOutput(unsigned output, unsigned maximum, dlss::Quality mode) noexcept
     {

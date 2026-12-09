@@ -4752,25 +4752,42 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
 
     void TickRenderPlan()
     {
-        if (reclaimer_dlss::launch.dlss)
+        if (reclaimer_dlss::nativeCanvas.renderW)
         {
-            const int upscaler = g_config.reclaimer_dlss_upscaler;
-            static int lastUpscaler = upscaler;
-            if (upscaler != lastUpscaler)
+            const bool enabled = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss;
+            const auto want = D3D_PlanReclaimerRender(enabled);
+            const uint64_t key = reclaimer_dlss::Pack(want);
+            static uint64_t lastKey = 0;
+            static uint64_t stableSinceMs = 0;
+            static bool admitted = false;
+            static bool checked = false;
+            const uint64_t now = GetTickCount64();
+            if (key != lastKey)
             {
                 D3D_RetryLiveResize();
-                lastUpscaler = upscaler;
+                lastKey = key;
+                stableSinceMs = now;
+                checked = false;
             }
-            const auto& want = upscaler == dlss::kUpscalerDlss
-                ? reclaimer_dlss::launch : reclaimer_dlss::nativeCanvas;
-            unsigned rw = 0, rh = 0, ow = 0, oh = 0;
-            bool dlss = false, runtimePresent = false;
-            D3D_GetRenderPlan(rw, rh, ow, oh, dlss, runtimePresent);
-            if (reclaimer_dlss::MatchesCanvas(want, rw, rh) && want.dlss == dlss &&
-                static_cast<unsigned>(want.outputW) == ow && static_cast<unsigned>(want.outputH) == oh)
+            if (!want.renderW || key == reclaimer_dlss::activeCanvas.load(std::memory_order_acquire) ||
+                now - stableSinceMs < 300 || !D3D_CanLiveResize() ||
+                !dlss::CanDispatchLiveResize(TitleAdapter_GetRuntimeMode()))
                 return;
-            if (D3D_RequestRenderPlan(want.renderW, want.renderH, want.outputW, want.outputH,
-                                      want.dlss) == D3DRenderPlanResult::Requested)
+            if (want.dlss && !checked)
+            {
+                uint32_t minW = 0, minH = 0, maxW = 0, maxH = 0, optW = 0, optH = 0;
+                admitted = Dlss_EnsureInitialized(g_device) &&
+                    Dlss_QueryRenderRange(want.outputW, want.outputH, static_cast<int>(want.mode),
+                                          minW, minH, maxW, maxH, optW, optH) &&
+                    dlss::RenderSizeAdmitted(want.renderW, want.renderH, minW, minH, maxW, maxH);
+                checked = true;
+                if (!admitted)
+                    LOG("Reclaimer DLSS: runtime rejected %s %dx%d -> %dx%d; keeping the current canvas",
+                        dlss::QualityName(want.mode), want.renderW, want.renderH, want.outputW, want.outputH);
+            }
+            if (want.dlss && !admitted)
+                return;
+            if (D3D_RequestReclaimerRenderPlan(want) == D3DRenderPlanResult::Requested)
                 Menu_PostLiveResize();
             return;
         }
@@ -5083,6 +5100,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             if (dlss::kEnableDlss21StereoBatch && plannedDlss)
                 return DlssKickStereoBatchEye(eye, src, srcDesc);
         }
+        const auto hostPlan = reclaimer_dlss::ActiveCanvas();
         auto fallback = [&](const char* why) {
             NoteDlssFallback(eye, why);
             return false;
@@ -5102,7 +5120,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             unsigned rw = 0, rh = 0, ow = 0, oh = 0;
             bool plannedDlss = false, runtimePresent = false;
             D3D_GetRenderPlan(rw, rh, ow, oh, plannedDlss, runtimePresent);
-            const auto wanted = reclaimer_dlss::launch.dlss ? reclaimer_dlss::launch : dlss::PlanRender(nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
+            const auto wanted = hostPlan.dlss ? hostPlan : dlss::PlanRender(nativeW, nativeH, D3D_GetConfiguredResolutionScale(),
                 g_config.upscaler, g_config.dlss_mode, runtimePresent);
             // The old path allocated DLAA features for the full-size raster
             // during the debounce, then immediately destroyed them on resize.
@@ -5146,15 +5164,16 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
 
         const float ratio = static_cast<float>(out.width) / static_cast<float>(srcDesc.Width);
         dlss::Quality order[5];
-        const int count = reclaimer_dlss::launch.dlss
+        const int count = hostPlan.dlss
             ? 1 : dlss::QualitySearchOrder(dlss::QualityForRatio(ratio), order);
-        if (reclaimer_dlss::launch.dlss)
-            order[0] = reclaimer_dlss::launch.mode;
+        if (hostPlan.dlss)
+            order[0] = hostPlan.mode;
         int quality = -1;
         DlssFeatureDesc cachedFeature{};
         if (Dlss_GetFeatureDesc(eye, cachedFeature) &&
             cachedFeature.renderWidth == srcDesc.Width && cachedFeature.renderHeight == srcDesc.Height &&
-            cachedFeature.outputWidth == out.width && cachedFeature.outputHeight == out.height)
+            cachedFeature.outputWidth == out.width && cachedFeature.outputHeight == out.height &&
+            (!hostPlan.dlss || cachedFeature.quality == static_cast<int>(hostPlan.mode)))
             quality = cachedFeature.quality; // shape already admitted; NGX queries belong to resize
         for (int i = 0; i < count && quality < 0; ++i)
         {
@@ -5168,8 +5187,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         if (g_config.dlss_debug_view)
             quality = static_cast<int>(dlss::Quality::Dlaa);
         if (quality < 0)
-            return fallback(reclaimer_dlss::launch.dlss
-                ? "the runtime rejected the launch size for this DLSS mode; use another mode and restart"
+            return fallback(hostPlan.dlss
+                ? "the runtime rejected the current render size for this DLSS mode"
                 : "the render size fits no DLSS range for this picture; change DLSS mode or Resolution scale to retry live");
 
         DlssFeatureDesc desc{};
@@ -5199,7 +5218,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             g_context->CopyResource(state.colorIn, src);
             colorInput = state.colorIn;
         }
-        const bool missedFrame=reclaimer_dlss::launch.dlss &&
+        const bool missedFrame=hostPlan.dlss &&
             g_reclaimerHistorySerial[eye]+1!=g_preparedFrame.serial;
         const bool reset = recreated || state.resetPending || missedFrame ||
             dlss::ShouldReset(state.current, state.previous);
@@ -5241,10 +5260,10 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
                 snprintf(text, sizeof(text), "DLSS evaluation failed (0x%08X)", failure);
                 return fallback(text);
             }
-            if (reclaimer_dlss::launch.dlss) {
+            if (hostPlan.dlss) {
                 if (++g_reclaimerEyeEvaluations[eye] == 1)
                     LOG("Reclaimer DLSS %s: %s eye first successful NGX evaluation %ux%u -> %ux%u",
-                        dlss::QualityName(reclaimer_dlss::launch.mode), eye ? "right" : "left",
+                        dlss::QualityName(hostPlan.mode), eye ? "right" : "left",
                         srcDesc.Width, srcDesc.Height, out.width, out.height);
                 g_reclaimerLastEvalSerial[eye] = g_preparedFrame.serial;
                 g_reclaimerHistorySerial[eye] = g_preparedFrame.serial;
@@ -5468,7 +5487,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             [](DlssDepthViewEntry& entry) { if(entry.view) entry.view->Release(); }));
         if(g_dlssDepthViewCount<kDlssDepthViewSlots)
             g_dlssDepthViewTableFull=false;
-        if (reclaimer_dlss::launch.dlss && g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss &&
+        const auto hostPlan = reclaimer_dlss::ActiveCanvas();
+        if (hostPlan.dlss && g_config.reclaimer_dlss_upscaler == dlss::kUpscalerDlss &&
             TitleAdapter_GetActiveTitle() == GameTitle::Halo3) {
             const auto serial = g_preparedFrame.serial;
             if (serial && g_reclaimerLastEvalSerial[0] == serial && g_reclaimerLastEvalSerial[1] == serial)
@@ -5479,10 +5499,10 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
                 g_reclaimerNextReportMs = now + 5000;
                 LOG("Reclaimer DLSS %s: NGX success totals left=%u right=%u both-eyes-same-frame=%u; "
                     "game=%ux%u output=%dx%d NGX=%s last fallback=%s",
-                    dlss::QualityName(reclaimer_dlss::launch.mode),
+                    dlss::QualityName(hostPlan.mode),
                     g_reclaimerEyeEvaluations[0],g_reclaimerEyeEvaluations[1],g_reclaimerEvaluatedPairFrames,
-                    g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height,reclaimer_dlss::launch.outputW,
-                    reclaimer_dlss::launch.outputH,Dlss_IsAvailable()?"ready":"unavailable",
+                    g_gameBackbufferDesc.Width,g_gameBackbufferDesc.Height,hostPlan.outputW,
+                    hostPlan.outputH,Dlss_IsAvailable()?"ready":"unavailable",
                     g_dlssFallbackReason[0]?g_dlssFallbackReason:"none");
             }
         }
@@ -5510,12 +5530,12 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             if (g_hostOwnsRenderSize && g_hostIsProjectReclaimer)
             {
                 const int reason = g_config.reclaimer_dlss_upscaler == dlss::kUpscalerOff ? 0 :
-                    !reclaimer_dlss::launch.dlss ? 1 : Dlss_IsAvailable() ? 2 : 3;
+                    !hostPlan.dlss ? 1 : Dlss_IsAvailable() ? 2 : 3;
                 if (reason != lastDisabledReason)
                 {
                     lastDisabledReason = reason;
                     SetDlssStatus(reason == 0 ? "off" :
-                        reason == 1 ? "Reclaimer DLSS needs a supported launch size, runtime and restart" :
+                        reason == 1 ? "Reclaimer DLSS: waiting for a supported render size and NVIDIA runtime" :
                         reason == 2 ? "Reclaimer DLSS: waiting for unzoomed Halo 3 stereo gameplay" : Dlss_StatusText());
                 }
                 return;
@@ -5544,7 +5564,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             {
                 g_dlssBatchSuppressed = true;
                 ReleaseDlssResources();
-                if (reclaimer_dlss::launch.dlss) {
+                if (hostPlan.dlss) {
                     LOG("Reclaimer DLSS: repeated incomplete stereo evaluations; using spatial resolve at the startup canvas");
                     SetDlssStatus("Reclaimer DLSS: incomplete stereo evaluations; spatial resolve");
                 } else {
@@ -19361,7 +19381,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         // Publish Reclaimer reconstruction as a pair. A missing depth/camera on
                         // either side leaves both world images on the existing spatial resolve.
                         bool reclaimerPairReady = false;
-                        if (reclaimer_dlss::launch.dlss && VR_DlssWantsEyeCamera() && !monoFrame) {
+                        const bool reclaimerDlss = reclaimer_dlss::ActiveCanvas().dlss;
+                        if (reclaimerDlss && VR_DlssWantsEyeCamera() && !monoFrame) {
                             for (int eye=0;eye<2;++eye) {
                                 if (!g_dlssKicked[eye].Ready(g_preparedFrame.serial) && g_eyeHasImage[eye])
                                     DlssKickEye(eye,g_eyeCache[eye],g_eyeCacheDesc,g_stereoW,g_stereoH,nullptr);
@@ -19398,7 +19419,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 // at eye end, then displayed the low-resolution cache
                                 // and discarded both completed outputs at EndFrame.
                                 if (VR_DlssWantsEyeCamera() && !g_config.dlss_debug_view &&
-                                    (!reclaimer_dlss::launch.dlss || reclaimerPairReady))
+                                    (!reclaimerDlss || reclaimerPairReady))
                                 {
                                     const int dlssEye = static_cast<int>(sourceEye);
                                     if (g_dlssKicked[dlssEye].Ready(g_preparedFrame.serial) ||
@@ -24452,12 +24473,13 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
 
 bool VR_DlssWantsEyeCamera()
 {
-    if (reclaimer_dlss::launch.dlss) {
-        if (g_config.reclaimer_dlss_upscaler != dlss::kUpscalerDlss ||
+    if (reclaimer_dlss::nativeCanvas.renderW) {
+        const auto hostPlan = reclaimer_dlss::ActiveCanvas();
+        if (!hostPlan.dlss || g_config.reclaimer_dlss_upscaler != dlss::kUpscalerDlss ||
             TitleAdapter_GetActiveTitle() != GameTitle::Halo3 || !Dlss_IsAvailable() ||
             g_config.dlss_debug_view || !dlss::UsesWorldRender(DlssPresentationMode()) ||
             (g_gameBackbufferDescValid && !reclaimer_dlss::MatchesCanvas(
-                reclaimer_dlss::launch, g_gameBackbufferDesc.Width, g_gameBackbufferDesc.Height)))
+                hostPlan, g_gameBackbufferDesc.Width, g_gameBackbufferDesc.Height)))
             return false;
         int level = -1;
         // Aim Frame Zoom owns the camera and native scope reticle while zoomed.
