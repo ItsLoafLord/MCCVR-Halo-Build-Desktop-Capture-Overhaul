@@ -94,6 +94,8 @@
 #include "gpu_eye_timing.h"
 #include "../common/dlss_logic.h"
 #include "../common/reclaimer_dlss_quality.h"
+#include "../common/hidden_area_mesh.h"
+#include "../common/live_resize_logic.h"
 #include "../common/dlss_sampler_logic.h"
 #include "../common/dlss_frame_result.h"
 #include "../common/dlss_depth_tracking.h"
@@ -166,6 +168,9 @@ namespace
     XrInstance g_instance = XR_NULL_HANDLE;
     XrSystemId g_systemId = XR_NULL_SYSTEM_ID;
     XrSession g_session = XR_NULL_HANDLE;
+    bool g_visibilityMaskEnabled = false;
+    bool g_visibilityMaskProbePending = false;
+
     XrSpace g_localSpace = XR_NULL_HANDLE; // world-fixed, origin = headset pose at session start
     std::atomic<int64_t> g_contactSpaceChangeAtNs{0};
     std::atomic<uint64_t> g_contactSpaceEpoch{1};
@@ -289,6 +294,58 @@ namespace
     // M2 stereo: per-eye recommended render size and per-eye pose/FOV.
     std::vector<XrViewConfigurationView> g_viewConfigs;
     std::vector<XrView> g_views;
+    void ProbeVisibilityMasks()
+    {
+        g_visibilityMaskProbePending = false;
+        PFN_xrVoidFunction proc = nullptr;
+        if (XR_FAILED(xrGetInstanceProcAddr(g_instance, "xrGetVisibilityMaskKHR", &proc)) || !proc)
+        {
+            LOG("HAM probe: visibility-mask entry point unavailable");
+            return;
+        }
+        const auto getMask = reinterpret_cast<PFN_xrGetVisibilityMaskKHR>(proc);
+        constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        constexpr auto hidden = XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR;
+        for (uint32_t eye = 0; eye < g_views.size() && eye < 2; ++eye)
+        {
+            XrVisibilityMaskKHR mask{XR_TYPE_VISIBILITY_MASK_KHR};
+            XrResult result = getMask(g_session, stereo, eye, hidden, &mask);
+            if (XR_FAILED(result) || !mask.vertexCountOutput || !mask.indexCountOutput ||
+                mask.vertexCountOutput > 16384 || mask.indexCountOutput > 49152)
+            {
+                LOG("HAM probe: eye %u has no usable hidden mesh (result %d, %u vertices, %u indices)",
+                    eye, static_cast<int>(result), mask.vertexCountOutput, mask.indexCountOutput);
+                continue;
+            }
+            std::vector<XrVector2f> points(mask.vertexCountOutput);
+            std::vector<uint32_t> indices(mask.indexCountOutput);
+            mask.vertexCapacityInput = mask.vertexCountOutput;
+            mask.indexCapacityInput = mask.indexCountOutput;
+            mask.vertices = points.data();
+            mask.indices = indices.data();
+            result = getMask(g_session, stereo, eye, hidden, &mask);
+            if (XR_FAILED(result) || mask.vertexCountOutput > points.size() || mask.indexCountOutput > indices.size())
+            {
+                LOG("HAM probe: eye %u mesh read failed (result %d)", eye, static_cast<int>(result));
+                continue;
+            }
+            const std::span<const XrVector2f> vertices(points.data(), mask.vertexCountOutput);
+            const std::span<const uint32_t> meshIndices(indices.data(), mask.indexCountOutput);
+            if (!hidden_area_mesh::Valid(vertices, meshIndices))
+            {
+                LOG("HAM probe: eye %u returned an invalid hidden mesh", eye);
+                continue;
+            }
+            const auto& fov = g_views[eye].fov;
+            const hidden_area_mesh::Rect view{std::tan(fov.angleLeft), std::tan(fov.angleRight),
+                std::tan(fov.angleDown), std::tan(fov.angleUp)};
+            const float halfHeight = hidden_area_mesh::CenteredSafeHalfHeight(view, 16.0f / 9.0f,
+                                                                            vertices, meshIndices);
+            LOG("HAM probe: eye %u has %u hidden triangles; centered 16:9 safe half-height %.4f in "
+                "OpenXR tangent space (diagnostic only)",
+                eye, mask.indexCountOutput / 3, halfHeight);
+        }
+    }
 
     // D3D11 (the game's device — we never create our own for rendering)
     ID3D11Device* g_device = nullptr;
@@ -8762,6 +8819,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 StopFrameWaitThread();
                 Fail("The OpenXR runtime is shutting down");
                 break;
+            case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR:
+                g_visibilityMaskProbePending = g_visibilityMaskEnabled;
+                break;
             case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
             {
                 auto logProfile = [](XrPath hand, const char* label, unsigned index) {
@@ -10925,6 +10985,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 
         std::vector<const char*> enabledExtensions{
             XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+        g_visibilityMaskEnabled = hasExtension(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+        if (g_visibilityMaskEnabled)
+            enabledExtensions.push_back(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+        LOG("HAM probe: OpenXR visibility-mask extension %s",
+            g_visibilityMaskEnabled ? "available" : "unavailable");
         g_touchProProfileEnabled =
             hasExtension(XR_FB_TOUCH_CONTROLLER_PRO_EXTENSION_NAME);
         if (g_touchProProfileEnabled)
@@ -16897,6 +16962,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         xrEnumerateViewConfigurationViews(g_instance, g_systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
                                           viewCount, &viewCount, g_viewConfigs.data());
         g_views.assign(viewCount, {XR_TYPE_VIEW});
+        g_visibilityMaskProbePending = g_visibilityMaskEnabled;
         for (uint32_t i = 0; i < viewCount; i++)
             LOG("M2: eye %u recommended render size %ux%u", i,
                 g_viewConfigs[i].recommendedImageRectWidth, g_viewConfigs[i].recommendedImageRectHeight);
@@ -18528,9 +18594,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         const XrResult result = xrLocateViews(
             g_session, &info, &state, static_cast<uint32_t>(g_views.size()),
             &count, g_views.data());
-        return XR_SUCCEEDED(result) && count == g_views.size() &&
+        const bool valid = XR_SUCCEEDED(result) && count == g_views.size() &&
             (state.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) &&
             (state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+        if (valid && g_visibilityMaskProbePending)
+            ProbeVisibilityMasks();
+        return valid;
     }
 
     void SubmitPreparedFrame(IDXGISwapChain* sc, bool& spectatorPresented)

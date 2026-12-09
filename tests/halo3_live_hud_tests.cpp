@@ -1,3 +1,4 @@
+#include "../src/common/hidden_area_mesh.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -6,6 +7,14 @@
 #include <cassert>
 #include <limits>
 int main() {
+    struct Point { float x, y; };
+    const Point corner[]{{0.7f, 0.7f}, {1, 0.7f}, {1, 1}};
+    const uint32_t triangle[]{0, 1, 2};
+    const float safe = hidden_area_mesh::CenteredSafeHalfHeight(
+        {-1, 1, -1, 1}, 1, std::span<const Point>(corner), triangle);
+    assert(safe > 0.68f && safe < 0.7f);
+    const uint32_t invalid[]{0, 1, 3};
+    assert(!hidden_area_mesh::Valid(std::span<const Point>(corner), invalid));
 
     using halo3_presentation::CaptureScale;
     using halo3_presentation::Group;
