@@ -99,6 +99,7 @@
 #include "dlss_copy_ps.h"
 #include "gpu_eye_timing.h"
 #include "../common/dlss_logic.h"
+#include "../common/vr_desktop_mirror_logic.h"
 #include "../common/reclaimer_dlss_quality.h"
 #include "../common/hidden_area_mesh.h"
 #include "../common/live_resize_logic.h"
@@ -3130,7 +3131,6 @@ namespace
     #include "vr_blit.inl"
 
     #include "haloce_desktop_mirror.inl"
-    #include "../common/vr_desktop_mirror_logic.h"
     #include "vr_desktop_mirror.inl"
     #include "vr_capture_overlays.inl"
     #include "vr_spectator_window.inl"
