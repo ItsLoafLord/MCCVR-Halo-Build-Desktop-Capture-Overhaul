@@ -4,6 +4,7 @@
 #endif
 #include "../src/common/halo3_live_hud_layout.h"
 #include "../src/common/halo3_presentation.h"
+#include "../src/common/hud_visibility.h"
 #include <cassert>
 #include <limits>
 int main() {
@@ -80,6 +81,31 @@ int main() {
             assert(std::fabs(a.x*w*visor.sx+visor.dx-(a.x+.1f)*w)<.001f);
         }
     }
+    // Reclaimer reported a 3816x2752 eye, .5002/.2850 safe frame and
+    // a 200-unit downward shift of both the tracker and its contacts.
+    for (const unsigned canvasHeight : {720u,580u}) {
+        const auto frame = hud_visibility::CaptureFrame::FromRecord(7,canvasHeight,.5002f,.2850f);
+        assert(frame.serial==7 && frame.canvasHeight==canvasHeight);
+        for (const float zoom : {.5f,1.f,2.f,3.f}) {
+            for (const float shift : {200.f,-100.f,0.f}) {
+                for (const int group : {-1,1,3}) {
+                    const auto layout = [&](float applied) {
+                        return halo3_presentation::RecordingLayout(group,0,0,3816,2752,
+                            frame.safeX,frame.safeY,zoom,applied,frame.canvasHeight);
+                    };
+                    const float y = group==3 ? .864f : group==1 ? .10f : .50f;
+                    const float eyeY = 2752*(.5f+(y-.5f)*frame.safeY/.87f);
+                    const float shiftedEyeY = eyeY+2752*frame.safeY*shift/frame.canvasHeight;
+                    const auto base=layout(0), fixed=layout(shift);
+                    assert(std::fabs(shiftedEyeY*fixed.sy+fixed.dy-(eyeY*base.sy+base.dy))<.003f);
+                    if (zoom==1.f) assert(std::fabs(shiftedEyeY*fixed.sy+fixed.dy-1080*y)<.003f);
+                }
+            }
+        }
+    }
+    assert(hud_visibility::CaptureFrame::FromRecord(7,720,0,0).safeY==1.f);
+    assert(!hud_visibility::CaptureFrame::FromRecord(7,0,1,1).serial);
+    assert(!hud_visibility::CaptureFrame::FromRecord(7,720,1,0).serial);
     using namespace halo3_live_hud;
     Record r{};r.flags=1;r.fov=.034906585f;r.aspect=1.2f;r.depth=-.95f;r.width=1280;r.height=720;
     r.fields[0]=55;r.fields[1]=661;r.fields[2]=58;r.fields[3]=4;

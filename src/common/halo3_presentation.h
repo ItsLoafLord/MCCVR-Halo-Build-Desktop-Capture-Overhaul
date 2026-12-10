@@ -48,11 +48,14 @@ inline Transform HeadsetLayout(int group, float w, float h, float scale, float x
 // At 100% all widgets share this map, preserving their authored relative placement.
 inline constexpr float stockSafeFrame = .87f;
 inline Transform RecordingLayout(int group, float left, float top, float w, float h,
-                                 float safeX, float safeY, float scale) noexcept {
+                                 float safeX, float safeY, float scale,
+                                 float drawShiftY = 0.f, float canvasHeight = 720.f) noexcept {
     const float sx = width * stockSafeFrame / (w * safeX);
     const float sy = height * stockSafeFrame / (h * safeY);
     const float dx = width * .5f - (left + w * .5f) * sx;
-    const float dy = height * .5f - (top + h * .5f) * sy;
+    // Undo the per-element height adjustment in native canvas units, before zoom.
+    const float dy = height * .5f - (top + h * .5f) * sy
+                     - drawShiftY * (height * stockSafeFrame / canvasHeight);
     // Zoom region art in place. The tracker origin is (55,661) on the
     // authored 1280x720 HUD canvas. Its rings, blips and label share this pivot.
     constexpr Point pivots[]{

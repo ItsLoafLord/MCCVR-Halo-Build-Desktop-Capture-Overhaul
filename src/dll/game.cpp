@@ -3339,6 +3339,8 @@ namespace
                                        int anchorType, void* basis)
     {
         const bool outermost = t_halo3HudAnchorDepth++ == 0;
+        const bool widgetBasis = outermost && hud_visibility::drawSource == hud_visibility::DrawSource::Widget;
+        if (widgetBasis) hud_visibility::drawShiftY = 0;
         if (hud_visibility::drawSource == hud_visibility::DrawSource::Widget && anchorType != 12)
             hud_visibility::anchor = anchorType;
 #if HALOMCCVR_DEV_DIAGNOSTICS
@@ -3363,6 +3365,7 @@ namespace
                     // Halo screen Y grows downward. The user-facing setting follows
                     // normal height semantics: positive raises, negative lowers.
                     reinterpret_cast<float*>(basis)[0x2C / sizeof(float)] -= height;
+                    if (widgetBasis) hud_visibility::drawShiftY = -height;
                     if (height != 0.0f)
                     {
                         t_halo3HudHeightLowered = height;
@@ -3408,6 +3411,8 @@ namespace
             Game_MoveStickIsLocomotion();
         if(hideHud) ++hud_visibility::depth;
         t_halo3ClassGateAsk = g_halo3LiftedClassGate;
+        const float previousShiftY = hud_visibility::drawShiftY;
+        hud_visibility::drawShiftY = 0;
         const auto previousDrawSource = hud_visibility::drawSource;
         const int previousAnchor = hud_visibility::anchor, previousWidget = hud_visibility::widget;
         hud_visibility::anchor = -1;
@@ -3420,6 +3425,7 @@ namespace
         {
             stereo_profile::Leave(profileParent);
             hud_visibility::drawSource = previousDrawSource;
+            hud_visibility::drawShiftY = previousShiftY;
             hud_visibility::anchor = previousAnchor;
             hud_visibility::widget = previousWidget;
             if(hideHud) --hud_visibility::depth;
@@ -20195,13 +20201,20 @@ static constexpr bool kOdstMappedFpEnabled = false;
             float size=0,aspect=0,curvature=0,h=0,v=0;
             HudLayoutWanted(HudLayoutProfile::Halo3,size,aspect,curvature,h,v);
             h=fminf(h,1.0f);v=fminf(v,1.0f);
+            hud_visibility::captureFrame = {};
             __try {
+                const auto* selected = native;
                 if(halo3_live_hud::Transform(*native,h,v,curvature,g_h3HudRecordCopies[user][resolution])) {
                     g_h3HudRecordAdjusted.fetch_add(1,std::memory_order_relaxed);
-                    return &g_h3HudRecordCopies[user][resolution];
+                    selected = &g_h3HudRecordCopies[user][resolution];
+                } else {
+                    g_h3HudRecordNative.fetch_add(1,std::memory_order_relaxed);
                 }
+                if (user == 0 && g_config.desktop_mirror)
+                    hud_visibility::captureFrame = hud_visibility::CaptureFrame::FromRecord(
+                        VR_CurrentPreparedSerial(), selected->height, selected->fields[4], selected->fields[5]);
+                return selected;
             } __except(EXCEPTION_EXECUTE_HANDLER) {}
-            g_h3HudRecordNative.fetch_add(1,std::memory_order_relaxed);
             return native;
         } __finally {g_halo3CoreCallbacks.fetch_sub(1,std::memory_order_acq_rel);}
     }

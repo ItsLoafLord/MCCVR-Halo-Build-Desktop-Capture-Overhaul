@@ -726,10 +726,17 @@ public:
                     g_config.desktop_capture_visor_scale);
             if (!(vp_.Width > 0 && vp_.Height > 0)) return;
             float safeX, safeY;
-            if (!Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
+            float canvasHeight = 720.f;
+            const auto& frame = hud_visibility::captureFrame;
+            if (frame.serial && frame.serial == VR_CurrentPreparedSerial()) {
+                safeX = frame.safeX;
+                safeY = frame.safeY;
+                canvasHeight = frame.canvasHeight;
+            } else if (!Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
                 safeX = safeY = g_hostIsProjectReclaimer ? .97f : halo3_presentation::stockSafeFrame;
             const auto layout = halo3_presentation::RecordingLayout(visorLayout ? -1 : group_,
-                vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, safeX, safeY, scale);
+                vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, safeX, safeY, scale,
+                hud_visibility::drawShiftY, canvasHeight);
             ApplyLayout(recording_, layout);
             draw();
         }

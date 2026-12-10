@@ -133,6 +133,7 @@ __declspec(noinline) void __fastcall Halo3TrackerBlipDrawDetour(void* state)
 {
     auto& lane = g_halo3TrackerHudHeight;
     lane.callbacks.fetch_add(1, std::memory_order_acq_rel);
+    const float previousShiftY = hud_visibility::drawShiftY;
     const auto previousDrawSource = hud_visibility::drawSource;
     hud_visibility::drawSource = hud_visibility::DrawSource::MotionTracker;
     const auto profileParent = stereo_profile::Enter(stereo_profile::Phase::Hud);
@@ -140,6 +141,7 @@ __declspec(noinline) void __fastcall Halo3TrackerBlipDrawDetour(void* state)
     {
         float saved = 0.0f, ours = 0.0f;
         const bool lowered = Halo3TrackerOriginLower(lane, saved, ours);
+        hud_visibility::drawShiftY = lowered ? ours - saved : 0.0f;
         __try
         {
             if (lane.original)
@@ -155,6 +157,7 @@ __declspec(noinline) void __fastcall Halo3TrackerBlipDrawDetour(void* state)
     {
         stereo_profile::Leave(profileParent);
         hud_visibility::drawSource = previousDrawSource;
+        hud_visibility::drawShiftY = previousShiftY;
         lane.callbacks.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
