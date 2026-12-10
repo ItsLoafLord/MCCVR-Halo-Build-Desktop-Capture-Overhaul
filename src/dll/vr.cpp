@@ -19124,6 +19124,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
 
         ID3D11ShaderResourceView* desktopReticle = nullptr;
+        ID3D11ShaderResourceView* desktopSecondaryReticle = nullptr;
         ID3D11ShaderResourceView* desktopHud = nullptr;
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> viewerDepth;
         bool spectatorTier1Ready = false;
@@ -21902,17 +21903,20 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     const auto& b = projectionViews[1].pose.position;
                                     eye.position = {(a.x+b.x)*0.5f,(a.y+b.y)*0.5f,(a.z+b.z)*0.5f};
                                 }
-                                int i = 0;
                                 for (auto* quad : {&reticleQuad, &secondaryReticleQuad}) {
                                     if (std::find(layers.begin(), layers.end(),
                                         reinterpret_cast<XrCompositionLayerBaseHeader*>(quad)) == layers.end() ||
                                         quad->space != g_localSpace) continue;
-                                    const bool dual = quad->subImage.swapchain == g_dualReticleChain;
-                                    desktopReticle = g_captureReticles[dual].srv.Get();
-                                    SetDesktopReticlePlane(c.reticles[i++], eye, *quad);
-                                    const bool preTinted = dual && g_layerColorScaleExt.load() != 1;
-                                    c.overlays[0] = preTinted ? 1.f : std::clamp(g_config.crosshair_opacity,0.f,2.f);
-                                    c.overlays[1] = preTinted ? 1.f : std::clamp(g_config.crosshair_brightness,0.f,2.f);
+                                    const bool secondary = quad == &secondaryReticleQuad;
+                                    const bool usesSecondaryArtwork = quad->subImage.swapchain == g_dualReticleChain;
+                                    auto*& view = secondary ? desktopSecondaryReticle : desktopReticle;
+                                    view = g_captureReticles[usesSecondaryArtwork].srv.Get();
+                                    if (!view) continue;
+                                    auto& plane = c.reticles[secondary ? 1 : 0];
+                                    SetDesktopReticlePlane(plane, eye, *quad);
+                                    const bool preTinted = usesSecondaryArtwork && g_layerColorScaleExt.load() != 1;
+                                    plane.normal[3] = preTinted ? 1.f : std::clamp(g_config.crosshair_opacity,0.f,2.f);
+                                    plane.origin[3] = preTinted ? 1.f : std::clamp(g_config.crosshair_brightness,0.f,2.f);
                                 }
                             };
                             const uint32_t titleGen = TitleAdapter_GetGeneration(mirrorTitle);
@@ -21994,7 +21998,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                                         backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
                                         g_desktopMirrorHistorySrv, desktopReticle, desktopHud, viewerDepth.Get(),
-                                        float(winW) / float(winH));
+                                        float(winW) / float(winH), desktopSecondaryReticle);
                                 }
                             }
 
@@ -22064,18 +22068,25 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 longestMirrorSourceGap = 0;
                             }
 
+                            const int mirrorRoute = desktopMirrorRoutedToSpectator ? 2 : desktopMirrorDrawn ? 1 : 0;
                             static int lastMirrorState = -1;
                             static int lastMirrorEyeLogged = -1;
-                            if (lastMirrorState != static_cast<int>(desktopMirrorDrawn) ||
-                                lastMirrorEyeLogged != desktopMirrorEye)
+                            static GameTitle lastMirrorTitle = GameTitle::None;
+                            static bool lastIndependentHud = false;
+                            if (lastMirrorState != mirrorRoute ||
+                                lastMirrorEyeLogged != desktopMirrorEye || lastMirrorTitle != mirrorTitle ||
+                                lastIndependentHud != (desktopHud != nullptr))
                             {
-                                lastMirrorState = static_cast<int>(desktopMirrorDrawn);
+                                lastMirrorState = mirrorRoute;
                                 lastMirrorEyeLogged = desktopMirrorEye;
-                                LOG("desktop mirror: %s; title %d, eye %d, fov %.0f/%.0f deg, window %ldx%ld, backbuffer %ux%u",
-                                    desktopMirrorDrawn ? "on" : "not drawn; the window keeps what the game presents",
+                                lastMirrorTitle = mirrorTitle;
+                                lastIndependentHud = desktopHud != nullptr;
+                                LOG("desktop mirror: %s; title %d, eye %d, fov %.0f/%.0f deg, window %ldx%ld, backbuffer %ux%u, HUD %s",
+                                    desktopMirrorRoutedToSpectator ? "spectator" : desktopMirrorDrawn ? "main window" : "native window",
                                     static_cast<int>(mirrorTitle), desktopMirrorEye,
                                     frustum.effectiveHorizontalFovDeg, frustum.maxCoverHorizontalFovDeg,
-                                    winW, winH, bd.Width, bd.Height);
+                                    winW, winH, bd.Width, bd.Height,
+                                    lastIndependentHud ? "independent 16:9 layer" : "no separate layer");
                             }
                         }
                         else if (g_config.desktop_mirror && desktopMirrorTheater &&
@@ -22511,7 +22522,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         ResetPreparedFrame();
         PresentSpectatorWindowFrame(sc, spectatorTier1Ready, spectatorConstants,
-                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect, desktopReticle, desktopHud, viewerDepth.Get());
+                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect, desktopReticle, desktopHud,
+                                     viewerDepth.Get(), desktopSecondaryReticle);
         spectatorPresented = true;
         if (XR_FAILED(r))
         {

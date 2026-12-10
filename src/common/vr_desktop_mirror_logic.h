@@ -645,10 +645,15 @@ struct alignas(16) ShaderConstants
     float historyRow1[4]{}; // xyz = rotation row, w = 0.5 / previous coverTanY
     float sourceUv[4] = {1, 1, 0, 0}; // scale.xy, offset.xy within the captured eye
     // Quad origin in its own basis relative to the eye, and axes in eye space.
-    struct ReticlePlane { float right[4]{}, up[4]{}, normal[4]{}, origin[4]{}; };
+    struct ReticlePlane
+    {
+        float right[4]{}, up[4]{};
+        float normal[4]{0, 0, 0, 1}; // w = opacity
+        float origin[4]{0, 0, 0, 1}; // w = brightness
+    };
     float historyRow2[4]{}; // xyz = rotation row, w = exposure weight
     ReticlePlane reticles[2]{};
-    float overlays[4]{}; // reticle opacity, brightness, HUD sampling scales X and Y
+    float overlays[4]{}; // z, w = HUD sampling scales X and Y
     float translation[4]{}; // right, up, forward in world units and movement exposure
     float motionProjection[4]{}; // tangents and off-centre terms
     float motionDepth[4]{}; // depth A, B, object exposure, valid depth geometry

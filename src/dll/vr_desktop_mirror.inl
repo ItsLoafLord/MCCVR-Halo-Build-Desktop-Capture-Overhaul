@@ -220,7 +220,8 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
                        ID3D11ShaderResourceView* reticleSrv = nullptr,
                        ID3D11ShaderResourceView* hudSrv = nullptr,
                        ID3D11ShaderResourceView* depthSrv = nullptr,
-                       float displayAspect = 0.f)
+                       float displayAspect = 0.f,
+                       ID3D11ShaderResourceView* secondaryReticleSrv = nullptr)
 {
     if (!g_device || !g_context || !eyeTexture || !eyeSrv || !backbuffer || backbuffer == eyeTexture ||
         !backbufferDesc.Width || !backbufferDesc.Height ||
@@ -257,6 +258,7 @@ Texture2D historyImage : register(t1);
 Texture2D reticleImage : register(t2);
 Texture2D hudImage : register(t3);
 Texture2D<float> sceneDepth : register(t4);
+Texture2D secondaryReticleImage : register(t5);
 struct ArmSegment { float4 a,b; };
 struct Plane { float4 right, up, normal, origin; };
 SamplerState imageSampler : register(s0);
@@ -394,8 +396,9 @@ bool FirstPersonForeground(float2 uv)
 float HaloPeripheralWeight(float2 sceneUv)
 {
     float2 aim=.5;
-    if (planes[0].right.w>0) {
+    if (planes[0].right.w>0 || planes[1].right.w>0) {
         Plane p=planes[0];
+        if (p.right.w<=0) p=planes[1];
         float3 eye=p.right.xyz*p.origin.x+p.up.xyz*p.origin.y+p.normal.xyz*p.origin.z;
         float3 view=eye.x*rotRow0.xyz+eye.y*rotRow1.xyz+eye.z*rotRow2.xyz;
         if (view.z < -1e-5) {
@@ -528,7 +531,7 @@ float4 SampleViewer(float2 uv)
             scene.rgb = scene.rgb * (1 - hud.a) + hud.rgb;
         }
     }
-    if (!insideScene || planes[0].right.w <= 0) return scene;
+    if (!insideScene || (planes[0].right.w <= 0 && planes[1].right.w <= 0)) return scene;
     uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
     float3 view = float3((2*uv.x-1)*frustum.x, (1-2*uv.y)*frustum.y, -1);
@@ -541,8 +544,9 @@ float4 SampleViewer(float2 uv)
         float2 art = 0.5 + (depth * float2(dot(ray,p.right.xyz),dot(ray,p.up.xyz)) - p.origin.xy)
                                * float2(p.right.w, -p.up.w);
         if (depth > 0 && all(art >= 0) && all(art <= 1)) {
-            float4 ink = reticleImage.SampleLevel(imageSampler, art, 0);
-            scene.rgb = lerp(scene.rgb, ink.rgb * overlays.y, saturate(ink.a * overlays.x));
+            float4 ink = j == 0 ? reticleImage.SampleLevel(imageSampler, art, 0)
+                                : secondaryReticleImage.SampleLevel(imageSampler, art, 0);
+            scene.rgb = lerp(scene.rgb, ink.rgb * p.origin.w, saturate(ink.a * p.normal.w));
         }
     }
     return scene;
@@ -615,6 +619,7 @@ float4 encode(Varying i) : SV_Target
     }
     if (!depthSrv) drawConstants.motionDepth[3] = 0.f;
     if (!reticleSrv) drawConstants.reticles[0].right[3] = 0;
+    if (!secondaryReticleSrv) drawConstants.reticles[1].right[3] = 0;
     drawConstants.overlays[2] = 0;
     if (hudSrv)
     {
@@ -651,6 +656,8 @@ float4 encode(Varying i) : SV_Target
     ID3D11ShaderResourceView* savedOverlays[2]{};
     ID3D11ShaderResourceView* overlays[2]{reticleSrv, hudSrv};
     if (reticleSrv || hudSrv) g_context->PSGetShaderResources(2, 2, savedOverlays);
+    ID3D11ShaderResourceView* savedSecondaryReticle = nullptr;
+    if (secondaryReticleSrv) g_context->PSGetShaderResources(5, 1, &savedSecondaryReticle);
     const bool useDepth = drawConstants.motionDepth[3] > 0.f;
     ID3D11ShaderResourceView* previousDepth = nullptr;
     if (useDepth) g_context->PSGetShaderResources(4, 1, &previousDepth);
@@ -688,6 +695,7 @@ float4 encode(Varying i) : SV_Target
     if (useHistory)
         g_context->PSSetShaderResources(1, 1, &historySrv);
     if (reticleSrv || hudSrv) g_context->PSSetShaderResources(2, 2, overlays);
+    if (secondaryReticleSrv) g_context->PSSetShaderResources(5, 1, &secondaryReticleSrv);
     g_context->PSSetSamplers(0, 1, &g_blitSampler);
     g_context->Draw(3, 0);
 
@@ -716,6 +724,11 @@ float4 encode(Varying i) : SV_Target
     if (reticleSrv || hudSrv) {
         g_context->PSSetShaderResources(2, 2, savedOverlays);
         for (auto* view : savedOverlays) if (view) view->Release();
+    }
+    if (secondaryReticleSrv)
+    {
+        g_context->PSSetShaderResources(5, 1, &savedSecondaryReticle);
+        if (savedSecondaryReticle) savedSecondaryReticle->Release();
     }
     if (hadNoViewports)
         g_context->RSSetViewports(0, nullptr);

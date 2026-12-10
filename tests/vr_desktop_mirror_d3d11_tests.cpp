@@ -685,7 +685,6 @@ void TestIndependentOverlays()
     p.right[0]=p.up[1]=p.normal[2]=1;
     p.right[3]=p.up[3]=2;
     p.origin[0]=0.5f; p.origin[2]=-1;
-    c.overlays[0]=c.overlays[1]=c.overlays[2]=1;
     for (int flags=0;flags<4;++flags) {
         Check(DrawDesktopViewer(g_desktopMirrorEyeCopy,g_desktopMirrorEyeSrv,desc.Format,
             target.Get(),desc,c,nullptr,false,nullptr,flags&1 ? artView.Get():nullptr,
@@ -696,6 +695,34 @@ void TestIndependentOverlays()
               pixels[16*size+24]==(flags&1 ? 0xff0000ffu : background),
               "reticle stays on off-centre aim with HUD on or off");
     }
+
+    // Place the second reticle on the opposite side of the first using
+    // different artwork and opacity. Missing primary art must leave it visible.
+    auto secondary=Texture(desc);
+    PaintSlice(secondary.Get(),size,size,0,0xffff0000);
+    ComPtr<ID3D11ShaderResourceView> secondaryView;
+    Check(SUCCEEDED(g_device->CreateShaderResourceView(secondary.Get(),nullptr,&secondaryView)),
+          "secondary reticle texture view");
+    c.reticles[1]=p;
+    c.reticles[1].origin[0]=-.5f;
+    c.reticles[1].normal[3]=.5f;
+    auto* previousSlotFive=hudView.Get();
+    g_context->PSSetShaderResources(5,1,&previousSlotFive);
+    for (bool primary : {true,false}) {
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy,g_desktopMirrorEyeSrv,desc.Format,
+            target.Get(),desc,c,nullptr,false,nullptr,primary ? artView.Get() : nullptr,
+            nullptr,nullptr,0.f,secondaryView.Get()),"draw independently tinted reticles");
+        const auto pixels=Pixels(target.Get());
+        Check(pixels.size()==size*size &&
+              pixels[16*size+8]==0xff800000u &&
+              pixels[16*size+24]==(primary ? 0xff0000ffu : 0xff000000u),
+              "each eye-view reticle uses its own art and tint");
+    }
+    ComPtr<ID3D11ShaderResourceView> restored;
+    g_context->PSGetShaderResources(5,1,&restored);
+    Check(restored.Get()==previousSlotFive,"secondary reticle slot is restored");
+    ID3D11ShaderResourceView* empty=nullptr;
+    g_context->PSSetShaderResources(5,1,&empty);
 
     // The radar and visor can occupy the picture bars around a square eye.
     // Backbuffer pixels may be stretched a second time by the game client.
