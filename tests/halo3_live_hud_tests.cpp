@@ -81,6 +81,26 @@ int main() {
             assert(std::fabs(a.x*w*visor.sx+visor.dx-(a.x+.1f)*w)<.001f);
         }
     }
+    using halo3_presentation::SupportsRecordingHud;
+    static_assert(SupportsRecordingHud(GameTitle::Halo3));
+    static_assert(SupportsRecordingHud(GameTitle::Halo3ODST));
+    static_assert(!SupportsRecordingHud(GameTitle::HaloReach));
+    static_assert(!SupportsRecordingHud(GameTitle::HaloCE));
+    static_assert(!SupportsRecordingHud(GameTitle::Halo2));
+    static_assert(!SupportsRecordingHud(GameTitle::Halo4));
+
+    // ODST uses its own widescreen HUD canvas. The moved eye HUD should
+    // record at the original authored location with unequal safe frames.
+    for (const float offset : {-200.f, 0.f, 100.f}) {
+        constexpr float w=2912.f, h=2100.f, safeX=.51f, safeY=.29f;
+        constexpr float x=1130.f, y=94.f;
+        const auto layout=halo3_presentation::RecordingLayout(-1,16,9,w,h,safeX,safeY,1.f,offset);
+        const float eyeX=16+w*(.5f+(x/1280-.5f)*safeX);
+        const float eyeY=9+h*(.5f+((y+offset)/720-.5f)*safeY);
+        assert(std::fabs((eyeX*layout.sx+layout.dx)/1920 - (.5f+(x/1280-.5f)*.87f))<.0001f);
+        assert(std::fabs((eyeY*layout.sy+layout.dy)/1080 - (.5f+(y/720-.5f)*.87f))<.0001f);
+    }
+
     // The entire zoom mask, including artwork in an inset native viewport,
     // must line up with the same part of the scene as it does on the headset quad.
     for (auto eye : {std::pair<float,float>{3816,2752}, {2560,1440}, {2048,2048}}) {

@@ -4330,13 +4330,15 @@ namespace
             eyeTip();
         }
         changed |= ImGui::Checkbox("Show crosshair in capture", &g_config.desktop_capture_crosshair);
-        if (TitleAdapter_GetActiveTitle()!=GameTitle::Halo3)
+        const auto captureHudTitle = TitleAdapter_GetActiveTitle();
+        if (!halo3_presentation::SupportsRecordingHud(captureHudTitle))
             ImGui::TextWrapped("This game records the HUD as it appears in the VR eye. "
-                               "Independent 16:9 HUD sizing is available in Halo 3 and Project Reclaimer's Halo 3 path.");
+                               "Independent 16:9 HUD sizing is available in Halo 3, ODST, and Project Reclaimer's Halo 3 path.");
         else
-        {
             changed |= vr_menu::SliderFloat("Capture HUD size", &g_config.desktop_capture_hud_scale,
                                             50.0f, 300.0f, "%.0f%%");
+        if (captureHudTitle == GameTitle::Halo3)
+        {
             if (ImGui::TreeNode("Capture HUD region sizes"))
             {
                 const char* labels[]{"Grenades", "Shields", "Ammo", "Radar", "Team scores"};

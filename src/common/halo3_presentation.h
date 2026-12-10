@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime_types.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -7,6 +8,9 @@
 
 namespace halo3_presentation {
 inline std::atomic<float> magnification{1.0f};
+inline constexpr bool SupportsRecordingHud(GameTitle title) noexcept {
+    return title == GameTitle::Halo3 || title == GameTitle::Halo3ODST;
+}
 // chdt placement anchors (Halo 3). Child placement resolves through anchor 12.
 inline int Group(int anchor) {
     switch (anchor) {

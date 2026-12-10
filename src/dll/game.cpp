@@ -3536,6 +3536,8 @@ namespace
         g_odstCamera.activeCallbacks.fetch_add(
             1, std::memory_order_acq_rel);
         const bool outermost = t_odstHudAnchorDepth++ == 0;
+        const bool widgetBasis = outermost && hud_visibility::drawSource == hud_visibility::DrawSource::Widget;
+        if (widgetBasis) hud_visibility::drawShiftY = 0.f;
         bool result = false;
         // The depth and the callback count must come back down if the game's own function faults: a depth
         // left up would make every later call on this thread look nested and the HUD height would silently
@@ -3557,8 +3559,10 @@ namespace
                 const float height = g_config.hud_vertical_offset;
                 if (isfinite(height) &&
                     height >= kHudHeightMin && height <= kHudHeightMax)
-                    reinterpret_cast<float*>(basis)[0x2C / sizeof(float)] -=
-                        height;
+                {
+                    reinterpret_cast<float*>(basis)[0x2C / sizeof(float)] -= height;
+                    if (widgetBasis) hud_visibility::drawShiftY = -height;
+                }
             }
         }
         __finally
@@ -19602,21 +19606,21 @@ static constexpr bool kOdstMappedFpEnabled = false;
             original(userIndex);
             return;
         }
-        original(userIndex);
-        VR_EndNativeHudEyeDraw();
+        __try { original(userIndex); }
+        __finally { VR_EndNativeHudEyeDraw(); }
     }
     __declspec(noinline) void __fastcall OdstHudPhasePrimaryHook(int userIndex)
     {
         g_odstCamera.activeCallbacks.fetch_add(1, std::memory_order_acq_rel);
-        OdstRenderNativeHudPhase(g_odstCamera.originalHudPhasePrimary, userIndex);
-        g_odstCamera.activeCallbacks.fetch_sub(1, std::memory_order_acq_rel);
+        __try { OdstRenderNativeHudPhase(g_odstCamera.originalHudPhasePrimary, userIndex); }
+        __finally { g_odstCamera.activeCallbacks.fetch_sub(1, std::memory_order_acq_rel); }
     }
 
     __declspec(noinline) void __fastcall OdstHudPhaseSecondaryHook(int userIndex)
     {
         g_odstCamera.activeCallbacks.fetch_add(1, std::memory_order_acq_rel);
-        OdstRenderNativeHudPhase(g_odstCamera.originalHudPhaseSecondary, userIndex);
-        g_odstCamera.activeCallbacks.fetch_sub(1, std::memory_order_acq_rel);
+        __try { OdstRenderNativeHudPhase(g_odstCamera.originalHudPhaseSecondary, userIndex); }
+        __finally { g_odstCamera.activeCallbacks.fetch_sub(1, std::memory_order_acq_rel); }
     }
 
     __declspec(noinline) uint32_t __fastcall OdstHudTargetCopyHook(

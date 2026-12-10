@@ -565,13 +565,14 @@ static void TraceDesktopHudDraw(ID3D11DeviceContext* context, UINT elements, boo
         return GetEnvironmentVariableW(L"HALOMCCVR_TRACE_DESKTOP_HUD", value, 2) == 1 &&
             value[0] == L'1';
     }();
+    const auto title = TitleAdapter_GetActiveTitle();
     if (!enabled || !g_config.desktop_mirror || !VR_IsEyeRasterActive(context) ||
-        TitleAdapter_GetActiveTitle() != GameTitle::Halo3)
+        !halo3_presentation::SupportsRecordingHud(title))
         return;
 
     // Bound the trace to the first several draws of each kind per process.
-    static std::atomic<unsigned> sampled[2][2]{};
-    auto& samples = sampled[source == hud_visibility::DrawSource::MotionTracker][indexed];
+    static std::atomic<unsigned> sampled[2][2][2]{};
+    auto& samples = sampled[title == GameTitle::Halo3ODST][source == hud_visibility::DrawSource::MotionTracker][indexed];
     if (samples.load(std::memory_order_relaxed) >= 8 ||
         samples.fetch_add(1, std::memory_order_relaxed) >= 8)
         return;
@@ -597,10 +598,11 @@ static void TraceDesktopHudDraw(ID3D11DeviceContext* context, UINT elements, boo
     D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
     UINT viewportCount = static_cast<UINT>(std::size(viewports));
     context->RSGetViewports(&viewportCount, viewports);
-    LOG("desktop HUD trace: %s %s elements=%u ps=%p target=%p depth=%p "
+    LOG("desktop HUD trace: title=%d %s %s anchor=%d widget=%d shiftY=%.1f elements=%u ps=%p target=%p depth=%p "
         "viewport=%u %.0f,%.0f %.0fx%.0f blend=%u color=%u/%u op=%u alpha=%u/%u op=%u write=%02x",
-        source == hud_visibility::DrawSource::MotionTracker ? "radar contacts" : "widget",
-        indexed ? "indexed" : "direct", elements, static_cast<void*>(shader),
+        static_cast<int>(title), source == hud_visibility::DrawSource::MotionTracker ? "radar contacts" : "widget",
+        indexed ? "indexed" : "direct", hud_visibility::anchor, hud_visibility::widget, hud_visibility::drawShiftY,
+        elements, static_cast<void*>(shader),
         static_cast<void*>(target), static_cast<void*>(depth),
         viewportCount, viewports[0].TopLeftX, viewports[0].TopLeftY, viewports[0].Width, viewports[0].Height,
         static_cast<unsigned>(targetBlend.BlendEnable), static_cast<unsigned>(targetBlend.SrcBlend),
@@ -626,7 +628,7 @@ class DesktopHudDrawScope
     ID3D11RenderTargetView* visor_{};
     ID3D11RenderTargetView* recording_{};
     int group_{-1}, headsetGroup_{-1};
-    bool border_{}, captureBorder_{}, changedRaster_{};
+    bool odst_{}, border_{}, captureBorder_{}, changedRaster_{};
     void ApplyLayout(ID3D11RenderTargetView* layer, const halo3_presentation::Transform& t) {
         g_origOMSetRenderTargets(ctx_,1,&layer,nullptr);
         D3D11_VIEWPORT vp=vp_;
@@ -674,6 +676,11 @@ public:
         ctx_=ctx;
         scissorCount_=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         ctx->RSGetScissorRects(&scissorCount_,scissors_);
+        odst_=TitleAdapter_GetActiveTitle()==GameTitle::Halo3ODST;
+        if (odst_) {
+            ctx->OMSetBlendState(capture,factor_,mask_);
+            return;
+        }
         const bool radar=hud_visibility::drawSource==hud_visibility::DrawSource::MotionTracker;
         group_=radar ? 3 : halo3_presentation::Group(hud_visibility::anchor);
         headsetGroup_=radar ? 3 : halo3_presentation::HeadsetGroup(hud_visibility::anchor);
@@ -724,7 +731,7 @@ public:
         if (recording_ && !(captureBorder_ && g_config.desktop_capture_hide_visor)) {
             // Stock visor art can use the centre anchor. Only an explicit
             // artwork mark opts a draw into hiding; centred HUD remains visible.
-            const bool visorLayout = captureBorder_ || hud_visibility::anchor == 13;
+            const bool visorLayout = !odst_ && (captureBorder_ || hud_visibility::anchor == 13);
             const float scale = halo3_presentation::CaptureScale(group_, visorLayout,
                 g_config.desktop_capture_hud_scale, g_config.desktop_capture_hud_region_scale,
                 g_config.desktop_capture_visor_follows_hud ? g_config.desktop_capture_hud_scale :
@@ -733,7 +740,11 @@ public:
             float safeX, safeY;
             float canvasHeight = 720.f;
             const auto& frame = hud_visibility::captureFrame;
-            if (frame.serial && frame.serial == VR_CurrentPreparedSerial()) {
+            if (odst_) {
+                // ODST's native 1280x720 CHUD record has .87 margins of its own.
+                if (!Game_GetAppliedHudSafeFrame(safeX, safeY, nullptr))
+                    safeX = safeY = halo3_presentation::stockSafeFrame;
+            } else if (frame.serial && frame.serial == VR_CurrentPreparedSerial()) {
                 safeX = frame.safeX;
                 safeY = frame.safeY;
                 canvasHeight = frame.canvasHeight;
@@ -797,8 +808,9 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
 #endif
     if (TitleAdapter_GetActiveTitle() == GameTitle::Halo2)
         VR_Halo2NoteDraw();
-    if(hud_visibility::Hidden() && !(g_config.desktop_mirror && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
-        hud_visibility::drawSource!=hud_visibility::DrawSource::None)) return;
+    if(hud_visibility::Hidden() && !(g_config.desktop_mirror &&
+        hud_visibility::drawSource!=hud_visibility::DrawSource::None &&
+        halo3_presentation::SupportsRecordingHud(TitleAdapter_GetActiveTitle()))) return;
     Halo2HudDrawMutation mutation = BeginHalo2HudDraw(context);
     if(mutation.kind==Halo2HudDrawMutation::Kind::Hidden) return;
     VrHalo4ReticleDrawScope reticleDraw(context);
@@ -836,8 +848,9 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
 #endif
     if (TitleAdapter_GetActiveTitle() == GameTitle::Halo2)
         VR_Halo2NoteDraw();
-    if(hud_visibility::Hidden() && !(g_config.desktop_mirror && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
-        hud_visibility::drawSource!=hud_visibility::DrawSource::None)) return;
+    if(hud_visibility::Hidden() && !(g_config.desktop_mirror &&
+        hud_visibility::drawSource!=hud_visibility::DrawSource::None &&
+        halo3_presentation::SupportsRecordingHud(TitleAdapter_GetActiveTitle()))) return;
     Halo2HudDrawMutation mutation = BeginHalo2HudDraw(context);
     if(mutation.kind==Halo2HudDrawMutation::Kind::Hidden) return;
     VrHalo4ReticleDrawScope reticleDraw(context);

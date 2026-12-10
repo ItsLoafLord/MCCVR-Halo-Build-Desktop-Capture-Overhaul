@@ -101,7 +101,9 @@ bool EnsureCaptureHudEye(CaptureHudSurface& layer, int eye, UINT w, UINT h, bool
         FAILED(g_device->CreateRenderTargetView(texture.Get(),nullptr,next.rtv.GetAddressOf()))) return false;
     next.width=w; next.height=h;
     layer=std::move(next);
-    LOG("Desktop HUD: Halo 3 %s eye %d at %ux%u",recording ? "16:9 capture" : "visor",eye,w,h);
+    LOG("Desktop HUD: %s %s eye %d at %ux%u",
+        TitleAdapter_GetActiveTitle() == GameTitle::Halo3ODST ? "ODST" : "Halo 3",
+        recording ? "16:9 capture" : "visor",eye,w,h);
     return true;
 }
 

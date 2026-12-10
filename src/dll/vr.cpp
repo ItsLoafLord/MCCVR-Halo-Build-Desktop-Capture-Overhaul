@@ -1145,6 +1145,7 @@ namespace
         bool active = false;
         bool bypassOmRedirect = false;
         bool targetCopy = false;
+        bool recordingHud = false;
     };
     thread_local NativeHudEyeRouteState g_nativeHudEyeRoute{};
     std::atomic<unsigned> g_nativeHudPhaseScopes{0};
@@ -19914,7 +19915,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             }
                         };
                         if (nvidia) capturePair();
-                        if (everyEyeUploaded && !theaterProjectionAttempted && TitleAdapter_GetActiveTitle()==GameTitle::Halo3) {
+                        if (everyEyeUploaded && !theaterProjectionAttempted &&
+                            halo3_presentation::SupportsRecordingHud(TitleAdapter_GetActiveTitle())) {
                             for (uint32_t eye=0;eye<2;++eye) {
                                 const auto& hud=g_captureHudEyes[monoFrame ? monoEye : eye];
                                 if (!hud.srv || hud.serial!=g_preparedFrame.serial) continue;
@@ -20554,7 +20556,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             : 0;
                         const bool aimFrameQueued = aimFrameQuadCount > 0;
                         desktopMirrorAimFrame = aimFrameQueued ||
-                            (zoomPictureAspect > 0.f && TitleAdapter_GetActiveTitle() == GameTitle::Halo3);
+                            (zoomPictureAspect > 0.f &&
+                             halo3_presentation::SupportsRecordingHud(TitleAdapter_GetActiveTitle()));
                         if (g_config.match_openxr_resolution && reachProjectionAdmitted &&
                             nativeFovValid && projection.viewCount == 2 && !monoFrame &&
                             !aimFrameQueued && !theaterPresentation &&
@@ -25218,8 +25221,19 @@ bool VR_IsEyeRasterActive(ID3D11DeviceContext* context) noexcept
 ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11RenderTargetView* original,
                                             ID3D11BlendState** captureBlend, ID3D11RenderTargetView** recording, UINT* width, UINT* height)
 {
-    if (!VR_IsEyeRasterActive(context) || !g_preparedFrame.begun || g_reticleCaptureState.active ||
-        TitleAdapter_GetActiveTitle()!=GameTitle::Halo3 || Game_IsScopeRendering()) return nullptr;
+    const auto title = TitleAdapter_GetActiveTitle();
+    if (!halo3_presentation::SupportsRecordingHud(title) || !VR_IsEyeRasterActive(context) ||
+        !g_preparedFrame.begun || g_reticleCaptureState.active || Game_IsScopeRendering()) return nullptr;
+    const bool odst = title == GameTitle::Halo3ODST;
+    if (odst) {
+#if HALOMCCVR_EXPERIMENTAL_ODST_BRINGUP
+        // Only the verified native CHUD phases can supply ODST's overlay.
+        if (!g_nativeHudEyeRoute.recordingHud || !g_nativeHudEyeRoute.active ||
+            g_nativeHudEyeRoute.targetCopy) return nullptr;
+#else
+        return nullptr;
+#endif
+    }
     const auto mode = TitleAdapter_GetRuntimeMode();
     const bool recordingCamera = g_config.desktop_mirror &&
         (mode == RuntimeMode::Vehicle || mode == RuntimeMode::Turret || mode == RuntimeMode::Dead);
@@ -25229,19 +25243,22 @@ ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11
     auto& layer=g_captureHudEyes[eye];
     if (original!=g_eyeCacheRtvs[eye] || !original || !layer.rtv ||
         layer.width!=g_eyeCacheDesc.Width || layer.height!=g_eyeCacheDesc.Height) return nullptr;
+    const bool recordsEye = g_config.desktop_mirror &&
+        (g_config.mono_rendering || Game_IsAimFramePass() || eye==std::clamp(g_config.desktop_mirror_eye,0,1));
+    auto& wide=g_recordingHud[eye];
+    const bool haveWide = recordsEye && EnsureCaptureHudEye(wide,eye,1920,1080,true);
+    // If the recording eye cannot collect its overlay, let the native
+    // phase draw directly to the eye so the recording still has a HUD.
+    if (odst && recordsEye && !haveWide) return nullptr;
+    const float clear[4]{};
     if (layer.serial!=g_preparedFrame.serial) {
-        const float clear[4]{};
         context->ClearRenderTargetView(layer.rtv.Get(),clear);
         layer.serial=g_preparedFrame.serial;
     }
     *width=layer.width;
     *height=layer.height;
-    auto& wide=g_recordingHud[eye];
-    if (g_config.desktop_mirror &&
-        (g_config.mono_rendering || Game_IsAimFramePass() || eye==std::clamp(g_config.desktop_mirror_eye,0,1)) &&
-        EnsureCaptureHudEye(wide,eye,1920,1080,true)) {
+    if (haveWide) {
         if (wide.serial!=g_preparedFrame.serial) {
-            const float clear[4]{};
             context->ClearRenderTargetView(wide.rtv.Get(),clear);
             wide.serial=g_preparedFrame.serial;
         }
@@ -25283,8 +25300,10 @@ void VR_BeginRasterEye(int eye)
     // Eye caches are created lazily when Halo binds its final scene-color RTV.
     // That RTV's typed view format (not the swapchain resource format) controls
     // the required sRGB conversion.
-    if ((g_config.visor_hud_customize || g_config.desktop_mirror) &&
-        TitleAdapter_GetActiveTitle()==GameTitle::Halo3 && g_eyeCache[eye] &&
+    const auto hudTitle = TitleAdapter_GetActiveTitle();
+    const bool wantsHudTarget = (hudTitle == GameTitle::Halo3 && g_config.visor_hud_customize) ||
+        (halo3_presentation::SupportsRecordingHud(hudTitle) && g_config.desktop_mirror);
+    if (wantsHudTarget && g_eyeCache[eye] &&
         !EnsureCaptureHudEye(g_captureHudEyes[eye],eye,g_eyeCacheDesc.Width,g_eyeCacheDesc.Height)) {
         static uint64_t nextReport=0;
         const uint64_t now=GetTickCount64();
@@ -26047,6 +26066,13 @@ bool VR_BeginNativeHudEyeDraw(int eye)
                                   routed, route.dsv);
     route.bypassOmRedirect = false;
     route.targetCopy = false;
+    route.recordingHud = g_config.desktop_mirror &&
+        !VR_IsCutsceneTheaterActive() && !VR_IsPausePresentation() && !VR_IsPausePresentationTarget();
+    if (route.recordingHud) {
+        bool prompt = false, map = false;
+        NativeVrActions_OdstPromptState(GetTickCount64(), prompt, map);
+        route.recordingHud = !map;
+    }
     route.active = true;
     return true;
 }
@@ -26058,6 +26084,7 @@ void VR_EndNativeHudEyeDraw()
         return;
 
     route.active = false;
+    route.recordingHud = false;
     route.targetCopy = false;
     route.bypassOmRedirect = true;
     g_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,
