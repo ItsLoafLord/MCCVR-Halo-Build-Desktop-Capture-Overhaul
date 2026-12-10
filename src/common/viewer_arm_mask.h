@@ -110,7 +110,7 @@ inline Mask Project(const Frame& frame, const dlss::CameraSample& camera, const 
         bool valid=true;
         for (int axis=0;axis<3;++axis) {
             float edge[3]{};
-            for (int k=0;k<3;++k) edge[k]=source->weapon[1<<axis].xyz[k]-source->weapon[0].xyz[k];
+            for (int k=0;k<3;++k) edge[k]=source->weapon[size_t{1}<<axis].xyz[k]-source->weapon[0].xyz[k];
             const float length=std::sqrt(dlss::Dot(edge,edge));
             if (!(length>0) || !std::isfinite(length)) {valid=false;break;}
             const float divisor=length*(length*.5f+.025f*scale);
