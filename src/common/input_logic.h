@@ -56,6 +56,29 @@ MenuPointerHit IntersectMenuQuad(const float origin[3], const float direction[3]
 
 float BlendXInputMotors(uint16_t lowFrequencyMotor, uint16_t highFrequencyMotor);
 
+// OpenXR head orientation is xyzw. Centre the controller in front of the lips,
+// 12 cm below and 15 cm forward of the eyes, leaving room for the headset.
+// Rotate the offset with the head so leaning, pitching or turning keeps it aligned.
+inline bool ControllerAtMouth(const float head[3], const float q[4],
+                              const float hand[3], float radius) noexcept
+{
+    if (!head || !q || !hand || !std::isfinite(radius) || radius < 0.06f || radius > 0.18f)
+        return false;
+    const float x=q[0], y=q[1], z=q[2], w=q[3];
+    const float norm = x*x + y*y + z*z + w*w;
+    if (!std::isfinite(norm) || norm < 0.99f || norm > 1.01f) return false;
+    // Rotate v using t = 2 cross(q.xyz,v) / |q|^2 and v + w*t + cross(q.xyz,t).
+    constexpr float down = -0.12f, forward = -0.15f;
+    const float scale = 2.f / norm;
+    const float tx = scale * (y*forward - z*down);
+    const float ty = -scale * x*forward;
+    const float tz = scale * x*down;
+    const float dx = (hand[0]-head[0]) - (w*tx + y*tz - z*ty);
+    const float dy = (hand[1]-head[1]) - (down + w*ty + z*tx - x*tz);
+    const float dz = (hand[2]-head[2]) - (forward + w*tz + x*ty - y*tx);
+    return dx*dx + dy*dy + dz*dz <= radius*radius;
+}
+
 // Distance is from the tracked head centre, preserving the original 30 cm
 // gesture by default. Title-specific side-of-head requirements stay at caller.
 // A Project Reclaimer key from the controller: a button with the left controller at the head presses the key, and the

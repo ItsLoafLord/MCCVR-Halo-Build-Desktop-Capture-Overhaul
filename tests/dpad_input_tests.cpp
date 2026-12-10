@@ -112,6 +112,23 @@ int main()
         Check(!stick.down && !stick.up, "a broken reading is a stick at rest");
     }
     {
+        const float eyes[]{1.f, 1.7f, 2.f}, straight[]{0.f, 0.f, 0.f, 1.f};
+        const float lips[]{1.f, 1.58f, 1.85f}, ear[]{.85f, 1.7f, 2.f}, edge[]{.9f, 1.58f, 1.85f};
+        const float yaw[]{0.f, .70710678f, 0.f, .70710678f}, turned[]{.85f, 1.58f, 2.f};
+        const float pitch[]{.70710678f, 0.f, 0.f, .70710678f}, tilted[]{1.f, 1.85f, 1.88f};
+        const float invalid[]{0.f, 0.f, 0.f, 0.f};
+        Check(ControllerAtMouth(eyes, straight, lips, .12f), "controller in front of mouth");
+        Check(!ControllerAtMouth(eyes, straight, ear, .18f) && DpadHeadWithinRadius(eyes, ear, .2f),
+              "ear stays in the D-pad zone but cannot trigger mouth chat");
+        Check(ControllerAtMouth(eyes, yaw, turned, .06f) && !ControllerAtMouth(eyes, yaw, lips, .12f),
+              "mouth follows a head turn");
+        Check(ControllerAtMouth(eyes, pitch, tilted, .06f), "mouth follows head tilt");
+        Check(ControllerAtMouth(eyes, straight, edge, .12f) && !ControllerAtMouth(eyes, straight, edge, .08f),
+              "independent voice radius");
+        Check(!ControllerAtMouth(eyes, invalid, lips, .12f) && !ControllerAtMouth(eyes, straight, nullptr, .12f) &&
+              !ControllerAtMouth(eyes, straight, lips, NAN), "unusable mouth pose or radius");
+    }
+    {
         using Key = HeadKeyGesture::Key;
         HeadKeyGesture talk;
         uint64_t talkNow = 0;

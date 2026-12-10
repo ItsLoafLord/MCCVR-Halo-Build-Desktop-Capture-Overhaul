@@ -752,6 +752,8 @@ struct Config
     bool dpad_keep_moving = true; // a hand raised while walking leaves the stick walking until it centres
     // Project Reclaimer's keys at the head, always on: X with the left controller presses the talk key, Y the
     // scoreboard key, and A and B with the right controller the vote keys.
+    bool reclaimer_mouth_talk = false; // Only X uses this zone. Keep the head gesture for existing configs.
+    float reclaimer_mouth_radius = 0.12f;
     int reclaimer_talk_key = 0x56; // its Windows virtual-key code: V, the host's default for Push to talk
     int reclaimer_scoreboard_key = 0x09; // its Windows virtual-key code: Tab, the host's default
     int reclaimer_vote_yes_key = 0x74; // Windows virtual-key codes: F5 and F6, the host's defaults

@@ -28,6 +28,7 @@ constexpr BoolField kBools[] = {
     {"turn_smooth", &Config::turn_smooth},
     {"vehicle_smooth_turn", &Config::vehicle_smooth_turn},
     {"turn_disable_on_foot", &Config::turn_disable_on_foot},
+    {"reclaimer_mouth_talk", &Config::reclaimer_mouth_talk},
     {"dpad_keep_moving", &Config::dpad_keep_moving},
     {"quest_thumbrest_dpad", &Config::quest_thumbrest_dpad},
     {"physical_running", &Config::physical_running},
@@ -88,6 +89,7 @@ constexpr FloatField kFloats[] = {
     {"grenade_throw_pitch_bias_deg", &Config::grenade_throw_pitch_bias_deg},
     {"turn_snap_deg", &Config::turn_snap_deg},
     {"turn_smooth_deg_s", &Config::turn_smooth_deg_s},
+    {"reclaimer_mouth_radius", &Config::reclaimer_mouth_radius},
     {"dpad_head_radius", &Config::dpad_head_radius},
     {"physical_running_speed", &Config::physical_running_speed},
     {"physical_running_sensitivity", &Config::physical_running_sensitivity},
@@ -379,6 +381,8 @@ void Parse(const char* text, Config& out)
         defaults.roomscale_recenter_move_start_s);
     out.roomscale_recenter_moving_speed = roomscale_recenter::ClampSpeed(out.roomscale_recenter_moving_speed,
         defaults.roomscale_recenter_moving_speed);
+    out.reclaimer_mouth_radius = std::isfinite(out.reclaimer_mouth_radius)
+        ? std::clamp(out.reclaimer_mouth_radius, 0.06f, 0.18f) : defaults.reclaimer_mouth_radius;
     out.haptic_intensity = std::clamp(out.haptic_intensity, 0.0f, 1.0f);
 }
 

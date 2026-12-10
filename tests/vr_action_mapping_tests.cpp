@@ -266,8 +266,11 @@ void CheckInputPresets()
     Config body{};
     body.roomscale_movement=!body.roomscale_movement;body.roomscale_follow_law=0;body.roomscale_recenter_moving=false;
     body.roomscale_recenter_jump_s=.5f;body.haptic_intensity=.3f;body.reclaimer_flight_buttons=false;
+    body.reclaimer_mouth_talk=true;body.reclaimer_mouth_radius=.09f;
     Config bodyLoaded{};
     input_preset::Parse(input_preset::Serialize(body).c_str(),bodyLoaded);
+    Check(bodyLoaded.reclaimer_mouth_talk && std::fabs(bodyLoaded.reclaimer_mouth_radius-.09f)<.002f,
+        "preset keeps the Reclaimer mouth gesture and its independent radius");
     Check(bodyLoaded.roomscale_movement==body.roomscale_movement&&bodyLoaded.roomscale_follow_law==0&&
         !bodyLoaded.roomscale_recenter_moving&&std::fabs(bodyLoaded.roomscale_recenter_jump_s-.5f)<.002f&&
         std::fabs(bodyLoaded.haptic_intensity-.3f)<.002f&&!bodyLoaded.reclaimer_flight_buttons,

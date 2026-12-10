@@ -1604,6 +1604,17 @@ void ConfigLoad(const wchar_t* path)
             g_config.reclaimer_scoreboard_key = code > 0 && code < 255 ? code : Config{}.reclaimer_scoreboard_key;
             continue;
         }
+        if (!strcmp(key, "reclaimer_mouth_talk"))
+        {
+            ParseBoolSetting(key, val, g_config.reclaimer_mouth_talk);
+            continue;
+        }
+        if (!strcmp(key, "reclaimer_mouth_radius"))
+        {
+            if (ParseFloatSetting(key, val, g_config.reclaimer_mouth_radius))
+                g_config.reclaimer_mouth_radius = std::clamp(g_config.reclaimer_mouth_radius, 0.06f, 0.18f);
+            continue;
+        }
         if (!strcmp(key, "reclaimer_talk_key"))
         {
             const int code = atoi(val);
@@ -3073,9 +3084,11 @@ void ConfigSave()
     fprintf(f, "# Raising the hand while walking leaves the stick walking until it returns to centre; then it is the\n");
     fprintf(f, "# D-pad. 0: the stick is the D-pad at once and walking stops. (default %d)\n", d.dpad_keep_moving ? 1 : 0);
     fprintf(f, "dpad_keep_moving = %d\n\n", g_config.dpad_keep_moving ? 1 : 0);
-    fprintf(f, "# Project Reclaimer: X with the left controller at the head (within dpad_head_radius) presses the talk\n");
-    fprintf(f, "# key, so voice chat follows Reclaimer's Hold or Toggle talk mode; Y shows the scoreboard; A and B with\n");
-    fprintf(f, "# the right controller vote yes and no.\n");
+    fprintf(f, "# Reclaimer voice chat uses left X. Choose Hold or Toggle in Reclaimer audio settings.\n");
+    fprintf(f, "# 0 uses the head radius. 1 uses a mouth zone for X only. Y and A/B keep their head gestures.\n");
+    fprintf(f, "reclaimer_mouth_talk = %d\n", g_config.reclaimer_mouth_talk ? 1 : 0);
+    fprintf(f, "# Mouth zone radius in metres (default %.2f, range 0.06 to 0.18).\n", d.reclaimer_mouth_radius);
+    fprintf(f, "reclaimer_mouth_radius = %.3f\n\n", g_config.reclaimer_mouth_radius);
     fprintf(f, "# The talk key's Windows virtual-key code, if you rebound Push to talk in Reclaimer: 86 is V, 66 is B\n");
     fprintf(f, "# (team), 78 is N (proximity). (default %d)\n", d.reclaimer_talk_key);
     fprintf(f, "reclaimer_talk_key = %d\n\n", g_config.reclaimer_talk_key);

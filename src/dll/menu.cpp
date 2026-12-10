@@ -1672,6 +1672,24 @@ namespace
             ImGui::TextDisabled("%s", Game_ReclaimerFlightStatus());
             ImGui::Spacing();
         }
+        if (g_hostIsProjectReclaimer && SectionHeader("Project Reclaimer voice chat##section", ImGuiTreeNodeFlags_None))
+        {
+            changed |= ImGui::Checkbox("Use mouth zone for X", &g_config.reclaimer_mouth_talk);
+            if (g_config.reclaimer_mouth_talk)
+            {
+                float radiusCm = g_config.reclaimer_mouth_radius * 100.0f;
+                if (vr_menu::SliderFloat("Mouth radius", &radiusCm, 6.0f, 18.0f, "%.0f cm"))
+                {
+                    g_config.reclaimer_mouth_radius = radiusCm / 100.0f;
+                    changed = true;
+                }
+                ImGui::TextWrapped("Bring the left controller in front of your mouth, then press X. You can lower your hand after pressing.");
+            }
+            else
+                ImGui::TextWrapped("Press X with the left controller anywhere inside the D-pad head radius.");
+            ImGui::TextWrapped("Choose Hold or Toggle in Reclaimer's audio settings. For Hold, release X to stop. For Toggle, repeat the gesture to stop.");
+            SettingGap();
+        }
         if (SectionHeader("D-pad gesture (hold controller next to head)##section", ImGuiTreeNodeFlags_None))
         {
         if (ImGui::RadioButton("Left controller", g_config.dpad_hand == 0))
@@ -1695,16 +1713,15 @@ namespace
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A smaller radius requires the controller to be closer to your head.\n"
-                              "Also sets how close the Project Reclaimer keys need it.");
+                              "Also applies to Reclaimer head gestures. The mouth zone has its own radius.");
         SettingGap();
         changed |= ImGui::Checkbox("Keep walking until I let go of the stick", &g_config.dpad_keep_moving);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("If you're walking when your hand reaches your head, you keep walking.\n"
                               "Let the stick return to centre and it becomes the D-pad.\n"
                               "Off: the stick becomes the D-pad at once and you stop.");
-        ImGui::TextDisabled("In Project Reclaimer, at your head: X is voice chat (push to talk; hold or toggle as set in "
-                            "Reclaimer's audio settings) and Y shows the scoreboard, with the left controller.\n"
-                            "A and B vote yes and no, with the right controller.");
+        ImGui::TextDisabled("In Project Reclaimer, Y at your head shows the scoreboard. A and B vote yes and no.\n"
+                            "See Project Reclaimer voice chat for X.");
         SettingGap();
         changed |= ImGui::Checkbox("Quest 3 left thumb-rest D-pad",
                                    &g_config.quest_thumbrest_dpad);

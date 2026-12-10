@@ -290,15 +290,17 @@ std::atomic<uint32_t> g_menuPressSerial{0};
 
     // Project Reclaimer's keys at the head (HeadKeyGesture). A key only ever goes to this process's own window: anywhere
     // else it would type a letter. Returns whether the button belongs to the key right now.
-    bool ControllerAtHead(int hand)
+    bool ControllerAtHead(int hand, bool mouth = false)
     {
         float headQ[4], headP[3], handQ[4], handP[3];
-        return VR_GetPhysicalControllerPose(hand, handQ, handP) && VR_GetHeadPose(headQ, headP) &&
-            DpadHeadWithinRadius(headP, handP, g_config.dpad_head_radius);
+        if (!VR_GetPhysicalControllerPose(hand, handQ, handP) || !VR_GetHeadPose(headQ, headP))
+            return false;
+        return mouth ? ControllerAtMouth(headP, headQ, handP, g_config.reclaimer_mouth_radius)
+                     : DpadHeadWithinRadius(headP, handP, g_config.dpad_head_radius);
     }
 
     bool StepHeadKey(HeadKeyGesture& gesture, WORD& sentKey, bool enabled, int key, const char* name, bool padValid,
-                     bool down, int hand = 0)
+                     bool down, int hand = 0, bool mouth = false)
     {
         bool allowed = padValid && g_hostOwnsRenderSize && enabled && !Menu_IsOpen();
         if (allowed)
@@ -310,7 +312,7 @@ std::atomic<uint32_t> g_menuPressSerial{0};
         }
         bool atHead = false;
         if (allowed && down && !gesture.talking)
-            atHead = ControllerAtHead(hand);
+            atHead = ControllerAtHead(hand, mouth);
         const HeadKeyGesture::Key step = gesture.Step(atHead, down, allowed, GetTickCount64());
         if (step != HeadKeyGesture::Key::None)
         {
@@ -2006,7 +2008,7 @@ void Input_StepHeadKeys(VrPadState& pad)
     static HeadKeyGesture talkGesture, scoreboardGesture;
     static WORD talkKey = 0, scoreboardKey = 0;
     if (StepHeadKey(talkGesture, talkKey, true, g_config.reclaimer_talk_key, "talk",
-                    pad.valid, pad.valid && rawX))
+                    pad.valid, pad.valid && rawX, 0, g_config.reclaimer_mouth_talk))
         pad.x = false;
     // Y + B stays the pause.
     static HeadYChord headY;

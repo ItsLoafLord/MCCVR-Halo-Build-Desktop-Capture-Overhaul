@@ -57,6 +57,7 @@ void Populate()
     strcpy_s(g_config.input_preset,"Round trip");
     g_config.crosshair_distance_m=34;
     g_config.draw_distance=.8f;
+    g_config.reclaimer_mouth_radius=.145f;
     g_config.hook_cost_frames=251; // The loader clamps nonzero intervals to at least eight frames.
     g_config.openxr_resolution_trim=.9f;
     g_config.reticle_max_dist_m=42;
