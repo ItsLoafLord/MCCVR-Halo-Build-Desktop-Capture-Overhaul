@@ -3535,6 +3535,7 @@ namespace
             changed |= ImGui::Checkbox("Native sword swing", &g_config.native_sword_swing);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show the original first-person sword arm and blade motion on trigger attacks. Experimental left-hand anatomical alignment uses its tracked pose.");
+#if !HALOMCCVR_SETTINGS_WINDOW
             const auto held = VR_PrimaryMeleeModel(GameTitle::Halo3, GetTickCount64(), true);
             if (g_config.head_aim_melee && held.identity && held.identity <= UINT32_MAX &&
                 (!held.melee || held.identity == g_config.head_aim_club_model)) {
@@ -3546,6 +3547,7 @@ namespace
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("For custom maps without readable tag names. Remembers one Halo 3 club model.");
             }
+#endif
         }
         changed |= ImGui::Checkbox("True physical melee (experimental)",
                                    &g_config.physical_melee);
@@ -4378,7 +4380,7 @@ namespace
         ImGui::EndDisabled();
         changed |= vr_menu::SliderFloat("Movement blur (viewer only)", &g_config.desktop_mirror_movement_blur, 0.f, 1.f, "%.2f");
         changed |= vr_menu::SliderFloat("Moving object blur (viewer only)", &g_config.desktop_mirror_object_blur, 0.f, 1.f, "%.2f");
-        ImGui::TextWrapped("Movement blur follows travel through the world. Moving object blur tracks detail between eye images. Zero disables each effect.");
+        ImGui::TextWrapped("Movement blur follows your travel. Moving object blur follows a vehicle or prop moving through the scene. Both strengths can be used together. Tracked arms keep camera-turn blur.");
         {
             unsigned specW = 0, specH = 0;
             const bool hasSpec = VR_GetDesktopSpectatorOutputSize(specW, specH);

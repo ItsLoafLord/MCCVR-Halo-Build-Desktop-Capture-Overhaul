@@ -977,6 +977,7 @@ namespace
         dlss::CameraSample current{};
         dlss::CameraSample previous{};
         bool published = false;   // a camera sample arrived for this eye render
+        uint64_t poseSerial{};
         bool halo2Anniversary = false;
         bool depthValid = false;  // the depth copy landed for this eye render
         uint64_t depthSerial{}; // geometry must belong to the submitted pair
@@ -18804,7 +18805,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 auto& state=g_dlssEye[eye];
                 state.published=state.depthValid=depthPair;
                 if(depthPair) {
-                    state.depthSerial=ceLease.pair.key.serial;
+                    state.poseSerial=state.depthSerial=ceLease.pair.key.serial;
                     state.current=ceLease.pair.depthCameras[eye];
                     state.borrowedCeDepth=ceLease.pair.depthViews[eye];
                     state.depthCopyDesc=ceLease.pair.depthDescriptor;
@@ -19810,7 +19811,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             {
                                 // Capture after the world, first-person rig and optional accessories
                                 // have been composed, while the OpenXR image is still acquired.
-                                const bool keepBlurHistory = g_config.desktop_mirror_object_blur > 0.f ||
+                                const bool keepBlurHistory = g_config.desktop_mirror_movement_blur > 0.f ||
+                                    g_config.desktop_mirror_object_blur > 0.f ||
                                     (g_config.desktop_mirror_motion_blur && g_config.desktop_mirror_motion_blur_strength > 0.001f);
                                 desktopMirrorSourceTime = fs.predictedDisplayTime;
                                 desktopMirrorSourceSerial = g_preparedFrame.serial;
@@ -21865,6 +21867,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
                             auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c) {
+                                const auto& geometry = g_dlssEye[desktopMirrorEye];
+                                if (viewerParams.motionSerial && geometry.published && geometry.poseSerial == desktopMirrorSourceSerial) {
+                                    viewer_arms::Frame arms{};
+                                    const auto title=TitleAdapter_GetActiveTitle();
+                                    if(Game_ReadViewerArms(title,TitleAdapter_GetGeneration(title),desktopMirrorSourceSerial,
+                                                           desktopMirrorEye,arms))
+                                        c.foreground=viewer_arms::Project(arms,geometry.current);
+                                }
                                 if (desktopMirrorAimFrame || !g_config.desktop_capture_crosshair) return;
                                 XrPosef eye = projectionViews[desktopMirrorEye].pose;
                                 eye.orientation = desktopMirrorSourceOrientation;
@@ -21992,13 +22002,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 ResetDesktopViewerReadout();
                             }
 
-                            static unsigned travelFrames = 0, objectFrames = 0;
+                            static unsigned travelFrames = 0, objectFrames = 0, trackedArmFrames = 0;
                             const auto& recorded = desktopMirrorRoutedToSpectator ? spectatorConstants : shaderConstants;
                             if (desktopMirrorDrawn || desktopMirrorRoutedToSpectator)
                             {
                                 travelFrames += viewerDepth && recorded.translation[3] > 0.f &&
                                     (std::fabs(recorded.translation[0])+std::fabs(recorded.translation[1])+std::fabs(recorded.translation[2]) > .00001f);
                                 objectFrames += recorded.motionDepth[2] > 0.f && g_desktopMirrorHistorySrv;
+                                trackedArmFrames += recorded.foreground.uvToTangent[0] > 0.f;
                             }
                             static unsigned cameraBlurFrames = 0, historyBlendFrames = 0, spectatorOnlyFrames = 0;
                             spectatorOnlyFrames += desktopMirrorRoutedToSpectator;
@@ -22025,9 +22036,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     cameraBlurFrames, historyBlendFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
                                 if (ViewerWantsDepth())
-                                    LOG("desktop viewer movement: %u frames with camera travel and matched depth, %u frames with object-motion history; strengths %.2f / %.2f",
-                                        travelFrames, objectFrames, g_config.desktop_mirror_movement_blur, g_config.desktop_mirror_object_blur);
-                                travelFrames = objectFrames = 0;
+                                    LOG("desktop viewer movement: %u frames with camera travel and matched depth, %u frames with object-motion history, %u with projected local arms; strengths %.2f / %.2f",
+                                        travelFrames, objectFrames, trackedArmFrames, g_config.desktop_mirror_movement_blur, g_config.desktop_mirror_object_blur);
+                                travelFrames = objectFrames = trackedArmFrames = 0;
                                 cameraBlurFrames = historyBlendFrames = spectatorOnlyFrames = 0;
                                 mirrorReportMs = mirrorNowMs;
                                 mirrorDraws = mirrorFrames = mirrorRepeated = 0;
@@ -24816,6 +24827,7 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
         sample.position, sample.forward, sample.up, sample.projection,
         sample.jitterNdcX, sample.jitterNdcY);
     state.published = state.current.valid;
+    state.poseSerial = VR_CurrentPreparedSerial();
     // One-time evidence per eye and per title: the decoded terms, or the
     // rejected rows (the evidence needed when a title's layout differs).
     static uint8_t loggedValid[2]{};

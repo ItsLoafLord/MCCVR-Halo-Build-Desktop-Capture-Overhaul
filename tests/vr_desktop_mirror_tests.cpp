@@ -36,6 +36,36 @@ float RandRange(uint32_t& state, float lo, float hi)
     return lo + (hi - lo) * u;
 }
 
+void TestArmProjection()
+{
+    dlss::CameraSample eye{};
+    eye.valid = eye.projection.valid = true;
+    eye.projection.tanX = eye.projection.tanY = 1;
+    eye.projection.centerX = .25f;
+    eye.right[0] = eye.up[1] = eye.forward[2] = 1;
+    viewer_arms::Frame frame{};
+    frame.unitsPerMetre = 1;
+    auto& arm = frame.arms[0];
+    arm.valid = arm.showSleeve = true;
+    arm.shoulder = {{.1f, 0, -.2f}};
+    arm.elbow = {{.2f, 0, .5f}};
+    arm.wrist = {{.3f, 0, 1}};
+    auto mask = viewer_arms::Project(frame, eye);
+    Check(Near(mask.uvToTangent[2], -1.25f) && Near(mask.segments[1].b[0], .3f),
+          "arm projection follows the rendered asymmetric eye");
+    Check(mask.segments[0].a[2] > 0 && mask.segments[0].a[2] < arm.elbow.xyz[2] &&
+          mask.bounds[0] < .3f && mask.bounds[2] > .3f, "arm crossing the eye plane is clipped and bounded");
+    arm.showSleeve = false;
+    mask = viewer_arms::Project(frame, eye);
+    Check(mask.segments[0].a[3] == 0 && mask.segments[1].a[3] == 0 && mask.segments[2].a[3] > 0,
+          "floating hands spare the palm without masking the hidden sleeve");
+    eye.position[2] = 5;
+    Check(viewer_arms::Project(frame, eye).uvToTangent[0] == 0, "arms behind the eye leave no mask");
+    eye.position[2] = 0;
+    arm.wrist.xyz[0] = std::numeric_limits<float>::quiet_NaN();
+    Check(viewer_arms::Project(frame, eye).uvToTangent[0] == 0, "invalid palm leaves no mask");
+}
+
 void TestCropViewport()
 {
     float left = 0.0f, top = 0.0f, w = 0.0f, h = 0.0f;
@@ -849,6 +879,7 @@ int main()
                                 2560, 1440, p, c, f, 1000000000) && c.historyRow2[3] > 0,
               "Submitted eye retains composed motion blur");
     }
+    TestArmProjection();
     TestCropViewport();
     TestResolveOutputResolution();
     TestComputeTargetViewport();

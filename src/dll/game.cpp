@@ -4,6 +4,7 @@
 #include "../common/reach_weapon_defaults.h"
 #include "../common/visual_aim.h"
 #include "../common/weapon_alignment.h"
+#include "../common/viewer_arm_mask.h"
 #include "../common/sword_swing.h"
 #include "../common/weapon_animation_motion.h"
 #include "../common/dlss_logic.h"
@@ -9110,6 +9111,46 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     }
 
 #include "halo3_sword_swing.inl"
+    halo_ce::Snapshot<viewer_arms::Frame> g_viewerArms[2];
+
+    void CaptureViewerArms(GameTitle title, const FpInterpolationContext& context,
+                           const BoneMatrix& root, bool showSleeves)
+    {
+        if (!g_config.desktop_mirror ||
+            (g_config.desktop_mirror_movement_blur <= 0 && g_config.desktop_mirror_object_blur <= 0) ||
+            !context.valid || context.player != 0 || context.slot != 0 || context.count <= 0 ||
+            context.count > 64 || g_scopeRenderActive.load(std::memory_order_relaxed)) return;
+        const int eye = g_stereoEye.load(std::memory_order_relaxed);
+        if (eye < 0 || eye > 1 || eye != std::clamp(g_config.desktop_mirror_eye, 0, 1)) return;
+        viewer_arms::Frame frame{};
+        frame.title = title;
+        frame.generation = context.generation;
+        frame.serial = VR_CurrentPreparedSerial();
+        frame.unitsPerMetre = g_worldScale.load(std::memory_order_relaxed);
+        if (!frame.serial || !frame.generation || !(frame.unitsPerMetre > 0)) return;
+
+        float rootBasis[9];
+        if (!NormalizedBasis(root, rootBasis)) return;
+        const auto point = [&](int node, viewer_arms::Point& out) {
+            if (node < 0 || node >= context.count) return false;
+            const auto& local = g_fpPaletteScratch[node];
+            for (int r = 0; r < 3; ++r)
+                out.xyz[r] = root.translation[r] + root.scale * (rootBasis[r] * local.translation[0] +
+                    rootBasis[3 + r] * local.translation[1] + rootBasis[6 + r] * local.translation[2]);
+            return dlss::Finite3(out.xyz);
+        };
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& arm = frame.arms[i];
+            arm.valid = point(i ? context.wrist : context.lWrist, arm.wrist);
+            if (!arm.valid) continue;
+            const bool elbow = point(i ? context.elbow : context.lElbow, arm.elbow);
+            if (!elbow) arm.elbow = arm.wrist;
+            arm.showSleeve = showSleeves && elbow && point(i ? context.shoulder : context.lShoulder, arm.shoulder);
+        }
+        if (frame.arms[0].valid || frame.arms[1].valid)
+            g_viewerArms[eye].Publish(frame);
+    }
 
     void __fastcall FpVisiblePaletteHook(uint16_t tag, const BoneMatrix* root,
                                          BoneMatrix* destination, uintptr_t unused,
@@ -9200,8 +9241,10 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 collisionGeneration);
         }
 
-        if (reconstructed && selectedSource==g_fpPaletteScratch)
+        if (reconstructed && root && selectedSource==g_fpPaletteScratch) {
             ApplyHalo3SwordSwing(context,g_fpUnmodifiedInterpolations[context.slot]);
+            CaptureViewerArms(GameTitle::Halo3, context, *root, !g_config.floating_hands);
+        }
 
         // FLOATING HANDS (optional, OFF by default): a pure presentation filter
         // over the already-solved palette. The VRIK solve above still tracks the
@@ -18620,6 +18663,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
         }
         if(reconstructed && root && selectedSource==g_fpPaletteScratch)
         {
+            CaptureViewerArms(GameTitle::Halo3ODST, context, *root, !g_config.floating_hands);
             LegacyPublishReloadTarget(GameTitle::Halo3ODST,tag,collisionGeneration,
                 contactContext,*root,selectedSource,boneMap);
             LegacyPublishWorldCollisionVolumes(
@@ -32394,6 +32438,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
                                 !g_config.floating_hands,g_config.arm_ik,
                                 supportGripAttached,targets.rightWristValid,
                                 targets.leftWristValid,armsSolved);
+                        CaptureViewerArms(GameTitle::HaloReach, fp, *root, showTrackedArms);
                         const uint64_t hiddenLeft=
                             context.layout.leftControllerOwnedSourceBranch&
                             ~fp.lWristDescendants;
@@ -55430,6 +55475,12 @@ bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
         return true;
     }
     return false;
+}
+
+bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int eye,viewer_arms::Frame& frame) noexcept
+{
+    return eye>=0 && eye<2 && serial && g_viewerArms[eye].Read(frame) && frame.serial==serial &&
+        frame.title==title && frame.generation==generation;
 }
 
 void Game_SampleSwordTrigger(uint64_t now, bool down, bool cancel) noexcept

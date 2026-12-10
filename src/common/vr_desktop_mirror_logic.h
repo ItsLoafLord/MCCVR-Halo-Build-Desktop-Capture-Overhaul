@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dlss_logic.h"
+#include "viewer_arm_mask.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -655,8 +656,9 @@ struct alignas(16) ShaderConstants
     float motionProjection[4]{}; // tangents and off-centre terms
     float motionDepth[4]{}; // depth A, B, object exposure, valid depth geometry
     float sceneViewport[4]{1.f, 1.f, 0.f, 0.f}; // output UV to scene viewport UV
+    viewer_arms::Mask foreground{};
 };
-static_assert(sizeof(ShaderConstants) == 400, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 624, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
@@ -829,7 +831,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     // Reproject the previous complete eye into the current viewer. This aligns
     // stationary scenery under camera rotation while preserving motion in the
     // composed image, including moving first-person arms and their occlusion.
-    if ((params.motionBlur || params.objectStrength > 0.0f) && !snap && historyMatchesSource && dt > 1.0e-4f &&
+    if ((params.motionBlur || params.movementStrength > 0.0f || params.objectStrength > 0.0f) && !snap && historyMatchesSource && dt > 1.0e-4f &&
         dt < kMotionBlurMaxShutterSec && AngleBetween(state.prevSourceOrientation, qActual) <= kSnapAngleRad)
     {
         const Quat previousFromViewer = Normalize(Mul(Conjugate(state.prevSourceOrientation), qViewCurrent));

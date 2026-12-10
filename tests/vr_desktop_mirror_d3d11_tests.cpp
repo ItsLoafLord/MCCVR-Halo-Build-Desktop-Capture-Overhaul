@@ -527,13 +527,57 @@ void TestTravelAndObjectBlur()
     ShaderConstants c{};
     const auto sharp=render(c,nullptr);
     c.motionDepth[0]=0; c.motionDepth[1]=1; c.motionDepth[3]=1;
-    c.translation[0]=.18f; c.translation[3]=1;
+    c.translation[0]=.15f; c.translation[3]=1;
+    c.historyRow0[0]=c.historyRow1[1]=c.historyRow2[2]=1;
+    c.historyRow0[3]=c.historyRow1[3]=.5f;
     c.motionProjection[0]=c.motionProjection[1]=1.f;
     const auto moving=render(c,depthSrv.Get());
     Check(!sharp.empty() && !moving.empty(),"read moving frame");
     if(sharp.empty() || moving.empty()) return;
     const auto nearPixel=40*w+78, farPixel=90*w+78;
     Check((moving[nearPixel]&255)>(sharp[nearPixel]&255)+8 && moving[farPixel]==sharp[farPixel], "near objects streak more than distant ones on translation");
+    // Same moving scene edge, first on the local arm, then outside its silhouette.
+    c.foreground.uvToTangent[0]=2;c.foreground.uvToTangent[1]=-2;
+    c.foreground.uvToTangent[2]=-1;c.foreground.uvToTangent[3]=1;
+    auto& local=c.foreground.segments[0];
+    local.a[0]=-.05f;local.b[0]=.05f;local.a[1]=local.b[1]=.37f;
+    local.a[2]=local.b[2]=1.f;local.a[3]=local.b[3]=.06f;
+    c.foreground.bounds[0]=-.12f;c.foreground.bounds[1]=.30f;
+    c.foreground.bounds[2]=.12f;c.foreground.bounds[3]=.44f;
+    auto protectedArm=render(c,depthSrv.Get());
+    Check(protectedArm[nearPixel]==sharp[nearPixel], "walking leaves the tracked arm sharp");
+    c.blurParams[0]=1;c.blurRow0[2]=.08f;
+    auto turning=render(c,depthSrv.Get());
+    Check(turning[nearPixel]!=sharp[nearPixel], "turning can still blur the arm");
+    c.blurParams[0] = 0;
+    c.motionDepth[2] = 1;
+    Check(render(c,depthSrv.Get())[nearPixel] == sharp[nearPixel],
+          "tracked arms exclude both scene exposures at once");
+
+    // An object travels alongside the camera: the eye sees a stationary edge.
+    // Its +12px residual cancels the -12px parallax at equal shutter strengths.
+    Check(paint(80,1022222222), "third real sample retains the stationary object edge");
+    const auto vehicleEdge = 52*w+80; // below the local arm, still at near depth
+    c.translation[0] = -.15f;
+    c.translation[3] = 1;
+    c.motionDepth[2] = 0;
+    const auto travelOnly = render(c,depthSrv.Get())[vehicleEdge];
+    c.translation[3] = 0;
+    c.motionDepth[2] = 1;
+    const auto objectOnly = render(c,depthSrv.Get())[vehicleEdge];
+    c.translation[3] = 1;
+    const auto equal = render(c,depthSrv.Get())[vehicleEdge];
+    c.motionDepth[2] = .5f;
+    const auto unequal = render(c,depthSrv.Get())[vehicleEdge];
+    c.translation[3] = .5f;
+    c.motionDepth[2] = 0;
+    const auto halfTravel = render(c,depthSrv.Get())[vehicleEdge];
+    Check(travelOnly != sharp[vehicleEdge] && objectOnly != sharp[vehicleEdge],
+          "either slider can expose a vehicle that keeps pace with the player");
+    Check(equal == sharp[vehicleEdge] && unequal == halfTravel && unequal != equal && unequal != travelOnly,
+          "independently weighted velocities cancel in one exposure");
+    Check(paint(92,1033333333) && paint(80,1044444444), "restore independently moving edge");
+    c.foreground={};c.blurParams[0]=0;
     Check(render(c,nullptr)==sharp,"missing depth preserves image");
     c={};
     c.historyRow0[0]=c.historyRow1[1]=c.historyRow2[2]=1;
