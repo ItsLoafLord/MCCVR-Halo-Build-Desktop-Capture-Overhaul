@@ -30,32 +30,39 @@ inline int HeadsetGroup(int anchor) noexcept {
     default: return Group(anchor);
     }
 }
-// Reference points in normalized native eye space and in the 1920x1080 recording.
-// Every pixel of a widget uses the same transform, including its engine scissor.
-struct Anchor { float x, y, screenX, screenY; };
-inline constexpr Anchor anchors[] = {
-    {.27f,.46f,.085f,.11f}, {.50f,.46f,.50f,.11f}, {.73f,.46f,.915f,.11f},
-    {.27f,.78f,.085f,.865f}, {.73f,.78f,.90f,.865f},
-    {.30f,.68f,0,0}, {.30f,.62f,0,0}, {.72f,.50f,0,0}, {.50f,.60f,0,0}, {.50f,.65f,0,0}
+// Headset customisation scales each region around its native eye-space pivot.
+struct Point { float x, y; };
+inline constexpr Point headsetPivots[] = {
+    {.27f,.46f}, {.50f,.46f}, {.73f,.46f}, {.27f,.78f}, {.73f,.78f},
+    {.30f,.68f}, {.30f,.62f}, {.72f,.50f}, {.50f,.60f}, {.50f,.65f}
 };
 inline constexpr float width=1920, height=1080;
 struct Transform { float sx, sy, dx, dy; };
-inline Transform Layout(int group, float w, float h, bool capture, float scale, float x, float y) {
-    const Anchor a = group >= 0 && group < int(std::size(anchors)) ? anchors[group] : Anchor{.5f,.5f,.5f,.5f};
-    if (capture) {
-        const float s = (height / h) * scale;
-        return {s,s,a.screenX*width-a.x*w*s,a.screenY*height-a.y*h*s};
-    }
+inline Transform HeadsetLayout(int group, float w, float h, float scale, float x, float y) {
+    const Point a = group >= 0 && group < int(std::size(headsetPivots)) ? headsetPivots[group] : Point{.5f,.5f};
     return {scale,scale,w*(a.x*(1-scale)+x),h*(a.y*(1-scale)+y)};
 }
-// The native visor has already been inset by the engine's horizontal and
-// vertical safe frame. Fit that rectangle to the recording before applying zoom.
-inline Transform RecordingVisor(float left, float top, float w, float h, float scale,
-                                float safeX = 1.f, float safeY = 1.f) noexcept {
-    const float sx = width * scale / (w * safeX);
-    const float sy = height * scale / (h * safeY);
-    return {sx, sy, width * .5f - (left + w * .5f) * sx,
-                    height * .5f - (top + h * .5f) * sy};
+
+// Undo the eye's horizontal and vertical safe-frame scales before restoring
+// Halo 3's stock widescreen margins. The viewport can be offset within the eye.
+// At 100% all widgets share this map, preserving their authored relative placement.
+inline constexpr float stockSafeFrame = .87f;
+inline Transform RecordingLayout(int group, float left, float top, float w, float h,
+                                 float safeX, float safeY, float scale) noexcept {
+    const float sx = width * stockSafeFrame / (w * safeX);
+    const float sy = height * stockSafeFrame / (h * safeY);
+    const float dx = width * .5f - (left + w * .5f) * sx;
+    const float dy = height * .5f - (top + h * .5f) * sy;
+    // Zoom region art in place. The tracker origin is (55,661) on the
+    // authored 1280x720 HUD canvas. Its rings, blips and label share this pivot.
+    constexpr Point pivots[]{
+        {.085f,.11f}, {.50f,.11f}, {.915f,.11f},
+        {.5f + (55.f/1280.f-.5f)*stockSafeFrame, .5f + (661.f/720.f-.5f)*stockSafeFrame},
+        {.90f,.865f}
+    };
+    const Point pivot = group >= 0 && group < int(std::size(pivots)) ? pivots[group] : Point{.5f,.5f};
+    return {sx*scale, sy*scale, dx*scale + width*pivot.x*(1-scale),
+                                dy*scale + height*pivot.y*(1-scale)};
 }
 inline float CaptureScale(int group, bool visor, float master, const float (&regions)[5],
                           float visorScale) noexcept

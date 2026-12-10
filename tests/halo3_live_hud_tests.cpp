@@ -25,9 +25,7 @@ int main() {
 
     using halo3_presentation::CaptureScale;
     using halo3_presentation::Group;
-    using halo3_presentation::Layout;
     using halo3_presentation::ZoomTime;
-    using halo3_presentation::anchors;
     const float regionSizes[]{100, 125, 100, 100, 200};
     assert(std::fabs(CaptureScale(-1, false, 200, regionSizes, 100) - 2.0f) < .001f);
     assert(std::fabs(CaptureScale(-1, true, 300, regionSizes, 75) - .75f) < .001f);
@@ -48,35 +46,38 @@ int main() {
     assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));
     assert(std::fabs(ZoomTime(32,25,80)-.08f)<1e-6f);
     for (auto dims : {std::pair<int,int>{3816,2752}, {2544,1836}}) {
-        const auto fit = halo3_presentation::RecordingVisor(53, 91, float(dims.first), float(dims.second), 1);
-        assert(std::fabs(53 * fit.sx + fit.dx) < .001f && std::fabs(91 * fit.sy + fit.dy) < .001f);
-        assert(std::fabs((53 + dims.first) * fit.sx + fit.dx - 1920) < .001f);
-        assert(std::fabs((91 + dims.second) * fit.sy + fit.dy - 1080) < .001f);
-        for (const float zoom : {.5f, 1.f, 2.f, 3.f}) {
-            for (auto safe : {std::pair<float,float>{.87f,.87f}, {.43f,.30f}}) {
-                const auto t = halo3_presentation::RecordingVisor(53, 91, float(dims.first),
-                    float(dims.second), zoom, safe.first, safe.second);
-                for (const float edge : {-1.f, 1.f}) {
-                    const float x = 53 + dims.first * .5f * (1 + edge * safe.first);
-                    const float y = 91 + dims.second * .5f * (1 + edge * safe.second);
-                    assert(std::fabs(x*t.sx+t.dx - 960*(1+edge*zoom))<.004f);
-                    assert(std::fabs(y*t.sy+t.dy - 540*(1+edge*zoom))<.004f);
+        const float w = float(dims.first), h = float(dims.second);
+        for (auto safe : {std::pair<float,float>{.87f,.87f}, {.97f,.97f}, {.43f,.30f}}) {
+            for (float zoom : {.5f, 1.f, 1.4f, 3.f}) {
+                const auto layout = [&](int group) {
+                    return halo3_presentation::RecordingLayout(group,53,91,w,h,safe.first,safe.second,zoom);
+                };
+                const auto visor = layout(-1);
+                for (float edge : {-1.f, 1.f}) {
+                    const float x = 53 + w * .5f * (1 + edge * safe.first);
+                    const float y = 91 + h * .5f * (1 + edge * safe.second);
+                    assert(std::fabs(x*visor.sx+visor.dx - 960*(1+edge*.87f*zoom))<.004f);
+                    assert(std::fabs(y*visor.sy+visor.dy - 540*(1+edge*.87f*zoom))<.004f);
+                }
+                const auto radar = layout(3);
+                const float cx = 53 + w * (.5f + (55.f/1280-.5f)*safe.first);
+                const float cy = 91 + h * (.5f + (661.f/720-.5f)*safe.second);
+                assert(std::fabs((cx*radar.sx+radar.dx)/1920 - .10238f)<.0001f);
+                assert(std::fabs((cy*radar.sy+radar.dy)/1080 - .86371f)<.0001f);
+                // A circular 58-unit tracker must still have equal pixel radii after reprojection.
+                assert(std::fabs(58*w*safe.first/1280*radar.sx - 58*h*safe.second/720*radar.sy)<.002f);
+                if (zoom == 1.f) {
+                    for (int group=0;group<5;++group) {
+                        const auto region = layout(group);
+                        assert(region.sx==visor.sx && region.sy==visor.sy && region.dx==visor.dx && region.dy==visor.dy);
+                    }
                 }
             }
         }
-        for (int i=0;i<5;++i) {
-            const auto anchor=anchors[i];
-            auto canvas=Layout(i,float(dims.first),float(dims.second),true,1,0,0);
-            assert(canvas.sx==canvas.sy);
-            assert(std::fabs(anchor.x*dims.first*canvas.sx+canvas.dx-anchor.screenX*1920)<.001f);
-            assert(std::fabs(anchor.y*dims.second*canvas.sy+canvas.dy-anchor.screenY*1080)<.001f);
-            const auto larger = Layout(i, float(dims.first), float(dims.second), true, 1.4f, 0, 0);
-            assert(std::fabs(larger.sx / canvas.sx - 1.4f) < .001f);
-            assert(larger.sx == larger.sy);
-            assert(std::fabs(anchor.x * dims.first * larger.sx + larger.dx - anchor.screenX * 1920) < .001f);
-            assert(std::fabs(anchor.y * dims.second * larger.sy + larger.dy - anchor.screenY * 1080) < .001f);
-            auto visor=Layout(i,float(dims.first),float(dims.second),false,1.5f,.1f,0);
-            assert(std::fabs(anchor.x*dims.first*visor.sx+visor.dx-(anchor.x+.1f)*dims.first)<.001f);
+        for (int group=0;group<5;++group) {
+            const auto a=halo3_presentation::headsetPivots[group];
+            const auto visor=halo3_presentation::HeadsetLayout(group,w,h,1.5f,.1f,0);
+            assert(std::fabs(a.x*w*visor.sx+visor.dx-(a.x+.1f)*w)<.001f);
         }
     }
     using namespace halo3_live_hud;

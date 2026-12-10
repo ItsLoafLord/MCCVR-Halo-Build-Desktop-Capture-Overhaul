@@ -711,7 +711,7 @@ public:
         const bool hideVisor = border_ && g_config.visor_hud_customize && g_config.visor_hide_borders;
         if (!hud_visibility::Hidden() && !hideVisor && (!customize || g_config.visor_hud_visible[headsetGroup_])) {
             if (customize) {
-                ApplyLayout(visor_,halo3_presentation::Layout(headsetGroup_,float(width_),float(height_),false,
+                ApplyLayout(visor_,halo3_presentation::HeadsetLayout(headsetGroup_,float(width_),float(height_),
                     .01f*g_config.visor_hud_scale[headsetGroup_],.01f*g_config.visor_hud_x[headsetGroup_],.01f*g_config.visor_hud_y[headsetGroup_]));
             } else g_origOMSetRenderTargets(ctx_,1,&visor_,nullptr);
             draw();
@@ -724,12 +724,12 @@ public:
                 g_config.desktop_capture_hud_scale, g_config.desktop_capture_hud_region_scale,
                 g_config.desktop_capture_visor_follows_hud ? g_config.desktop_capture_hud_scale :
                     g_config.desktop_capture_visor_scale);
-            float safeX = 1.f, safeY = 1.f;
-            if (visorLayout && !Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
-                safeX = safeY = .87f; // Stock Halo 3 safe frame.
-            const auto layout = group_ < 0 && vp_.Width > 0 && vp_.Height > 0
-                ? halo3_presentation::RecordingVisor(vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, scale, safeX, safeY)
-                : halo3_presentation::Layout(group_, float(width_), float(height_), true, scale, 0, 0);
+            if (!(vp_.Width > 0 && vp_.Height > 0)) return;
+            float safeX, safeY;
+            if (!Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
+                safeX = safeY = g_hostIsProjectReclaimer ? .97f : halo3_presentation::stockSafeFrame;
+            const auto layout = halo3_presentation::RecordingLayout(visorLayout ? -1 : group_,
+                vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, safeX, safeY, scale);
             ApplyLayout(recording_, layout);
             draw();
         }

@@ -1627,7 +1627,7 @@ struct Config
     float zoom_smoothing_ms=25, zoom_smoothing_max_ms=100;
     bool desktop_capture_hud = true; // Legacy cfg value. Desktop capture always uses the independent H3 HUD.
     bool desktop_capture_hide_visor = true;
-    float desktop_capture_hud_scale = 140.0f;
+    float desktop_capture_hud_scale = 100.0f;
     bool desktop_capture_visor_follows_hud = true;
     float desktop_capture_visor_scale = 100.0f;
     float desktop_capture_hud_region_scale[5]{100, 100, 100, 100, 100};
