@@ -862,6 +862,31 @@ int main()
     TestMotionBlur();
     TestAimFrameContainment();
     TestVerticalFraming();
+    {
+        using namespace vr_desktop_mirror;
+        ViewerParams p{};
+        p.movementStrength = p.objectStrength = 1;
+        p.motionCamera.valid = true;
+        p.motionCamera.right[0] = p.motionCamera.forward[1] = p.motionCamera.up[2] = 1;
+        p.motionCamera.projection.tanX = p.motionCamera.projection.tanY = 1;
+        RotationSmootherState state{};
+        ShaderConstants c{};
+        FrustumResult f{};
+        auto step = [&](int n) {
+            p.motionSerial = n;
+            return StepDesktopViewer(state,1000000000LL + n*12000000LL,1,{},.9f,.9f,1280,720,p,c,f,
+                                     1000000000LL + (n-1)*12000000LL);
+        };
+        Check(step(1) && c.motionDepth[3]==0,"fresh eye seeds movement");
+        p.motionCamera.position[0]=.025f;
+        Check(step(2) && c.motionDepth[3]==1 && c.translation[0]==.025f && c.motionDepth[2]>0,
+              "translation and object motion have independent exposure");
+        Check(step(2) && c.motionDepth[3]==0,"duplicate image cannot supply travel");
+        p.motionCamera.position[0]=30;
+        Check(step(3) && c.motionDepth[3]==0 && c.motionDepth[2]==0,"teleport resets exposure");
+        p.motionSpace=2;
+        Check(step(4) && c.motionDepth[3]==0,"tracking reset interrupts exposure");
+    }
     TestComposedFrameMotionBlur();
     TestExhaustiveNoBlackBorders();
     if (!g_failures)

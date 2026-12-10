@@ -4374,13 +4374,25 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         return g_hostIsProjectReclaimer ? g_hostOwnsRenderSize && title==GameTitle::Halo3
                                         : dlss::TitleHasCameraContract(title);
     }
-    bool NeedsEyeGeometry() { return DlssgWantsGeometry() || VR_DlssWantsEyeCamera(); }
+    bool ViewerWantsDepth() noexcept
+    {
+        return g_config.desktop_mirror &&
+            (g_config.desktop_mirror_movement_blur > 0.f || g_config.desktop_mirror_object_blur > 0.f);
+    }
+    bool NeedsEyeGeometry() { return ViewerWantsDepth() || DlssgWantsGeometry() || VR_DlssWantsEyeCamera(); }
     void DlssCaptureEyeDepth(int eye)
     {
         if (eye < 0 || eye > 1 || !NeedsEyeGeometry() ||
             !g_context || !g_device)
             return;
         DlssEyeState& state = g_dlssEye[eye];
+        const bool retainViewerDepth = ViewerWantsDepth() &&
+            eye == std::clamp(g_config.desktop_mirror_eye, 0, 1);
+        if (!retainViewerDepth && !DlssgWantsGeometry() && !VR_DlssWantsEyeCamera())
+        {
+            state.depthValid = false;
+            return;
+        }
         state.depthValid = false;
         if (!state.published)
             return; // no camera for this eye: the resolve would not run anyway
@@ -4455,7 +4467,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
         bool plannedDlss = false, runtimePresent = false;
         D3D_GetRenderPlan(planRenderW, planRenderH, planOutputW, planOutputH,
                           plannedDlss, runtimePresent);
-        const bool direct = !DlssgWantsGeometry() && TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        const bool direct = !retainViewerDepth && !DlssgWantsGeometry() && TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
             !(dlss::kEnableDlss21StereoBatch && plannedDlss) && !g_config.dlss_debug_view &&
             !Dlss_UsesSharedTextures() &&
             (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) &&
@@ -5625,7 +5637,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
             g_dlssBatchFailedFrames = 0;
             g_dlssBatchSuppressed = false;
             if (g_dlssEye[0].output || g_dlssEye[1].output ||
-                (!DlssgWantsGeometry() && (g_dlssSceneDepthDsv || g_dlssDepthViewCount ||
+                (!ViewerWantsDepth() && !DlssgWantsGeometry() && (g_dlssSceneDepthDsv || g_dlssDepthViewCount ||
                     g_dlssEye[0].depthCopy || g_dlssEye[1].depthCopy)))
             {
                 ReleaseDlssResources();
@@ -16458,7 +16470,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
             sample.primaryGrip=pad.gripR;sample.supportGrip=pad.gripL;
             if(!primaryGripActive||!supportGripActive)
                 sample.primaryGrip=sample.supportGrip=std::numeric_limits<float>::quiet_NaN();
-            sample.otherAction=pad.trigL>0.15f||pad.trigR>0.15f||pad.menu||pad.a||pad.b||pad.x||pad.y||
+            sample.otherAction=pad.voiceOwnsX||pad.trigL>0.15f||pad.trigR>0.15f||pad.menu||pad.a||pad.b||pad.x||pad.y||
                 pad.clickL||pad.clickR||pad.thumbrestDpad;
             {
                 // The holster spot set by hand: armed in the menu, taken from the first fresh squeeze of the
@@ -16510,7 +16522,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 dualOwner.title==sample.title&&dualOwner.generation==sample.generation&&
                 dualOwner.space==sample.space&&dualOwner.leftHanded==leftHanded;
             const bool dualActionsClear=!g_weaponInteraction.HasClaimedGrip()&&
-                !g_holsterCapture.ConsumesGrip()&&!pad.menu&&!pad.a&&!pad.b&&!pad.x&&!pad.y&&
+                !g_holsterCapture.ConsumesGrip()&&!pad.voiceOwnsX&&!pad.menu&&!pad.a&&!pad.b&&!pad.x&&!pad.y&&
                 !pad.clickL&&!pad.clickR;
             dual.ready=sample.ready&&haveDualOwner&&dualActionsClear;
             dual.dualWield=haveDualOwner;
@@ -18768,7 +18780,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         if (!fgRequested && (g_stereoFg.mode || g_stereoFg.failed))
             g_stereoFg.Reset();
         HaloCE_SetDlssRequested(TitleAdapter_GetActiveTitle()==GameTitle::HaloCE&&
-            ((g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable()) || DlssgWantsGeometry()));
+            ((g_config.upscaler==dlss::kUpscalerDlss&&Dlss_IsAvailable()) || DlssgWantsGeometry() || ViewerWantsDepth()));
         HaloCE_PresentResources(g_device,g_context);
         struct CeLease
         {
@@ -19102,6 +19114,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 
         ID3D11ShaderResourceView* desktopReticle = nullptr;
         ID3D11ShaderResourceView* desktopHud = nullptr;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> viewerDepth;
         bool spectatorTier1Ready = false;
         vr_desktop_mirror::ShaderConstants spectatorConstants{};
         long spectatorMainWinW = 0, spectatorMainWinH = 0;
@@ -19797,8 +19810,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             {
                                 // Capture after the world, first-person rig and optional accessories
                                 // have been composed, while the OpenXR image is still acquired.
-                                const bool keepBlurHistory = g_config.desktop_mirror_motion_blur &&
-                                    g_config.desktop_mirror_motion_blur_strength > 0.001f;
+                                const bool keepBlurHistory = g_config.desktop_mirror_object_blur > 0.f ||
+                                    (g_config.desktop_mirror_motion_blur && g_config.desktop_mirror_motion_blur_strength > 0.001f);
                                 desktopMirrorSourceTime = fs.predictedDisplayTime;
                                 desktopMirrorSourceSerial = g_preparedFrame.serial;
                                 desktopMirrorSourceOrientation = projectionViews[desktopMirrorEye].pose.orientation;
@@ -19895,39 +19908,31 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 if (!hud.srv || hud.serial!=g_preparedFrame.serial) continue;
                                 CompositeVisorHud(GetStereoRtv(idx,eye),hud);
                                 if (eye==static_cast<uint32_t>(desktopMirrorEye) && desktopMirrorCaptured) {
-                                    if (g_config.desktop_capture_hud) {
-                                        const auto& wide=g_recordingHud[monoFrame ? monoEye : eye];
-                                        if (wide.serial==g_preparedFrame.serial) desktopHud=wide.srv.Get();
-                                        else g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy,0,0,0,0,
-                                            g_stereoImages[idx],D3D11CalcSubresource(0,eye,1),nullptr);
-                                        const auto& regions = g_config.desktop_capture_hud_region_scale;
-                                        const std::array<float, 7> scale{
-                                            g_config.desktop_capture_hud_scale, g_config.desktop_capture_visor_scale,
-                                            regions[0], regions[1], regions[2], regions[3], regions[4]};
-                                        const int route = desktopHud ? 1 : 2;
-                                        static int lastRoute = 0;
-                                        static std::array<float, 7> lastScale{};
-                                        static bool lastHideVisor = false;
-                                        static uint64_t lastReportMs = 0;
-                                        const uint64_t now = GetTickCount64();
-                                        if (now - lastReportMs >= 1000 && (lastRoute != route || scale != lastScale ||
-                                            lastHideVisor != g_config.desktop_capture_hide_visor))
-                                        {
-                                            lastReportMs = now;
-                                            lastRoute = route;
-                                            lastScale = scale;
-                                            lastHideVisor = g_config.desktop_capture_hide_visor;
-                                            LOG("Desktop HUD: %s eye %u, master %.0f%%, visor %.0f%% (%s), "
-                                                "regions %.0f/%.0f/%.0f/%.0f/%.0f%%",
-                                                desktopHud ? "independent capture" : "headset fallback", eye,
-                                                scale[0], scale[1], lastHideVisor ? "marked artwork hidden" : "visible",
-                                                scale[2], scale[3], scale[4], scale[5], scale[6]);
-                                        }
-                                    } else {
-                                        // The viewer follows the visor layout when independent composition is off.
-                                        // Refresh only mip zero; history was advanced once before the visor draw.
-                                        g_context->CopySubresourceRegion(g_desktopMirrorEyeCopy,0,0,0,0,
-                                            g_stereoImages[idx],D3D11CalcSubresource(0,eye,1),nullptr);
+                                    const auto& wide = g_recordingHud[monoFrame ? monoEye : eye];
+                                    const bool haveWide = wide.srv && wide.serial == g_preparedFrame.serial;
+                                    desktopHud = haveWide ? wide.srv.Get() : hud.srv.Get();
+                                    const auto& regions = g_config.desktop_capture_hud_region_scale;
+                                    const std::array<float, 7> scale{
+                                        g_config.desktop_capture_hud_scale, g_config.desktop_capture_visor_scale,
+                                        regions[0], regions[1], regions[2], regions[3], regions[4]};
+                                    const int route = haveWide ? 1 : 2;
+                                    static int lastRoute = 0;
+                                    static std::array<float, 7> lastScale{};
+                                    static bool lastHideVisor = false;
+                                    static uint64_t lastReportMs = 0;
+                                    const uint64_t now = GetTickCount64();
+                                    if (now - lastReportMs >= 1000 && (lastRoute != route || scale != lastScale ||
+                                        lastHideVisor != g_config.desktop_capture_hide_visor))
+                                    {
+                                        lastReportMs = now;
+                                        lastRoute = route;
+                                        lastScale = scale;
+                                        lastHideVisor = g_config.desktop_capture_hide_visor;
+                                        LOG("Desktop HUD: %s eye %u, master %.0f%%, visor %.0f%% (%s), "
+                                            "regions %.0f/%.0f/%.0f/%.0f/%.0f%%",
+                                            haveWide ? "independent capture" : "isolated visor fitted to 16:9", eye,
+                                            scale[0], scale[1], lastHideVisor ? "marked artwork hidden" : "visible",
+                                            scale[2], scale[3], scale[4], scale[5], scale[6]);
                                     }
                                 }
                             }
@@ -21813,8 +21818,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             float aimFrameAspect = 0.0f;
                             if (desktopMirrorAimFrame)
                             {
-                                // The native scope mask and HUD are already in
-                                // the zoom image. Show the whole quad's picture.
+                                // Preserve the full zoom picture. Its recording HUD uses output coordinates.
                                 aimFrameAspect = aimFrameQuads[0].size.width / aimFrameQuads[0].size.height;
                                 g_desktopMirrorSmoother.Reset();
                                 g_spectatorWindowSmoother.Reset();
@@ -21825,6 +21829,24 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 viewerParams.smoothing = g_config.desktop_mirror_smoothing;
                                 viewerParams.motionBlur = g_config.desktop_mirror_motion_blur;
                                 viewerParams.motionBlurStrength = g_config.desktop_mirror_motion_blur_strength;
+                                if (!desktopMirrorAimFrame && !monoFrame && !theaterPresentation &&
+                                    !Menu_IsOpen() && ViewerWantsDepth())
+                                {
+                                    viewerParams.motionSerial = desktopMirrorSourceSerial;
+                                    viewerParams.motionSpace = g_contactSpaceEpoch.load(std::memory_order_acquire);
+                                    viewerParams.objectStrength = g_config.desktop_mirror_object_blur;
+                                    const auto& geometry = g_dlssEye[desktopMirrorEye];
+                                    if (geometry.published && geometry.depthValid && !geometry.depthDirect &&
+                                        geometry.depthSerial == desktopMirrorSourceSerial && geometry.current.valid)
+                                    {
+                                        viewerDepth = geometry.borrowedCeDepth ? geometry.borrowedCeDepth : geometry.depthCopySrv;
+                                        if (viewerDepth)
+                                        {
+                                            viewerParams.motionCamera = geometry.current;
+                                            viewerParams.movementStrength = g_config.desktop_mirror_movement_blur;
+                                        }
+                                    }
+                                }
                             }
 
                             if (g_config.desktop_mirror_match_eye && !desktopMirrorAimFrame)
@@ -21842,14 +21864,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 }
                             }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
-                            auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c, float aspect) {
-                                if (desktopMirrorAimFrame) return;
-                                if (desktopHud && aspect>0) {
-                                    const float ratio=aspect/(16.f/9.f);
-                                    c.overlays[2]=std::max(1.f,ratio);
-                                    c.overlays[3]=std::max(1.f,1.f/ratio);
-                                }
-                                if (!g_config.desktop_capture_crosshair) return;
+                            auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c) {
+                                if (desktopMirrorAimFrame || !g_config.desktop_capture_crosshair) return;
                                 XrPosef eye = projectionViews[desktopMirrorEye].pose;
                                 eye.orientation = desktopMirrorSourceOrientation;
                                 if (monoFrame && projectionViews.size() == 2) {
@@ -21912,7 +21928,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         viewerParams, spectatorConstants, spectatorFrustum,
                                         g_desktopMirrorHistoryTimeNs))
                                 {
-                                    setOverlays(spectatorConstants, contentAspect > 0 ? contentAspect : float(wantSpec.width)/wantSpec.height);
+                                    setOverlays(spectatorConstants);
                                     spectatorTier1Ready = true;
                                 }
                                 else
@@ -21944,12 +21960,12 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         mainVp.frustumWidth, mainVp.frustumHeight,
                                         viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs);
                                 if (viewerReady) {
-                                    setOverlays(shaderConstants, contentAspect > 0 ? contentAspect :
-                                        float(mainVp.frustumWidth)/mainVp.frustumHeight);
+                                    setOverlays(shaderConstants);
                                     desktopMirrorDrawn = DrawDesktopViewer(
                                         g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                                         backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
-                                        g_desktopMirrorHistorySrv, desktopReticle, desktopHud);
+                                        g_desktopMirrorHistorySrv, desktopReticle, desktopHud, viewerDepth.Get(),
+                                        float(winW) / float(winH));
                                 }
                             }
 
@@ -21976,6 +21992,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 ResetDesktopViewerReadout();
                             }
 
+                            static unsigned travelFrames = 0, objectFrames = 0;
+                            const auto& recorded = desktopMirrorRoutedToSpectator ? spectatorConstants : shaderConstants;
+                            if (desktopMirrorDrawn || desktopMirrorRoutedToSpectator)
+                            {
+                                travelFrames += viewerDepth && recorded.translation[3] > 0.f &&
+                                    (std::fabs(recorded.translation[0])+std::fabs(recorded.translation[1])+std::fabs(recorded.translation[2]) > .00001f);
+                                objectFrames += recorded.motionDepth[2] > 0.f && g_desktopMirrorHistorySrv;
+                            }
                             static unsigned cameraBlurFrames = 0, historyBlendFrames = 0, spectatorOnlyFrames = 0;
                             spectatorOnlyFrames += desktopMirrorRoutedToSpectator;
                             if (desktopMirrorDrawn)
@@ -22000,6 +22024,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, spectator-only %u frames, blur enabled %d, strength %.2f",
                                     cameraBlurFrames, historyBlendFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
+                                if (ViewerWantsDepth())
+                                    LOG("desktop viewer movement: %u frames with camera travel and matched depth, %u frames with object-motion history; strengths %.2f / %.2f",
+                                        travelFrames, objectFrames, g_config.desktop_mirror_movement_blur, g_config.desktop_mirror_object_blur);
+                                travelFrames = objectFrames = 0;
                                 cameraBlurFrames = historyBlendFrames = spectatorOnlyFrames = 0;
                                 mirrorReportMs = mirrorNowMs;
                                 mirrorDraws = mirrorFrames = mirrorRepeated = 0;
@@ -22453,7 +22481,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         ResetPreparedFrame();
         PresentSpectatorWindowFrame(sc, spectatorTier1Ready, spectatorConstants,
-                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect, desktopReticle, desktopHud);
+                                     spectatorMainWinW, spectatorMainWinH, spectatorContentAspect, desktopReticle, desktopHud, viewerDepth.Get());
         spectatorPresented = true;
         if (XR_FAILED(r))
         {
@@ -25148,8 +25176,12 @@ ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11
                                             ID3D11BlendState** captureBlend, ID3D11RenderTargetView** recording, UINT* width, UINT* height)
 {
     if (!VR_IsEyeRasterActive(context) || !g_preparedFrame.begun || g_reticleCaptureState.active ||
-        TitleAdapter_GetActiveTitle()!=GameTitle::Halo3 || TitleAdapter_GetRuntimeMode()!=RuntimeMode::Gameplay ||
-        Game_IsAimFramePass() || Game_IsScopeRendering()) return nullptr;
+        TitleAdapter_GetActiveTitle()!=GameTitle::Halo3 || Game_IsScopeRendering()) return nullptr;
+    const auto mode = TitleAdapter_GetRuntimeMode();
+    const bool recordingCamera = g_config.desktop_mirror &&
+        (mode == RuntimeMode::Vehicle || mode == RuntimeMode::Turret || mode == RuntimeMode::Dead);
+    if ((mode != RuntimeMode::Gameplay && !recordingCamera) ||
+        (Game_IsAimFramePass() && !g_config.desktop_mirror)) return nullptr;
     const int eye=g_rasterEye.load(std::memory_order_relaxed);
     auto& layer=g_captureHudEyes[eye];
     if (original!=g_eyeCacheRtvs[eye] || !original || !layer.rtv ||
@@ -25162,8 +25194,8 @@ ID3D11RenderTargetView* VR_CaptureHudTarget(ID3D11DeviceContext* context, ID3D11
     *width=layer.width;
     *height=layer.height;
     auto& wide=g_recordingHud[eye];
-    if (g_config.desktop_mirror && g_config.desktop_capture_hud &&
-        (g_config.mono_rendering || eye==std::clamp(g_config.desktop_mirror_eye,0,1)) &&
+    if (g_config.desktop_mirror &&
+        (g_config.mono_rendering || Game_IsAimFramePass() || eye==std::clamp(g_config.desktop_mirror_eye,0,1)) &&
         EnsureCaptureHudEye(wide,eye,1920,1080,true)) {
         if (wide.serial!=g_preparedFrame.serial) {
             const float clear[4]{};
@@ -25208,7 +25240,7 @@ void VR_BeginRasterEye(int eye)
     // Eye caches are created lazily when Halo binds its final scene-color RTV.
     // That RTV's typed view format (not the swapchain resource format) controls
     // the required sRGB conversion.
-    if ((g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) &&
+    if ((g_config.visor_hud_customize || g_config.desktop_mirror) &&
         TitleAdapter_GetActiveTitle()==GameTitle::Halo3 && g_eyeCache[eye] &&
         !EnsureCaptureHudEye(g_captureHudEyes[eye],eye,g_eyeCacheDesc.Width,g_eyeCacheDesc.Height)) {
         static uint64_t nextReport=0;

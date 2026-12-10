@@ -1621,7 +1621,7 @@ struct Config
     int visor_border_widgets[12]{};
     bool zoom_smoothing=true;
     float zoom_smoothing_ms=25, zoom_smoothing_max_ms=100;
-    bool desktop_capture_hud = true;
+    bool desktop_capture_hud = true; // Legacy cfg value. Desktop capture always uses the independent H3 HUD.
     bool desktop_capture_hide_visor = true;
     float desktop_capture_hud_scale = 140.0f;
     float desktop_capture_visor_scale = 100.0f;
@@ -1630,6 +1630,8 @@ struct Config
     bool desktop_mirror_aspect_16_9 = false;   // Force 16:9 recording framing in the viewer (no HMD impact)
     int desktop_mirror_resolution = 0;         // 0 = Match MCC window, 1 = 1080p, 2 = 2K, 3 = 4K (dedicated window)
     bool desktop_mirror_motion_blur = false;   // Viewer-only camera and composed-frame motion blur
+    float desktop_mirror_movement_blur = 0.f;
+    float desktop_mirror_object_blur = 0.f;
     float desktop_mirror_motion_blur_strength = 0.5f; // Viewer motion blur strength (0..1)
 
     // The VR frame is submitted inside MCC's desktop Present, so MCC's own

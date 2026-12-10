@@ -1,3 +1,4 @@
+#include "../src/common/reclaimer_voice_input.h"
 #include "../src/common/input_logic.h"
 #include "../src/common/aim_no_unit_logic.h"
 #include "../src/common/exclusive_input.h"
@@ -130,6 +131,12 @@ int main()
     }
     {
         using Key = HeadKeyGesture::Key;
+        reclaimer_voice::TalkKeySample(1000, true);
+        Check(reclaimer_voice::OwnsSwitch(1000) && reclaimer_voice::OwnsSwitch(1249) &&
+              !reclaimer_voice::OwnsSwitch(1250), "talk occupies switch through a live sample and expires after tracking stops");
+        reclaimer_voice::TalkKeySample(1100, false);
+        Check(reclaimer_voice::OwnsSwitch(1100) && !reclaimer_voice::OwnsSwitch(1140),
+              "talk key-up covers the consuming tick then restores the gun control");
         HeadKeyGesture talk;
         uint64_t talkNow = 0;
         const auto step = [&](bool atHead, bool down, bool allowed) { return talk.Step(atHead, down, allowed, talkNow += 1000); };

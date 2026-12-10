@@ -35,10 +35,18 @@ inline Transform Layout(int group, float w, float h, bool capture, float scale, 
     }
     return {scale,scale,w*(a.x*(1-scale)+x),h*(a.y*(1-scale)+y)};
 }
+// Map the native visor viewport, including its origin, onto the recording frame.
+inline Transform RecordingVisor(float left, float top, float w, float h, float scale) noexcept {
+    const float sx = width * scale / w;
+    const float sy = height * scale / h;
+    return {sx, sy, width * .5f * (1.f - scale) - left * sx,
+                    height * .5f * (1.f - scale) - top * sy};
+}
 inline float CaptureScale(int group, bool visor, float master, const float (&regions)[5],
                           float visorScale) noexcept
 {
-    const float element = visor ? visorScale : group >= 0 && group < 5 ? regions[group] : 100.0f;
+    if (visor) return std::clamp(.01f * visorScale, .5f, 3.f);
+    const float element = group >= 0 && group < 5 ? regions[group] : 100.0f;
     return std::min(0.0001f * master * element, 3.0f);
 }
 

@@ -506,7 +506,8 @@ bool SpectatorCanReplaceMainMirror(uint32_t width, uint32_t height) noexcept
 void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
                                  const vr_desktop_mirror::ShaderConstants& tier1Constants,
                                  long mainWinW, long mainWinH, float contentAspect = 0.0f,
-                                 ID3D11ShaderResourceView* reticle = nullptr, ID3D11ShaderResourceView* hud = nullptr) noexcept
+                                 ID3D11ShaderResourceView* reticle = nullptr, ID3D11ShaderResourceView* hud = nullptr,
+                                 ID3D11ShaderResourceView* depth = nullptr) noexcept
 {
     g_spectatorPresentedEye = false;
     PollSpectatorWindowLifecycle();
@@ -539,7 +540,7 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
             const D3D11_VIEWPORT vp{fit.left, fit.top, fit.width, fit.height, 0.0f, 1.0f};
             drew = DrawDesktopViewer(
                 g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
-                specBackbuffer, specDesc, tier1Constants, &vp, fit.letterboxed, g_desktopMirrorHistorySrv, reticle, hud);
+                specBackbuffer, specDesc, tier1Constants, &vp, fit.letterboxed, g_desktopMirrorHistorySrv, reticle, hud, depth);
         }
     }
     else

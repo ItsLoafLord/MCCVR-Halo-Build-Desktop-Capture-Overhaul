@@ -2145,13 +2145,13 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key, "desktop_capture_hud_scale"))
         {
             if (ParseFloatSetting(key, val, g_config.desktop_capture_hud_scale))
-                g_config.desktop_capture_hud_scale = std::clamp(g_config.desktop_capture_hud_scale, 50.0f, 200.0f);
+                g_config.desktop_capture_hud_scale = std::clamp(g_config.desktop_capture_hud_scale, 50.0f, 300.0f);
             continue;
         }
         if (!strcmp(key, "desktop_capture_visor_scale"))
         {
             if (ParseFloatSetting(key, val, g_config.desktop_capture_visor_scale))
-                g_config.desktop_capture_visor_scale = std::clamp(g_config.desktop_capture_visor_scale, 50.0f, 200.0f);
+                g_config.desktop_capture_visor_scale = std::clamp(g_config.desktop_capture_visor_scale, 50.0f, 300.0f);
             continue;
         }
         if (!strncmp(key, "desktop_capture_hud_region_", 27))
@@ -2164,7 +2164,7 @@ void ConfigLoad(const wchar_t* path)
                 {
                     float& scale = g_config.desktop_capture_hud_region_scale[region];
                     if (ParseFloatSetting(key, val, scale))
-                        scale = std::clamp(scale, 50.0f, 200.0f);
+                        scale = std::clamp(scale, 50.0f, 300.0f);
                     break;
                 }
             }
@@ -2193,6 +2193,18 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key, "desktop_mirror_motion_blur"))
         {
             ParseBoolSetting(key, val, g_config.desktop_mirror_motion_blur);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_movement_blur"))
+        {
+            if (ParseFloatSetting(key, val, g_config.desktop_mirror_movement_blur))
+                g_config.desktop_mirror_movement_blur = std::clamp(g_config.desktop_mirror_movement_blur, 0.f, 1.f);
+            continue;
+        }
+        if (!strcmp(key, "desktop_mirror_object_blur"))
+        {
+            if (ParseFloatSetting(key, val, g_config.desktop_mirror_object_blur))
+                g_config.desktop_mirror_object_blur = std::clamp(g_config.desktop_mirror_object_blur, 0.f, 1.f);
             continue;
         }
         if (!strcmp(key, "desktop_mirror_motion_blur_strength"))
@@ -3983,6 +3995,10 @@ void ConfigSave()
     fprintf(f, "# (default %d)\n", d.desktop_mirror_motion_blur ? 1 : 0);
     fprintf(f, "desktop_mirror_motion_blur = %d\n\n",
             g_config.desktop_mirror_motion_blur ? 1 : 0);
+    fprintf(f, "# Movement blur strength in the desktop recording (0 to 1).\ndesktop_mirror_movement_blur = %.3f\n",
+            g_config.desktop_mirror_movement_blur);
+    fprintf(f, "# Moving object blur strength in the desktop recording (0 to 1).\ndesktop_mirror_object_blur = %.3f\n",
+            g_config.desktop_mirror_object_blur);
     fprintf(f, "# Desktop spectator viewer motion blur strength (0.00 = min, 1.00 = max). (default %.2f)\n",
             d.desktop_mirror_motion_blur_strength);
     fprintf(f, "desktop_mirror_motion_blur_strength = %.3f\n\n",

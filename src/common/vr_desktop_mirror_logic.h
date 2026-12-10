@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dlss_logic.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -447,6 +448,10 @@ struct ViewerParams
     float motionBlurStrength = kMotionBlurDefault;
     float verticalFramingPercent = 0.0f;
     SubmittedEyeCrop submittedEye{};
+    float movementStrength = 0.0f;
+    float objectStrength = 0.0f;
+    dlss::CameraSample motionCamera{};
+    uint64_t motionSerial = 0, motionSpace = 0;
 };
 
 inline float ClampVerticalFramingPercent(float percent) noexcept
@@ -645,9 +650,13 @@ struct alignas(16) ShaderConstants
     struct ReticlePlane { float right[4]{}, up[4]{}, normal[4]{}, origin[4]{}; };
     float historyRow2[4]{}; // xyz = rotation row, w = exposure weight
     ReticlePlane reticles[2]{};
-    float overlays[4]{}; // reticle opacity, brightness, HUD horizontal sampling scale, reserved
+    float overlays[4]{}; // reticle opacity, brightness, HUD sampling scales X and Y
+    float translation[4]{}; // right, up, forward in world units and movement exposure
+    float motionProjection[4]{}; // tangents and off-centre terms
+    float motionDepth[4]{}; // depth A, B, object exposure, valid depth geometry
+    float sceneViewport[4]{1.f, 1.f, 0.f, 0.f}; // output UV to scene viewport UV
 };
-static_assert(sizeof(ShaderConstants) == 336, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 400, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
@@ -662,6 +671,8 @@ struct RotationSmootherState
     Quat prevViewOrientation{};
     Vec3 filteredAngularVel{};
     Quat prevSourceOrientation{};
+    dlss::CameraSample lastMotionCamera{};
+    uint64_t lastMotionSerial = 0, lastMotionSpace = 0;
     float prevCoverScaleX = 0.0f;
     float prevCoverScaleY = 0.0f;
 
@@ -818,7 +829,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     // Reproject the previous complete eye into the current viewer. This aligns
     // stationary scenery under camera rotation while preserving motion in the
     // composed image, including moving first-person arms and their occlusion.
-    if (params.motionBlur && !snap && historyMatchesSource && dt > 1.0e-4f &&
+    if ((params.motionBlur || params.objectStrength > 0.0f) && !snap && historyMatchesSource && dt > 1.0e-4f &&
         dt < kMotionBlurMaxShutterSec && AngleBetween(state.prevSourceOrientation, qActual) <= kSnapAngleRad)
     {
         const Quat previousFromViewer = Normalize(Mul(Conjugate(state.prevSourceOrientation), qViewCurrent));
@@ -826,9 +837,52 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
                      outConstants.historyRow1, outConstants.historyRow2);
         outConstants.historyRow0[3] = state.prevCoverScaleX;
         outConstants.historyRow1[3] = state.prevCoverScaleY;
-        outConstants.historyRow2[3] = kComposedHistoryMaxWeight * blurStrength *
+        outConstants.historyRow2[3] = kComposedHistoryMaxWeight * (params.motionBlur ? blurStrength : 0.f) *
             Clamp((kMotionBlurMaxShutterSec - dt) / kComposedHistoryFadeSec, 0.0f, 1.0f);
     }
+
+    // Use the displacement of the actual in-game eye between real renders. A
+    // fixed shutter time makes an equally fast run look similar at 45 and 90 Hz.
+    const auto& camera = params.motionCamera;
+    const auto& previous = state.lastMotionCamera;
+    const bool continuous = !snap && dt > 0.0001f && dt < 0.05f &&
+        params.motionSerial && state.lastMotionSerial + 1 == params.motionSerial &&
+        params.motionSpace == state.lastMotionSpace;
+    if (continuous)
+    {
+        const float exposure = std::min(1.f, 0.012f / dt);
+        if (historyMatchesSource && dt < kMotionBlurMaxShutterSec)
+            outConstants.motionDepth[2] = exposure * Clamp(params.objectStrength, 0.f, 1.f);
+        if (camera.valid && previous.valid)
+        {
+            const float delta[3]{camera.position[0] - previous.position[0],
+                                 camera.position[1] - previous.position[1],
+                                 camera.position[2] - previous.position[2]};
+            // Reject teleports, camera cuts and projection changes. Native Halo positions use world units.
+            if (dlss::Dot(delta, delta) < 1.f && dlss::Dot(camera.forward, previous.forward) > 0.95f &&
+                std::fabs(camera.projection.tanX - previous.projection.tanX) < 0.01f &&
+                std::fabs(camera.projection.tanY - previous.projection.tanY) < 0.01f)
+            {
+                outConstants.translation[0] = dlss::Dot(delta, camera.right);
+                outConstants.translation[1] = dlss::Dot(delta, camera.up);
+                outConstants.translation[2] = dlss::Dot(delta, camera.forward);
+                outConstants.translation[3] = exposure * Clamp(params.movementStrength, 0.f, 1.f);
+                const auto& p = camera.projection;
+                outConstants.motionProjection[0] = p.tanX;
+                outConstants.motionProjection[1] = p.tanY;
+                outConstants.motionProjection[2] = p.centerX;
+                outConstants.motionProjection[3] = p.centerY;
+                outConstants.motionDepth[0] = p.depthA;
+                outConstants.motionDepth[1] = p.depthB;
+                outConstants.motionDepth[3] = 1.f;
+            }
+            else
+                outConstants.motionDepth[2] = 0.f;
+        }
+    }
+    state.lastMotionCamera = camera;
+    state.lastMotionSerial = params.motionSerial;
+    state.lastMotionSpace = params.motionSpace;
 
     if (!params.motionBlur || blurStrength <= 0.001f || snap || !state.prevViewValid)
     {

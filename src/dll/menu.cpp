@@ -1687,6 +1687,22 @@ namespace
             }
             else
                 ImGui::TextWrapped("Press X with the left controller anywhere inside the D-pad head radius.");
+            const char* talkKeys[] = {"V", "B", "N", "Caps Lock", "F8", "F9", "F10", "F11", "F12"};
+            constexpr int codes[] = {'V', 'B', 'N', VK_CAPITAL, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12};
+            const char* selected = "Custom (from config)";
+            for (unsigned i = 0; i < IM_ARRAYSIZE(codes); ++i)
+                if (g_config.reclaimer_talk_key == codes[i]) selected = talkKeys[i];
+            if (ImGui::BeginCombo("Talk key", selected))
+            {
+                for (unsigned i = 0; i < IM_ARRAYSIZE(codes); ++i)
+                    if (ImGui::Selectable(talkKeys[i], g_config.reclaimer_talk_key == codes[i]))
+                    {
+                        g_config.reclaimer_talk_key = codes[i];
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::TextWrapped("Match this key to Push to Talk in Reclaimer's keyboard settings. Choose a key dedicated to voice.");
             ImGui::TextWrapped("Choose Hold or Toggle in Reclaimer's audio settings. For Hold, release X to stop. For Toggle, repeat the gesture to stop.");
             SettingGap();
         }
@@ -3646,7 +3662,7 @@ namespace
             changed |= vr_menu::SliderFloat("Element size",&g_config.visor_hud_scale[region],25.f,250.f,"%.0f%%");
             changed |= ImGui::Checkbox("Hide marked visor borders",&g_config.visor_hide_borders);
         }
-        if (g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) {
+        if (g_config.visor_hud_customize || g_config.desktop_mirror) {
             if (ImGui::TreeNode("Choose visor border artwork")) {
                 ImGui::TextWrapped("In a match, mark the visor artwork. The hide controls for the headset and capture use these marks. Select a marked widget again to undo.");
                 int index=0;
@@ -4255,19 +4271,18 @@ namespace
             eyeTip();
         }
         changed |= ImGui::Checkbox("Show crosshair in capture", &g_config.desktop_capture_crosshair);
-        changed |= ImGui::Checkbox("Independent 16:9 HUD (Halo 3 / Reclaimer)", &g_config.desktop_capture_hud);
-        if (g_config.desktop_capture_hud && TitleAdapter_GetActiveTitle()!=GameTitle::Halo3)
-            ImGui::TextWrapped("Independent HUD sizing applies to Halo 3 and Reclaimer. Other games use the HUD in the eye image.");
-        if (g_config.desktop_capture_hud)
+        if (TitleAdapter_GetActiveTitle()!=GameTitle::Halo3)
+            ImGui::TextWrapped("The 16:9 recording HUD and its size controls apply to Halo 3 and Project Reclaimer.");
+        else
         {
             changed |= vr_menu::SliderFloat("Capture HUD size", &g_config.desktop_capture_hud_scale,
-                                            50.0f, 200.0f, "%.0f%%");
+                                            50.0f, 300.0f, "%.0f%%");
             if (ImGui::TreeNode("Capture HUD region sizes"))
             {
                 const char* labels[]{"Grenades", "Shields", "Ammo", "Radar", "Team scores"};
                 for (int region = 0; region < 5; ++region)
                     changed |= vr_menu::SliderFloat(labels[region], &g_config.desktop_capture_hud_region_scale[region],
-                                                    50.0f, 200.0f, "%.0f%%");
+                                                    50.0f, 300.0f, "%.0f%%");
                 ImGui::TreePop();
             }
             changed |= ImGui::Checkbox("Hide marked visor borders in capture", &g_config.desktop_capture_hide_visor);
@@ -4275,7 +4290,7 @@ namespace
                 ImGui::SetTooltip("Mark artwork in HUD > Visor layout > Choose visor border artwork.");
             if (!g_config.desktop_capture_hide_visor)
                 changed |= vr_menu::SliderFloat("Marked visor size in capture", &g_config.desktop_capture_visor_scale,
-                                                50.0f, 200.0f, "%.0f%%");
+                                                50.0f, 300.0f, "%.0f%%");
         }
         changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);
         if (ImGui::IsItemHovered())
@@ -4345,6 +4360,9 @@ namespace
                                   "Zero effect on headset rendering. Live.");
         }
         ImGui::EndDisabled();
+        changed |= vr_menu::SliderFloat("Movement blur (viewer only)", &g_config.desktop_mirror_movement_blur, 0.f, 1.f, "%.2f");
+        changed |= vr_menu::SliderFloat("Moving object blur (viewer only)", &g_config.desktop_mirror_object_blur, 0.f, 1.f, "%.2f");
+        ImGui::TextWrapped("Movement blur follows travel through the world. Moving object blur tracks detail between eye images. Zero disables each effect.");
         {
             unsigned specW = 0, specH = 0;
             const bool hasSpec = VR_GetDesktopSpectatorOutputSize(specW, specH);

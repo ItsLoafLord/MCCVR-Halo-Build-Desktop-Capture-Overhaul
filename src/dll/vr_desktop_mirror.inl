@@ -218,7 +218,9 @@ bool DrawDesktopViewer(ID3D11Texture2D* eyeTexture, ID3D11ShaderResourceView* ey
                        bool clearBlackOutsideViewport = false,
                        ID3D11ShaderResourceView* historySrv = nullptr,
                        ID3D11ShaderResourceView* reticleSrv = nullptr,
-                       ID3D11ShaderResourceView* hudSrv = nullptr)
+                       ID3D11ShaderResourceView* hudSrv = nullptr,
+                       ID3D11ShaderResourceView* depthSrv = nullptr,
+                       float displayAspect = 0.f)
 {
     if (!g_device || !g_context || !eyeTexture || !eyeSrv || !backbuffer || backbuffer == eyeTexture ||
         !backbufferDesc.Width || !backbufferDesc.Height ||
@@ -254,6 +256,7 @@ Texture2D image : register(t0);
 Texture2D historyImage : register(t1);
 Texture2D reticleImage : register(t2);
 Texture2D hudImage : register(t3);
+Texture2D<float> sceneDepth : register(t4);
 struct Plane { float4 right, up, normal, origin; };
 SamplerState imageSampler : register(s0);
 cbuffer ViewerConstants : register(b0)
@@ -272,6 +275,10 @@ cbuffer ViewerConstants : register(b0)
     float4 historyRow2;
     Plane planes[2];
     float4 overlays;
+    float4 translation;
+    float4 motionProjection;
+    float4 motionDepth;
+    float4 sceneViewport;
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 float DecodeSrgbComponent(float x)
@@ -291,12 +298,88 @@ float2 ProjectUvMat(float3 r0, float3 r1, float3 r2, float2 uv)
     float invNegZ = 1.0 / max(-r.z, 1e-5);
     return float2(0.5 + (r.x * invNegZ) * frustum.z, 0.5 - (r.y * invNegZ) * frustum.w);
 }
+// Translation alone: project the surface point from its current depth with
+// the previous camera origin. Rotation already has its own exposure.
+float2 Travel(float2 uv, float raw)
+{
+    float denominator = raw - motionDepth.x;
+    if (abs(denominator) < 1e-7) return 0;
+    float z = motionDepth.y / denominator;
+    float priorZ = z + translation.z;
+    if (z <= 0.0 || priorZ <= 0.0) return 0;
+    float2 ray = ((uv * float2(2,-2) + float2(-1,1)) - motionProjection.zw) * motionProjection.xy;
+    return (translation.xy - ray * translation.z) / priorZ * float2(.5,-.5) / motionProjection.xy;
+}
+
+float Luma(float2 uv, bool previous)
+{
+    float3 c = previous ? historyImage.SampleLevel(imageSampler, uv, 0).rgb :
+                          image.SampleLevel(imageSampler, uv, 0).rgb;
+    return dot(c, float3(.25,.5,.25));
+}
+
+float3 Patch(float2 uv, float2 pixel, bool previous)
+{
+    return float3(Luma(uv,previous), Luma(uv + pixel * float2(2,-1),previous),
+                  Luma(uv + pixel * float2(-1,2),previous));
+}
+
+float PatchError(float3 a, float3 b) { return dot(abs(a-b),float3(.5,.25,.25)); }
+
+float2 ObjectTravel(float2 uv, float2 prior, float2 pixel)
+{
+    if (any(prior < pixel*32) || any(prior > 1-pixel*32)) return 0;
+    float3 target = Patch(uv,pixel,false);
+    float baseError = PatchError(target,Patch(prior,pixel,true));
+    if (baseError < .025) return 0;
+    float2 offset = 0;
+    float best = baseError;
+    // A bounded colour match around the predicted background displacement.
+    // A flash or newly visible surface must find a matching patch to contribute.
+    [unroll] for (int level=0; level<3; ++level)
+    {
+        float stride = level==0 ? 12 : (level==1 ? 4 : 1);
+        float2 seed = offset;
+        [unroll] for (int dir=0; dir<4; ++dir)
+        {
+            float2 step = dir==0 ? float2(1,0) : dir==1 ? float2(-1,0) :
+                          dir==2 ? float2(0,1) : float2(0,-1);
+            float2 candidate = seed + step*stride*pixel;
+            float error = PatchError(target,Patch(prior+candidate,pixel,true));
+            if (error < best) { best=error; offset=candidate; }
+        }
+    }
+    return best < .045 && best < baseError*.55 ? offset : 0;
+}
+
 float4 SampleCurrentViewer(float2 uv, float2 uv0)
 {
-    if (blurParams.x <= 0.5)
+    bool movement = motionDepth.w > .5 && (translation.w > 0 || motionDepth.z > 0);
+    if (blurParams.x <= .5 && !movement && motionDepth.z <= 0)
         return image.SampleLevel(imageSampler, uv0, 0.0);
-    float2 uvEnd = ProjectUvMat(blurRow0.xyz, blurRow1.xyz, blurRow2.xyz, uv);
-    float2 halfDelta = uvEnd - uv0;
+    float2 halfDelta = 0;
+    if (blurParams.x > .5)
+        halfDelta = ProjectUvMat(blurRow0.xyz, blurRow1.xyz, blurRow2.xyz, uv) - uv0;
+    float raw = 0;
+    float2 travel = 0;
+    if (movement)
+    {
+        uint width,height; sceneDepth.GetDimensions(width,height);
+        raw = sceneDepth.Load(int3(min(uint2(saturate(uv0)*float2(width,height)),uint2(width-1,height-1)),0));
+        travel = Travel(uv0,raw);
+        halfDelta += .5 * translation.w * travel;
+    }
+    if (motionDepth.z > 0)
+    {
+        float3 ray = float3((uv.x*2-1)*frustum.x,(1-uv.y*2)*frustum.y,-1);
+        float3 r = float3(dot(historyRow0.xyz,ray),dot(historyRow1.xyz,ray),dot(historyRow2.xyz,ray));
+        if (r.z < -1e-5)
+        {
+            float2 prior = .5 + r.xy/-r.z * float2(historyRow0.w,-historyRow1.w);
+            uint width,height; image.GetDimensions(width,height);
+            halfDelta += .5 * motionDepth.z * ObjectTravel(uv0,prior+travel,1.0/float2(width,height));
+        }
+    }
     float len = length(halfDelta);
     if (len <= 0.00025)
         return image.SampleLevel(imageSampler, uv0, 0.0);
@@ -313,6 +396,12 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
         float2 suv = uv0 + halfDelta * t;
         bool inBounds = (k == 0) || (suv.x >= 0.001 && suv.x <= 0.999 && suv.y >= 0.001 && suv.y <= 0.999);
         float w = inBounds ? (1.0 - 0.35 * abs(t)) : 0.0;
+        if (movement && translation.w > 0 && k != 0 && w > 0)
+        {
+            uint width,height; sceneDepth.GetDimensions(width,height);
+            float other = sceneDepth.Load(int3(min(uint2(saturate(suv)*float2(width,height)),uint2(width-1,height-1)),0));
+            if (abs(other-raw) > .25*max(abs(raw-motionDepth.x),1e-5)) w=0;
+        }
         sum += image.SampleLevel(imageSampler, suv, 0.0) * w;
         wSum += w;
     }
@@ -325,7 +414,7 @@ float4 SampleScene(float2 uv)
     float2 currentUv = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
     float4 color = SampleCurrentViewer(uv, currentUv);
     [branch]
-    if (historyRow2.w <= 0.0)
+    if (historyRow2.w <= 0.0 || motionDepth.z > 0.0 || (motionDepth.w > .5 && translation.w > 0.0))
         return color;
     float3 d = float3((2.0 * uv.x - 1.0) * frustum.x, (1.0 - 2.0 * uv.y) * frustum.y, -1.0);
     float3 r = float3(dot(historyRow0.xyz, d), dot(historyRow1.xyz, d), dot(historyRow2.xyz, d));
@@ -369,15 +458,19 @@ float4 SampleScene(float2 uv)
 }
 float4 SampleViewer(float2 uv)
 {
-    float4 scene = SampleScene(uv);
+    float2 outputUv = uv;
+    uv = outputUv * sceneViewport.xy + sceneViewport.zw;
+    bool insideScene = all(uv >= 0) && all(uv <= 1);
+    float4 scene = float4(0,0,0,1);
+    [branch] if (insideScene) scene = SampleScene(uv);
     if (overlays.z > 0) {
-        float2 p = (uv - 0.5) * float2(overlays.z, max(1.0,overlays.w)) + 0.5;
+        float2 p = (outputUv - 0.5) * float2(overlays.z, max(1.0,overlays.w)) + 0.5;
         if (all(p >= 0) && all(p <= 1)) {
             float4 hud = hudImage.SampleLevel(imageSampler, p, 0);
             scene.rgb = scene.rgb * (1 - hud.a) + hud.rgb;
         }
     }
-    if (planes[0].right.w <= 0) return scene;
+    if (!insideScene || planes[0].right.w <= 0) return scene;
     uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
     float3 view = float3((2*uv.x-1)*frustum.x, (1-2*uv.y)*frustum.y, -1);
@@ -457,9 +550,28 @@ float4 encode(Varying i) : SV_Target
 
     auto drawConstants = constants;
     if (!historySrv)
+    {
         drawConstants.historyRow2[3] = 0.0f;
+        drawConstants.motionDepth[2] = 0.0f;
+    }
+    if (!depthSrv) drawConstants.motionDepth[3] = 0.f;
     if (!reticleSrv) drawConstants.reticles[0].right[3] = 0;
-    if (!hudSrv) drawConstants.overlays[2] = 0;
+    drawConstants.overlays[2] = 0;
+    if (hudSrv)
+    {
+        // DXGI can stretch a square-ish game backbuffer to a widescreen client.
+        const float aspect = displayAspect > 0.f ? displayAspect : float(backbufferDesc.Width) / backbufferDesc.Height;
+        const float ratio = aspect / (16.f / 9.f);
+        drawConstants.overlays[2] = std::max(1.f, ratio);
+        drawConstants.overlays[3] = std::max(1.f, 1.f / ratio);
+        if (customViewport)
+        {
+            drawConstants.sceneViewport[0] = float(backbufferDesc.Width) / customViewport->Width;
+            drawConstants.sceneViewport[1] = float(backbufferDesc.Height) / customViewport->Height;
+            drawConstants.sceneViewport[2] = -customViewport->TopLeftX / customViewport->Width;
+            drawConstants.sceneViewport[3] = -customViewport->TopLeftY / customViewport->Height;
+        }
+    }
     g_context->UpdateSubresource(g_desktopViewerCb, 0, nullptr, &drawConstants, 0, 0);
 
     D3DStateBackup backup;
@@ -480,18 +592,21 @@ float4 encode(Varying i) : SV_Target
     ID3D11ShaderResourceView* savedOverlays[2]{};
     ID3D11ShaderResourceView* overlays[2]{reticleSrv, hudSrv};
     if (reticleSrv || hudSrv) g_context->PSGetShaderResources(2, 2, savedOverlays);
-    const bool useHistory = drawConstants.historyRow2[3] > 0.0f;
+    const bool useDepth = drawConstants.motionDepth[3] > 0.f;
+    ID3D11ShaderResourceView* previousDepth = nullptr;
+    if (useDepth) g_context->PSGetShaderResources(4, 1, &previousDepth);
+    const bool useHistory = drawConstants.historyRow2[3] > 0.0f || drawConstants.motionDepth[2] > 0.f;
     if (useHistory)
         g_context->PSGetShaderResources(1, 1, &savedHistorySrv);
 
-    const D3D11_VIEWPORT viewport = customViewport
+    const D3D11_VIEWPORT viewport = customViewport && !hudSrv
         ? D3D11_VIEWPORT{customViewport->TopLeftX, customViewport->TopLeftY,
                          customViewport->Width, customViewport->Height, 0.0f, 1.0f}
         : D3D11_VIEWPORT{0.0f, 0.0f,
                          static_cast<float>(backbufferDesc.Width),
                          static_cast<float>(backbufferDesc.Height), 0.0f, 1.0f};
     g_context->OMSetRenderTargets(1, &targetRtv, nullptr);
-    if (clearBlackOutsideViewport)
+    if (clearBlackOutsideViewport && !hudSrv)
     {
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         g_context->ClearRenderTargetView(targetRtv, black);
@@ -508,6 +623,7 @@ float4 encode(Varying i) : SV_Target
     g_context->GSSetShader(nullptr, nullptr, 0);
     g_context->PSSetShader(g_desktopViewerPs[conversion], nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, &g_desktopViewerCb);
+    if (useDepth) g_context->PSSetShaderResources(4, 1, &depthSrv);
     g_context->PSSetShaderResources(0, 1, &eyeSrv);
     if (useHistory)
         g_context->PSSetShaderResources(1, 1, &historySrv);
@@ -525,6 +641,11 @@ float4 encode(Varying i) : SV_Target
     backup.vs = nullptr;
     backup.ps = nullptr;
     backup.gs = nullptr;
+    if (useDepth)
+    {
+        g_context->PSSetShaderResources(4, 1, &previousDepth);
+        if (previousDepth) previousDepth->Release();
+    }
     backup.Restore(g_context);
     if (useHistory)
     {

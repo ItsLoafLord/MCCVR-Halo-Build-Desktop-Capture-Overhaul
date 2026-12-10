@@ -1,3 +1,4 @@
+#include "../common/reclaimer_voice_input.h"
 #include "../common/manual_weapon_input.h"
 #include "native_vr_actions.h"
 #include "seat_exit_witness.h"

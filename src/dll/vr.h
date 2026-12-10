@@ -1153,6 +1153,7 @@ struct VrPadState
     // of weapon handedness. These axes have already been removed from turn.
     bool thumbrestDpad = false;
     bool exclusiveInput = false;
+    bool voiceOwnsX = false; // X is serving Reclaimer voice chat in this XR sample
     bool dualWield = false; // the support trigger fires the other gun
     bool supportOnOneHandedGun = false; // vr_mapping::OneHandedGripOnGun
     float dpadX = 0.0f, dpadY = 0.0f;

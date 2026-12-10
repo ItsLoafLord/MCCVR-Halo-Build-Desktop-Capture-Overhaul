@@ -496,6 +496,55 @@ void TestMotionBlurShaderPath()
           "Side image boundaries keep valid clamped image color without black borders");
 }
 
+void TestTravelAndObjectBlur()
+{
+    using namespace vr_desktop_mirror;
+    constexpr UINT w=160, h=128;
+    constexpr auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    auto stereo=Texture(Descriptor(w,h,format,2));
+    auto target=Texture(Descriptor(w,h,format));
+    auto depth=Texture(Descriptor(w,h,DXGI_FORMAT_R32_FLOAT));
+    ComPtr<ID3D11ShaderResourceView> depthSrv;
+    Check(SUCCEEDED(g_device->CreateShaderResourceView(depth.Get(),nullptr,&depthSrv)), "viewer depth SRV");
+    std::vector<float> depths(w*h);
+    for (UINT y=0;y<h;++y)
+        std::fill_n(depths.data()+y*w,w,y<h/2?1.f:.01f);
+    g_context->UpdateSubresource(depth.Get(),0,nullptr,depths.data(),w*sizeof(float),0);
+    auto paint=[&](UINT edge,int64_t time) {
+        std::vector<uint32_t> colors(w*h);
+        for (UINT y=0;y<h;++y)
+            for (UINT x=0;x<w;++x)
+                colors[y*w+x]=((x>=edge&&x<edge+16)||x>=130)?0xffffffff:0xff000000;
+        g_context->UpdateSubresource(stereo.Get(),0,nullptr,colors.data(),w*4,0);
+        return CaptureDesktopViewerEyeSlice(stereo.Get(),0,format,time);
+    };
+    Check(paint(92,1000000000) && paint(80,1011111111), "two real eye samples");
+    auto render=[&](const ShaderConstants& c,ID3D11ShaderResourceView* d) {
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy,g_desktopMirrorEyeSrv,format,target.Get(),
+            Descriptor(w,h,format),c,nullptr,false,g_desktopMirrorHistorySrv,nullptr,nullptr,d), "viewer motion draw");
+        return Pixels(target.Get());
+    };
+    ShaderConstants c{};
+    const auto sharp=render(c,nullptr);
+    c.motionDepth[0]=0; c.motionDepth[1]=1; c.motionDepth[3]=1;
+    c.translation[0]=.18f; c.translation[3]=1;
+    c.motionProjection[0]=c.motionProjection[1]=1.f;
+    const auto moving=render(c,depthSrv.Get());
+    Check(!sharp.empty() && !moving.empty(),"read moving frame");
+    if(sharp.empty() || moving.empty()) return;
+    const auto nearPixel=40*w+78, farPixel=90*w+78;
+    Check((moving[nearPixel]&255)>(sharp[nearPixel]&255)+8 && moving[farPixel]==sharp[farPixel], "near objects streak more than distant ones on translation");
+    Check(render(c,nullptr)==sharp,"missing depth preserves image");
+    c={};
+    c.historyRow0[0]=c.historyRow1[1]=c.historyRow2[2]=1;
+    c.historyRow0[3]=c.historyRow1[3]=.5f;c.motionDepth[2]=1;
+    auto objects=render(c,nullptr);
+    Check(!objects.empty() && (objects[64*w+80]&255)<(sharp[64*w+80]&255) &&
+          objects[64*w+129]==sharp[64*w+129],"a moving edge blurs independently with a stationary camera");
+    c.historyRow2[3] = .4f;
+    Check(render(c,nullptr) == objects, "camera history cannot double-expose the object blur");
+}
+
 void TestComposedFrameMotionBlurShaderPath()
 {
     using namespace vr_desktop_mirror;
@@ -580,6 +629,19 @@ void TestIndependentOverlays()
               pixels[16*size+24]==(flags&1 ? 0xff0000ffu : background),
               "reticle stays on off-centre aim with HUD on or off");
     }
+
+    // The radar and visor can occupy the picture bars around a square eye.
+    // Backbuffer pixels may be stretched a second time by the game client.
+    const D3D11_VIEWPORT cropped{8,0,16,32,0,1};
+    for (float clientAspect : {1.f, 16.f/9.f}) {
+        Check(DrawDesktopViewer(g_desktopMirrorEyeCopy,g_desktopMirrorEyeSrv,desc.Format,
+            target.Get(),desc,c,&cropped,true,nullptr,nullptr,hudView.Get(),nullptr,clientAspect),
+            "camera crop with independent visor");
+        auto pixels=Pixels(target.Get());
+        Check(pixels.size()==size*size && pixels[16*size+1]==0xff00ff00 &&
+              pixels[size+1]==(clientAspect==1.f ? 0xff000000 : 0xff00ff00),
+              "the visor fits the displayed 16:9 frame across eye and window shapes");
+    }
 }
 void TestSixteenByNineViewportAndLetterbox()
 {
@@ -655,6 +717,7 @@ int main()
     TestFovZoomAndRotatedProjection();
     TestStateAndLifetime();
     TestMotionBlurShaderPath();
+    TestTravelAndObjectBlur();
     TestComposedFrameMotionBlurShaderPath();
     TestSixteenByNineViewportAndLetterbox();
     TestIndependentOverlays();

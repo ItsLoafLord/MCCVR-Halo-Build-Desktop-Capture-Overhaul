@@ -647,7 +647,7 @@ class DesktopHudDrawScope
 public:
     explicit DesktopHudDrawScope(ID3D11DeviceContext* ctx) {
         if (hud_visibility::drawSource==hud_visibility::DrawSource::None ||
-            !(g_config.visor_hud_customize || (g_config.desktop_mirror && g_config.desktop_capture_hud)) ||
+            !(g_config.visor_hud_customize || g_config.desktop_mirror) ||
             !g_origOMSetRenderTargets || !g_origRSSetViewports || !g_origRSSetScissorRects || !VR_IsEyeRasterActive(ctx)) return;
         ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         ID3D11DepthStencilView* depth=nullptr;
@@ -716,8 +716,12 @@ public:
             const float scale = halo3_presentation::CaptureScale(group_, border_,
                 g_config.desktop_capture_hud_scale, g_config.desktop_capture_hud_region_scale,
                 g_config.desktop_capture_visor_scale);
-            ApplyLayout(recording_, halo3_presentation::Layout(
-                group_, float(width_), float(height_), true, scale, 0, 0));
+            // Unassigned native art shares the recording canvas, including custom
+            // visors that the player has never marked in the artwork picker.
+            const auto layout = group_ < 0 && vp_.Width > 0 && vp_.Height > 0
+                ? halo3_presentation::RecordingVisor(vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, scale)
+                : halo3_presentation::Layout(group_, float(width_), float(height_), true, scale, 0, 0);
+            ApplyLayout(recording_, layout);
             draw();
         }
     }

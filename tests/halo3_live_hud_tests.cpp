@@ -30,7 +30,7 @@ int main() {
     using halo3_presentation::anchors;
     const float regionSizes[]{100, 125, 100, 100, 200};
     assert(std::fabs(CaptureScale(-1, false, 200, regionSizes, 100) - 2.0f) < .001f);
-    assert(std::fabs(CaptureScale(-1, true, 200, regionSizes, 75) - 1.5f) < .001f);
+    assert(std::fabs(CaptureScale(-1, true, 300, regionSizes, 75) - .75f) < .001f);
     assert(std::fabs(CaptureScale(1, false, 200, regionSizes, 75) - 2.5f) < .001f);
     assert(CaptureScale(4, false, 200, regionSizes, 75) == 3.0f);
     assert(Group(10)==4 && Group(11)==4 && Group(29)==4 && Group(30)==4);
@@ -38,6 +38,10 @@ int main() {
     assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));
     assert(std::fabs(ZoomTime(32,25,80)-.08f)<1e-6f);
     for (auto dims : {std::pair<int,int>{3816,2752}, {2544,1836}}) {
+        const auto fit = halo3_presentation::RecordingVisor(53, 91, float(dims.first), float(dims.second), 1);
+        assert(std::fabs(53 * fit.sx + fit.dx) < .001f && std::fabs(91 * fit.sy + fit.dy) < .001f);
+        assert(std::fabs((53 + dims.first) * fit.sx + fit.dx - 1920) < .001f);
+        assert(std::fabs((91 + dims.second) * fit.sy + fit.dy - 1080) < .001f);
         for (int i=0;i<5;++i) {
             const auto anchor=anchors[i];
             auto canvas=Layout(i,float(dims.first),float(dims.second),true,1,0,0);

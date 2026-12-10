@@ -60,6 +60,7 @@ struct ThreadState {
     bool direct{}, converted{};
     uint64_t advances{};   // every advance of the records, by the converter or by a consumer pass (never reset)
     native_action_button::Record records[vr_mapping::Count]{};
+    native_action_button::Record voiceSwitchReleased{};
     native_action_button::Record secondaryReleased[3]{};
     ExtraRecords extra;
     void Reset(uint32_t next) noexcept {
@@ -231,6 +232,16 @@ void* ReadOwned(void* state,unsigned action,void* native,uintptr_t caller) noexc
         unsigned controller=0;
         if(!ReadController(runtime.state,controller)){runtime.faulted=true;return native;}
         if(controller==0) NoteConsumerRead(caller-runtime.base-consumerBegin,action);
+        if (controller == 0 && g_hostIsProjectReclaimer &&
+            action == native_action_button::ConsumerAction(title, vr_mapping::SwitchWeapon) &&
+            reclaimer_voice::OwnsSwitch(now))
+        {
+            uint8_t frames = 0;
+            if (native && ReadFrames(native, frames) && frames)
+                reclaimer_voice::blockedPressReads.fetch_add(1, std::memory_order_relaxed);
+            local.voiceSwitchReleased.Reset(title, action);
+            return local.voiceSwitchReleased.bytes.data();
+        }
         if(controller!=0 ||
             local.generation!=runtime.generation || !local.converted ||
             !Fresh(local.converterAt,now)||!Fresh(local.publishedAt,now)||!publication.stamp.load(std::memory_order_acquire)||

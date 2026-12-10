@@ -1,3 +1,4 @@
+#include "../common/reclaimer_voice_input.h"
 #include "../common/manual_weapon_input.h"
 #include <windows.h>
 #include <Xinput.h>
@@ -300,7 +301,7 @@ std::atomic<uint32_t> g_menuPressSerial{0};
     }
 
     bool StepHeadKey(HeadKeyGesture& gesture, WORD& sentKey, bool enabled, int key, const char* name, bool padValid,
-                     bool down, int hand = 0, bool mouth = false)
+                     bool down, int hand = 0, bool isVoice = false)
     {
         bool allowed = padValid && g_hostOwnsRenderSize && enabled && !Menu_IsOpen();
         if (allowed)
@@ -312,8 +313,11 @@ std::atomic<uint32_t> g_menuPressSerial{0};
         }
         bool atHead = false;
         if (allowed && down && !gesture.talking)
-            atHead = ControllerAtHead(hand, mouth);
-        const HeadKeyGesture::Key step = gesture.Step(atHead, down, allowed, GetTickCount64());
+            atHead = ControllerAtHead(hand, isVoice && g_config.reclaimer_mouth_talk);
+        const auto now = GetTickCount64();
+        const HeadKeyGesture::Key step = gesture.Step(atHead, down, allowed, now);
+        if (isVoice && (gesture.talking || step == HeadKeyGesture::Key::Release))
+            reclaimer_voice::TalkKeySample(now, gesture.talking);
         if (step != HeadKeyGesture::Key::None)
         {
             const bool press = step == HeadKeyGesture::Key::Press;
@@ -2008,8 +2012,11 @@ void Input_StepHeadKeys(VrPadState& pad)
     static HeadKeyGesture talkGesture, scoreboardGesture;
     static WORD talkKey = 0, scoreboardKey = 0;
     if (StepHeadKey(talkGesture, talkKey, true, g_config.reclaimer_talk_key, "talk",
-                    pad.valid, pad.valid && rawX, 0, g_config.reclaimer_mouth_talk))
+                    pad.valid, pad.valid && rawX, 0, true))
+    {
         pad.x = false;
+        pad.voiceOwnsX = true;
+    }
     // Y + B stays the pause.
     static HeadYChord headY;
     const bool yDown = pad.valid && rawY;
@@ -2051,6 +2058,8 @@ void Input_ReportGamePolls()
     if (!g_hostIsProjectReclaimer || now - lastMs < 10000)
         return;
     lastMs = now;
+    const auto switches = reclaimer_voice::blockedPressReads.exchange(0, std::memory_order_relaxed);
+    if (switches) LOG("Reclaimer voice: blocked %u held weapon-switch reads during voice input", switches);
     const uint32_t polls = g_gamePolls[0].exchange(0, std::memory_order_relaxed);
     const uint32_t carried = g_gamePolls[1].exchange(0, std::memory_order_relaxed);
     const uint32_t others = g_gamePolls[2].exchange(0, std::memory_order_relaxed);
