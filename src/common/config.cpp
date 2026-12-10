@@ -1100,6 +1100,14 @@ void Config_ApplyWeaponProfile(uint64_t identity)
         g_weaponProfiles.push_back({title,identity});
         found=std::prev(g_weaponProfiles.end());
     }
+    if (title == 0) // Halo 3 title profile, also used by Project Reclaimer.
+    {
+        const auto* defaults = std::find_if(std::begin(kHalo3DefaultWeaponPositions),
+            std::end(kHalo3DefaultWeaponPositions), [identity](const auto& row) { return row.identity == identity; });
+        if (defaults != std::end(kHalo3DefaultWeaponPositions))
+            for (size_t i = 0; i < std::size(kDefaultWeaponPositionFields); ++i)
+                g_config.*kDefaultWeaponPositionFields[i] = defaults->offsets[i];
+    }
     g_activeWeaponProfile=static_cast<int>(found-g_weaponProfiles.begin());
     for(size_t i=0;i<kWeaponAlignmentFieldCount;++i)
         if(found->set[i]) g_config.*kWeaponAlignmentFields[i].live=found->values[i];

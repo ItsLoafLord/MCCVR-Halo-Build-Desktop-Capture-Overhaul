@@ -32,6 +32,39 @@ constexpr WeaponAlignmentField kWeaponAlignmentFields[]{
     {"muzzle_height_m",&Config::muzzle_height_m,-.3f,.3f},
 };
 constexpr size_t kWeaponAlignmentFieldCount=std::size(kWeaponAlignmentFields);
+constexpr float Config::*kDefaultWeaponPositionFields[]{
+    &Config::gun_forward_m,
+    &Config::gun_right_m,
+    &Config::gun_up_m,
+    &Config::left_gun_forward_m,
+    &Config::left_gun_right_m,
+    &Config::left_gun_up_m,
+    &Config::left_hand_forward_m,
+};
+constexpr struct DefaultWeaponPosition
+{
+    uint64_t identity;
+    float offsets[std::size(kDefaultWeaponPositionFields)];
+} kHalo3DefaultWeaponPositions[]{
+    {0x10190A19ull, {0.14f, -0.08f, 0.06f, -0.16f, 0.04f, 0.00f, 0.00f}}, // needler
+    {0x12081802ull, {-0.06f, -0.09f, 0.08f, -0.16f, 0.04f, 0.00f, 0.00f}}, // sniper rifle
+    {0x13120D11ull, {-0.07f, -0.04f, 0.04f, -0.16f, 0.04f, 0.00f, 0.00f}}, // assault rifle
+    {0x14131A0Bull, {0.14f, -0.28f, -0.17f, -0.16f, 0.04f, 0.00f, 0.00f}}, // sentinel gun
+    {0x141B1915ull, {0.14f, -0.09f, 0.06f, -0.16f, 0.04f, 0.00f, 0.00f}}, // flak cannon
+    {0x150A000Cull, {0.02f, -0.06f, 0.03f, -0.16f, 0.04f, 0.00f, 0.00f}}, // plasma pistol
+    {0x15130F16ull, {-0.08f, -0.08f, 0.07f, -0.16f, 0.04f, 0.00f, 0.00f}}, // spike rifle
+    {0x151A0912ull, {0.05f, -0.12f, 0.09f, -0.16f, 0.04f, 0.01f, 0.00f}}, // rocket launcher
+    {0x16120C11ull, {0.14f, -0.13f, 0.18f, -0.16f, 0.04f, 0.00f, 0.00f}}, // plasma rifle
+    {0x161A180Bull, {0.14f, -0.05f, 0.06f, -0.16f, 0.04f, 0.00f, 0.00f}}, // gravity hammer
+    {0x170C0C09ull, {0.14f, -0.08f, -0.03f, -0.16f, 0.04f, 0.00f, 0.00f}}, // excavator
+    {0x17141007ull, {0.14f, -0.12f, -0.08f, -0.16f, 0.04f, 0.00f, 0.00f}}, // brute shot
+    {0x171C0B10ull, {0.14f, -0.06f, 0.10f, -0.16f, 0.04f, 0.00f, 0.00f}}, // smg
+    {0x1A100F1Eull, {0.14f, -0.01f, 0.05f, -0.16f, 0.04f, 0.00f, 0.00f}}, // automag
+    {0x1C080C11ull, {0.14f, -0.19f, 0.02f, -0.16f, 0.04f, 0.00f, 0.00f}}, // energy blade
+    {0x1E1D0514ull, {-0.07f, -0.08f, 0.01f, -0.16f, 0.04f, 0.00f, 0.00f}}, // shotgun
+    {0x1F0D1510ull, {-0.18f, -0.09f, 0.13f, -0.16f, 0.04f, 0.00f, 0.00f}}, // beam rifle
+};
+
 struct WeaponAlignmentProfile
 {
     int title{};

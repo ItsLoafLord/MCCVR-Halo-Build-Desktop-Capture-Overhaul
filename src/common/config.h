@@ -2074,7 +2074,7 @@ struct Config
     // halomccvr.cfg as halo3_/odst_/reach_/halo4_/halo2a_/halo2c_ keys.
     TitleTunables base_tunables{};
     TitleTunables title_profiles[kTitleProfileCount]{};
-    bool per_gun_alignment = false;
+    bool per_gun_alignment = true;
 };
 
 inline bool VirtualStockUsesPlusMode(const Config& config) noexcept

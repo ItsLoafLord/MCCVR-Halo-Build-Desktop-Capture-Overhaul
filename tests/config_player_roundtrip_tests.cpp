@@ -325,6 +325,24 @@ int main()
     }
     Config_ApplyTitleProfile(-1);DeleteFileW(path);
 
+    ConfigLoad(path);
+    Config_ApplyTitleProfile(0);
+    Check(g_config.per_gun_alignment, "stock configs enable per-gun alignment");
+    const float sharedForward = g_config.gun_forward_m;
+    constexpr uint64_t assaultRifle = 0x13120D11ull;
+    Config_ApplyWeaponProfile(assaultRifle);
+    Check(g_config.gun_forward_m == -.07f && g_config.gun_right_m == -.04f &&
+          g_config.gun_up_m == .04f, "Halo 3 assault rifle loads its default position");
+    g_config.gun_forward_m = -.05f;
+    ConfigSave();
+    ConfigLoad(path);
+    Config_ApplyTitleProfile(0);
+    Config_ApplyWeaponProfile(assaultRifle);
+    Check(g_config.gun_forward_m == -.05f, "saved position takes precedence over the default");
+    Config_ApplyWeaponProfile(0);
+    Check(g_config.gun_forward_m == sharedForward, "unequipping restores the title position");
+    DeleteFileW(path);
+
     if (failures)
         std::printf("%d check(s) failed\n", failures);
     else
