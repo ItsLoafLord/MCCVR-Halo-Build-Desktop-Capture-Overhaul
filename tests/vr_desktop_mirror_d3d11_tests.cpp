@@ -555,6 +555,16 @@ void TestTravelAndObjectBlur()
     Check(moving[weaponPixel]!=sharp[weaponPixel] && protectedArm[weaponPixel]!=sharp[weaponPixel] &&
           render(c,depthSrv.Get())[weaponPixel]==sharp[weaponPixel],
           "full-strength strafe preserves the held weapon at the edge");
+    // Move the box edge across one scene sample. The rim must retain
+    // some blur instead of revealing the outline of a sharp rectangle.
+    box[2][2]=1000;box[2][3]=-1000;
+    const float rayY=1.f-2.f*19.5f/h;
+    box[1][3]=.96f-10.f*rayY;
+    const auto featherPixel=render(c,depthSrv.Get())[weaponPixel]&255;
+    Check(featherPixel>(sharp[weaponPixel]&255) && featherPixel<(moving[weaponPixel]&255),
+          "the weapon box feathers between sharp geometry and moving background");
+    box[1][3]=-7;
+    box[2][2]=10;box[2][3]=-10;
     c.blurParams[0]=1;c.blurRow0[2]=.08f;
     auto turning=render(c,depthSrv.Get());
     Check(turning[nearPixel]!=sharp[nearPixel], "turning can still blur the arm");

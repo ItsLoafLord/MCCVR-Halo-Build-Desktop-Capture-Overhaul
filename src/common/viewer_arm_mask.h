@@ -84,8 +84,8 @@ inline Mask Project(const Frame& frame, const dlss::CameraSample& camera, const 
         auto* segments = mask.segments + i * 3;
         if (arm.showSleeve)
         {
-            ProjectSegment(arm.shoulder, arm.elbow, .095f * scale, camera, segments[0]);
-            ProjectSegment(arm.elbow, arm.wrist, .078f * scale, camera, segments[1]);
+            ProjectSegment(arm.shoulder, arm.elbow, .082f * scale, camera, segments[0]);
+            ProjectSegment(arm.elbow, arm.wrist, .070f * scale, camera, segments[1]);
         }
         Point palm = arm.wrist;
         float direction[3]{};
@@ -95,7 +95,7 @@ inline Mask Project(const Frame& frame, const dlss::CameraSample& camera, const 
         if (length > .001f)
             for (int axis = 0; axis < 3; ++axis)
                 palm.xyz[axis] += .115f * scale * direction[axis] / length;
-        ProjectSegment(arm.wrist, palm, .10f * scale, camera, segments[2]);
+        ProjectSegment(arm.wrist, palm, .076f * scale, camera, segments[2]);
     }
 
     // For an eye ray at distance t the model-box coordinates are
@@ -113,7 +113,7 @@ inline Mask Project(const Frame& frame, const dlss::CameraSample& camera, const 
             for (int k=0;k<3;++k) edge[k]=source->weapon[size_t{1}<<axis].xyz[k]-source->weapon[0].xyz[k];
             const float length=std::sqrt(dlss::Dot(edge,edge));
             if (!(length>0) || !std::isfinite(length)) {valid=false;break;}
-            const float divisor=length*(length*.5f+.025f*scale);
+            const float divisor=length*(length*.5f+.006f*scale);
             auto& row=rows[axis];
             row[0]=dlss::Dot(edge,camera.right)/divisor;
             row[1]=dlss::Dot(edge,camera.up)/divisor;

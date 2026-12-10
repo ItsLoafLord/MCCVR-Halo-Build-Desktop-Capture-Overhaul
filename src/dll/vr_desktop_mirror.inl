@@ -362,25 +362,36 @@ float2 ObjectTravel(float2 uv, float2 prior, float2 pixel)
     return best < .045 && best < baseError*.55 ? offset : 0;
 }
 
-bool FirstPersonForeground(float2 uv)
+// Coverage goes to zero at the proxy's silhouette. A hard Boolean
+// cutoff made motion blur reveal the entire weapon box against the scenery.
+float FirstPersonCoverage(float2 uv)
 {
-    if (armUvToTangent.x <= 0) return false;
-    float2 p=uv*armUvToTangent.xy+armUvToTangent.zw;
+    if (armUvToTangent.x <= 0) return 0;
+    float2 p = uv*armUvToTangent.xy+armUvToTangent.zw;
+    float3 ray = float3(p,1);
+    float coverage = 0;
     [unroll] for (int slot=0;slot<2;++slot) {
         if (!any(weaponBox[slot*3].xyz)) continue;
         float entry=0, exitT=1e8;
+        float3 direction, origin;
         [unroll] for (int a=0;a<3;++a) {
             float4 row=weaponBox[slot*3+a];
-            float d=dot(float3(p,1),row.xyz);
+            float d=dot(ray,row.xyz);
+            direction[a]=d;
+            origin[a]=row.w;
             if (abs(d)<1e-7) { if(abs(row.w)>1) exitT=-1; }
             else {
                 float2 t=(float2(-1,1)-row.w)/d;
                 entry=max(entry,min(t.x,t.y));exitT=min(exitT,max(t.x,t.y));
             }
         }
-        if (entry<=exitT) return true;
+        if (entry<=exitT) {
+            float3 local=abs(direction*(.5*(entry+exitT))+origin);
+            float inset=1-max(local.x,max(local.y,local.z));
+            coverage=max(coverage,smoothstep(0,.12,inset));
+        }
     }
-    if (any(p<armBounds.xy) || any(p>armBounds.zw)) return false;
+    if (coverage>=1 || any(p<armBounds.xy) || any(p>armBounds.zw)) return coverage;
     [loop] for (int i=0;i<6;++i) {
         ArmSegment seg=arms[i];
         if (seg.a.w<=0 || seg.b.w<=0) continue;
@@ -388,9 +399,10 @@ bool FirstPersonForeground(float2 uv)
         float t=saturate(dot(p-seg.a.xy,edge)/max(dot(edge,edge),1e-8));
         float2 delta=p-(seg.a.xy+t*edge);
         float radius=lerp(seg.a.w,seg.b.w,t);
-        if (dot(delta,delta)<=radius*radius) return true;
+        float relativeDistance=dot(delta,delta)/(radius*radius);
+        coverage=max(coverage,1-smoothstep(.78,1,relativeDistance));
     }
-    return false;
+    return coverage;
 }
 
 float HaloPeripheralWeight(float2 sceneUv)
@@ -427,9 +439,9 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0, float2 sceneUv)
         if (abs(raw-motionDepth.x)>1e-7) z=motionDepth.y/(raw-motionDepth.x);
         travel = Travel(uv0,raw);
     }
-    bool onArm = FirstPersonForeground(uv0);
-    float radial=0;
-    if (!onArm && (movement || motionDepth.z>0)) radial=HaloPeripheralWeight(sceneUv);
+    float radial = 0;
+    if (movement || motionDepth.z>0)
+        radial = (1-FirstPersonCoverage(uv0))*HaloPeripheralWeight(sceneUv);
     bool sceneMotion = false;
     if (radial>0 && historyRow0.w>0 && historyRow1.w>0) {
         float3 ray=float3((uv.x*2-1)*frustum.x,(1-uv.y*2)*frustum.y,-1);
@@ -502,7 +514,7 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0, float2 sceneUv)
                 float other=sceneDepth.Load(int3(min(uint2(saturate(suv)*float2(width,height)),uint2(width-1,height-1)),0));
                 if (abs(other-raw)>.25*max(abs(raw-motionDepth.x),1e-5)) w=0;
             }
-            if (w>0 && FirstPersonForeground(suv)) w=0;
+            if (w>0) w *= 1-FirstPersonCoverage(suv);
         }
         sum += image.SampleLevel(imageSampler, suv, 0.0) * w;
         wSum += w;
