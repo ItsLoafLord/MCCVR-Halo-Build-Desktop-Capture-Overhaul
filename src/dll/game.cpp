@@ -9112,17 +9112,17 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     }
 
 #include "halo3_sword_swing.inl"
-    halo_ce::Snapshot<viewer_arms::Frame> g_viewerArms[2];
+    halo_ce::Snapshot<viewer_arms::Frame> g_viewerArms[2][2];
 
     void CaptureViewerArms(GameTitle title, const FpInterpolationContext& context,
                            const BoneMatrix& root, bool showSleeves)
     {
         if (!g_config.desktop_mirror ||
-            (g_config.desktop_mirror_movement_blur <= 0 && g_config.desktop_mirror_object_blur <= 0) ||
-            !context.valid || context.player != 0 || context.slot != 0 || context.count <= 0 ||
+            (!g_config.desktop_mirror_halo_blur || g_config.desktop_mirror_halo_blur_strength <= 0) ||
+            !context.valid || context.player != 0 || context.slot < 0 || context.slot > 1 || context.count <= 0 ||
             context.count > 64 || g_scopeRenderActive.load(std::memory_order_relaxed)) return;
         const int eye = g_stereoEye.load(std::memory_order_relaxed);
-        if (eye < 0 || eye > 1 || eye != std::clamp(g_config.desktop_mirror_eye, 0, 1)) return;
+        if (eye < 0 || eye > 1 || (!g_config.mono_rendering && eye != std::clamp(g_config.desktop_mirror_eye, 0, 1))) return;
         viewer_arms::Frame frame{};
         frame.title = title;
         frame.generation = context.generation;
@@ -9149,8 +9149,20 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             if (!elbow) arm.elbow = arm.wrist;
             arm.showSleeve = showSleeves && elbow && point(i ? context.shoulder : context.lShoulder, arm.shoulder);
         }
+        float bounds[kLegacyCollisionWeaponSamples][3]{};
+        uint64_t shape=0;
+        if (LegacyBuildMappedWeaponBounds(title,context,root,g_fpPaletteScratch,bounds,shape)) {
+            frame.weaponValid=true;
+            for (int i=0;i<8;++i) std::copy_n(bounds[i],3,frame.weapon[i].xyz);
+        } else {
+            // Several mesh submissions share a slot. Keep the one that carried
+            // the verified weapon remap when later body-only draws arrive.
+            viewer_arms::Frame previous{};
+            if (g_viewerArms[eye][context.slot].Read(previous) && previous.serial==frame.serial &&
+                previous.generation==frame.generation && previous.title==title && previous.weaponValid) return;
+        }
         if (frame.arms[0].valid || frame.arms[1].valid)
-            g_viewerArms[eye].Publish(frame);
+            g_viewerArms[eye][context.slot].Publish(frame);
     }
 
     void __fastcall FpVisiblePaletteHook(uint16_t tag, const BoneMatrix* root,
@@ -30732,7 +30744,8 @@ static constexpr bool kOdstMappedFpEnabled = false;
         LegacyWorldCollisionFeature* feature=LegacyCollisionForTitle(title);
         if(!feature || !generation || feature->generation!=generation)
             return false;
-        if (!g_config.world_collision && !Sight_PhysicalMelee()) return false;
+        if (!g_config.world_collision && !Sight_PhysicalMelee() &&
+            !(g_config.desktop_mirror && g_config.desktop_mirror_halo_blur && g_config.desktop_mirror_halo_blur_strength>0.f)) return false;
         // Observe the body even when its checksum is unfamiliar. A validated
         // native model remap can authorize an uncatalogued held model.
         const bool mappedWeapon=feature->runtimeBoundsProven.load(std::memory_order_acquire) &&
@@ -55478,9 +55491,9 @@ bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
     return false;
 }
 
-bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int eye,viewer_arms::Frame& frame) noexcept
+bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int eye,int slot,viewer_arms::Frame& frame) noexcept
 {
-    return eye>=0 && eye<2 && serial && g_viewerArms[eye].Read(frame) && frame.serial==serial &&
+    return eye>=0 && eye<2 && slot>=0 && slot<2 && serial && g_viewerArms[eye][slot].Read(frame) && frame.serial==serial &&
         frame.title==title && frame.generation==generation;
 }
 

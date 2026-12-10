@@ -534,7 +534,7 @@ void TestTravelAndObjectBlur()
     const auto moving=render(c,depthSrv.Get());
     Check(!sharp.empty() && !moving.empty(),"read moving frame");
     if(sharp.empty() || moving.empty()) return;
-    const auto nearPixel=40*w+78, farPixel=90*w+78;
+    const auto nearPixel=40*w+79, farPixel=90*w+79;
     Check((moving[nearPixel]&255)>(sharp[nearPixel]&255)+8 && moving[farPixel]==sharp[farPixel], "near objects streak more than distant ones on translation");
     // Same moving scene edge, first on the local arm, then outside its silhouette.
     c.foreground.uvToTangent[0]=2;c.foreground.uvToTangent[1]=-2;
@@ -546,9 +546,19 @@ void TestTravelAndObjectBlur()
     c.foreground.bounds[2]=.12f;c.foreground.bounds[3]=.44f;
     auto protectedArm=render(c,depthSrv.Get());
     Check(protectedArm[nearPixel]==sharp[nearPixel], "walking leaves the tracked arm sharp");
+    // A weapon lies in the periphery, outside the arm capsule. Give its
+    // oriented model box a face on the same high-contrast test edge.
+    auto& box=c.foreground.weaponBox[0];
+    box[0][0]=10;box[1][1]=10;box[1][3]=-7;
+    box[2][2]=10;box[2][3]=-10;
+    const auto weaponPixel=19*w+79;
+    Check(moving[weaponPixel]!=sharp[weaponPixel] && protectedArm[weaponPixel]!=sharp[weaponPixel] &&
+          render(c,depthSrv.Get())[weaponPixel]==sharp[weaponPixel],
+          "full-strength strafe preserves the held weapon at the edge");
     c.blurParams[0]=1;c.blurRow0[2]=.08f;
     auto turning=render(c,depthSrv.Get());
     Check(turning[nearPixel]!=sharp[nearPixel], "turning can still blur the arm");
+    Check(turning[weaponPixel]!=sharp[weaponPixel],"camera turns may blur the weapon in the periphery");
     c.blurParams[0] = 0;
     c.motionDepth[2] = 1;
     Check(render(c,depthSrv.Get())[nearPixel] == sharp[nearPixel],
@@ -557,7 +567,8 @@ void TestTravelAndObjectBlur()
     // An object travels alongside the camera: the eye sees a stationary edge.
     // Its +12px residual cancels the -12px parallax at equal shutter strengths.
     Check(paint(80,1022222222), "third real sample retains the stationary object edge");
-    const auto vehicleEdge = 52*w+80; // below the local arm, still at near depth
+    std::memset(c.foreground.weaponBox,0,sizeof(c.foreground.weaponBox));
+    const auto vehicleEdge = 18*w+80; // away from the local arm, still at near depth
     c.translation[0] = -.15f;
     c.translation[3] = 1;
     c.motionDepth[2] = 0;
@@ -583,8 +594,16 @@ void TestTravelAndObjectBlur()
     c.historyRow0[0]=c.historyRow1[1]=c.historyRow2[2]=1;
     c.historyRow0[3]=c.historyRow1[3]=.5f;c.motionDepth[2]=1;
     auto objects=render(c,nullptr);
-    Check(!objects.empty() && (objects[64*w+80]&255)<(sharp[64*w+80]&255) &&
-          objects[64*w+129]==sharp[64*w+129],"a moving edge blurs independently with a stationary camera");
+    Check(!objects.empty() && (objects[18*w+80]&255)<(sharp[18*w+80]&255) && objects[64*w+80]==sharp[64*w+80] &&
+          objects[64*w+129]==sharp[64*w+129],"a moving object blurs in the periphery and stays sharp at the reticle");
+    // The same world turn contributes once when both boxes see it. The
+    // narrow protected centre still receives the original camera effect.
+    c.motionDepth[2]=0; c.blurParams[0]=1; c.blurRow0[2]=.15f;
+    const auto cameraOnly=render(c,nullptr);
+    c.historyRow0[2]=.08f; c.motionDepth[2]=1;
+    Check(render(c,nullptr)[64*w+80]==cameraOnly[64*w+80],
+          "Halo-style centre contributes zero over camera turn blur");
+    c.historyRow0[2]=0;c.blurParams[0]=0;
     c.historyRow2[3] = .4f;
     Check(render(c,nullptr) == objects, "camera history cannot double-expose the object blur");
 }
@@ -621,7 +640,7 @@ void TestComposedFrameMotionBlurShaderPath()
             StepDesktopViewer(smoother, time, 1, {}, kPi / 4.0f, std::atan(0.5f), width, height,
                               params, constants, frustum, g_desktopMirrorHistoryTimeNs);
     };
-    Check(captureAndStep(32, first) && captureAndStep(80, second) && constants.historyRow2[3] > 0.0f,
+    Check(captureAndStep(32, first) && captureAndStep(80, second) && constants.historyRow2[3] == 0.0f,
           "Capture two complete composed frames for motion blur");
 
     // The additional shader texture slot must be restored to the game.
@@ -638,11 +657,8 @@ void TestComposedFrameMotionBlurShaderPath()
 
     const auto px = Pixels(target.Get());
     const auto redAt = [&](UINT x) { return px[(height / 2) * width + x] & 255u; };
-    Check(redAt(80) + 20 < redAt(88) && redAt(80) > 70,
-          "A moving foreground edge receives directional blur with the headset still");
-    Check(redAt(40) >= 80 && redAt(40) <= 100 && redAt(88) >= 155 && redAt(88) <= 175 &&
-              redAt(64) == 255 && redAt(12) == 0,
-          "Moving foreground gets a short exposure without changing stationary world pixels");
+    Check(redAt(80)==255 && redAt(88)==255 && redAt(40)==0 && redAt(64)==255,
+          "camera-turn blur cannot smear the arms or leave an old silhouette during a pure strafe");
 }
 
 void TestIndependentOverlays()

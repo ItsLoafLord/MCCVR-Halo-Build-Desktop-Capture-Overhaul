@@ -4401,29 +4401,21 @@ namespace
                                   "exact resolution. During VR gameplay, the processed view goes to that window "
                                   "while it is available. Select it with OBS Window Capture. Live.");
         }
-        changed |= ImGui::Checkbox("Motion blur (viewer only)", &g_config.desktop_mirror_motion_blur);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Blurs camera turns and motion in the finished desktop image, including VR arms and weapons.\n"
-                              "The effect is applied only to the desktop viewer. Live.");
-        ImGui::BeginDisabled(!g_config.desktop_mirror_motion_blur);
-        {
-            float blurPct = g_config.desktop_mirror_motion_blur_strength * 100.0f;
-            if (vr_menu::SliderFloat("Motion blur strength", &blurPct, 0.0f, 100.0f, "%.0f%%"))
-            {
-                g_config.desktop_mirror_motion_blur_strength = std::clamp(
-                    blurPct * 0.01f,
-                    vr_desktop_mirror::kMotionBlurMin,
-                    vr_desktop_mirror::kMotionBlurMax);
-                changed = true;
+        const auto blurControl = [&](const char* name,bool& enabled,const char* slider,float& strength) {
+            changed |= ImGui::Checkbox(name,&enabled);
+            ImGui::BeginDisabled(!enabled);
+            float percent=strength*100.f;
+            if (vr_menu::SliderFloat(slider,&percent,0.f,100.f,"%.0f%%")) {
+                strength=percent*.01f;
+                changed=true;
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Adjusts shutter-blur intensity for the desktop viewer only (0% to 100%). "
-                                  "Zero effect on headset rendering. Live.");
-        }
-        ImGui::EndDisabled();
-        changed |= vr_menu::SliderFloat("Movement blur (viewer only)", &g_config.desktop_mirror_movement_blur, 0.f, 1.f, "%.2f");
-        changed |= vr_menu::SliderFloat("Moving object blur (viewer only)", &g_config.desktop_mirror_object_blur, 0.f, 1.f, "%.2f");
-        ImGui::TextWrapped("Movement blur follows your travel. Moving object blur follows a vehicle or prop moving through the scene. Both strengths can be used together. Tracked arms keep camera-turn blur.");
+            ImGui::EndDisabled();
+        };
+        blurControl("Camera Turn Blur",g_config.desktop_mirror_motion_blur,"Camera turn strength",
+                    g_config.desktop_mirror_motion_blur_strength);
+        blurControl("Halo-Style Motion Blur",g_config.desktop_mirror_halo_blur,"Halo-style strength",
+                    g_config.desktop_mirror_halo_blur_strength);
+        ImGui::TextWrapped("Camera turns can blur the whole view. Halo-style blur follows scene motion toward the edges and keeps your reticle, arms and weapon clear.");
         {
             unsigned specW = 0, specH = 0;
             const bool hasSpec = VR_GetDesktopSpectatorOutputSize(specW, specH);

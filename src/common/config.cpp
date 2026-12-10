@@ -1130,6 +1130,8 @@ void ConfigLoad(const wchar_t* path)
         ConfigSave();
         return;
     }
+    float legacyViewerBlur = 0.f;
+    bool loadedHaloSwitch = false, loadedHaloStrength = false;
     bool captureMarksLoaded = false;
     bool legacyReclaimerDlssQuality = false;
     bool loadedReclaimerDlssUpscaler = false;
@@ -2227,16 +2229,18 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.desktop_mirror_motion_blur);
             continue;
         }
-        if (!strcmp(key, "desktop_mirror_movement_blur"))
-        {
-            if (ParseFloatSetting(key, val, g_config.desktop_mirror_movement_blur))
-                g_config.desktop_mirror_movement_blur = std::clamp(g_config.desktop_mirror_movement_blur, 0.f, 1.f);
+        if (!strcmp(key, "desktop_mirror_movement_blur") || !strcmp(key, "desktop_mirror_object_blur")) {
+            float value=0.f;
+            if (ParseFloatSetting(key,val,value)) legacyViewerBlur=std::max(legacyViewerBlur,std::clamp(value,0.f,1.f));
             continue;
         }
-        if (!strcmp(key, "desktop_mirror_object_blur"))
-        {
-            if (ParseFloatSetting(key, val, g_config.desktop_mirror_object_blur))
-                g_config.desktop_mirror_object_blur = std::clamp(g_config.desktop_mirror_object_blur, 0.f, 1.f);
+        if (!strcmp(key,"desktop_mirror_halo_blur")) {
+            loadedHaloSwitch=ParseBoolSetting(key,val,g_config.desktop_mirror_halo_blur);
+            continue;
+        }
+        if (!strcmp(key,"desktop_mirror_halo_blur_strength")) {
+            loadedHaloStrength=ParseFloatSetting(key,val,g_config.desktop_mirror_halo_blur_strength);
+            g_config.desktop_mirror_halo_blur_strength=std::clamp(g_config.desktop_mirror_halo_blur_strength,0.f,1.f);
             continue;
         }
         if (!strcmp(key, "desktop_mirror_motion_blur_strength"))
@@ -2594,6 +2598,10 @@ void ConfigLoad(const wchar_t* path)
             LOG("config: unknown key '%s' ignored", key);
     }
     fclose(f);
+    if (legacyViewerBlur>0.f) {
+        if (!loadedHaloSwitch) g_config.desktop_mirror_halo_blur=true;
+        if (!loadedHaloStrength) g_config.desktop_mirror_halo_blur_strength=legacyViewerBlur;
+    }
     if (!captureMarksLoaded)
         std::copy(std::begin(g_config.visor_border_widgets), std::end(g_config.visor_border_widgets),
                   std::begin(g_config.desktop_capture_border_widgets));
@@ -4034,10 +4042,8 @@ void ConfigSave()
     fprintf(f, "# (default %d)\n", d.desktop_mirror_motion_blur ? 1 : 0);
     fprintf(f, "desktop_mirror_motion_blur = %d\n\n",
             g_config.desktop_mirror_motion_blur ? 1 : 0);
-    fprintf(f, "# Movement blur strength in the desktop recording (0 to 1).\ndesktop_mirror_movement_blur = %.3f\n",
-            g_config.desktop_mirror_movement_blur);
-    fprintf(f, "# Moving object blur strength in the desktop recording (0 to 1).\ndesktop_mirror_object_blur = %.3f\n",
-            g_config.desktop_mirror_object_blur);
+    fprintf(f, "desktop_mirror_halo_blur = %d\ndesktop_mirror_halo_blur_strength = %.3f\n",
+            g_config.desktop_mirror_halo_blur, g_config.desktop_mirror_halo_blur_strength);
     fprintf(f, "# Desktop spectator viewer motion blur strength (0.00 = min, 1.00 = max). (default %.2f)\n",
             d.desktop_mirror_motion_blur_strength);
     fprintf(f, "desktop_mirror_motion_blur_strength = %.3f\n\n",

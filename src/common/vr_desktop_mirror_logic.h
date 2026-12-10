@@ -81,8 +81,6 @@ inline constexpr float kMotionBlurRampSpanRadPerSec = 0.05f;
 inline constexpr float kMotionBlurMaxShutterSec = 0.036f;
 inline constexpr float kMotionBlurMaxHalfAngleRad = 4.5f * kDegToRad;
 inline constexpr float kMotionBlurMaxHalfUv = 0.08f;
-inline constexpr float kComposedHistoryMaxWeight = 0.35f;
-inline constexpr float kComposedHistoryFadeSec = 0.016f;
 
 inline OutputDimensions ResolveOutputResolution(int preset) noexcept
 {
@@ -449,8 +447,7 @@ struct ViewerParams
     float motionBlurStrength = kMotionBlurDefault;
     float verticalFramingPercent = 0.0f;
     SubmittedEyeCrop submittedEye{};
-    float movementStrength = 0.0f;
-    float objectStrength = 0.0f;
+    float haloStrength = 0.0f;
     dlss::CameraSample motionCamera{};
     uint64_t motionSerial = 0, motionSpace = 0;
 };
@@ -657,8 +654,9 @@ struct alignas(16) ShaderConstants
     float motionDepth[4]{}; // depth A, B, object exposure, valid depth geometry
     float sceneViewport[4]{1.f, 1.f, 0.f, 0.f}; // output UV to scene viewport UV
     viewer_arms::Mask foreground{};
+    float priorBasis[3][4]{}; // current eye axes expressed in the previous game camera
 };
-static_assert(sizeof(ShaderConstants) == 624, "Desktop viewer constant buffer must match HLSL layout");
+static_assert(sizeof(ShaderConstants) == 768, "Desktop viewer constant buffer must match HLSL layout");
 
 struct RotationSmootherState
 {
@@ -831,7 +829,7 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
     // Reproject the previous complete eye into the current viewer. This aligns
     // stationary scenery under camera rotation while preserving motion in the
     // composed image, including moving first-person arms and their occlusion.
-    if ((params.motionBlur || params.movementStrength > 0.0f || params.objectStrength > 0.0f) && !snap && historyMatchesSource && dt > 1.0e-4f &&
+    if ((params.haloStrength > 0.0f) && !snap && historyMatchesSource && dt > 1.0e-4f &&
         dt < kMotionBlurMaxShutterSec && AngleBetween(state.prevSourceOrientation, qActual) <= kSnapAngleRad)
     {
         const Quat previousFromViewer = Normalize(Mul(Conjugate(state.prevSourceOrientation), qViewCurrent));
@@ -839,12 +837,10 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
                      outConstants.historyRow1, outConstants.historyRow2);
         outConstants.historyRow0[3] = state.prevCoverScaleX;
         outConstants.historyRow1[3] = state.prevCoverScaleY;
-        outConstants.historyRow2[3] = kComposedHistoryMaxWeight * (params.motionBlur ? blurStrength : 0.f) *
-            Clamp((kMotionBlurMaxShutterSec - dt) / kComposedHistoryFadeSec, 0.0f, 1.0f);
     }
 
     // Use the displacement of the actual in-game eye between real renders. A
-    // fixed shutter time makes an equally fast run look similar at 45 and 90 Hz.
+    // shorter render interval produces a shorter streak at the same speed.
     const auto& camera = params.motionCamera;
     const auto& previous = state.lastMotionCamera;
     const bool continuous = !snap && dt > 0.0001f && dt < 0.05f &&
@@ -852,9 +848,9 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
         params.motionSpace == state.lastMotionSpace;
     if (continuous)
     {
-        const float exposure = std::min(1.f, 0.012f / dt);
+        const float exposure = 1.f; // per-real-frame displacement naturally shortens with higher frame rates
         if (historyMatchesSource && dt < kMotionBlurMaxShutterSec)
-            outConstants.motionDepth[2] = exposure * Clamp(params.objectStrength, 0.f, 1.f);
+            outConstants.motionDepth[2] = exposure * Clamp(params.haloStrength, 0.f, 1.f);
         if (camera.valid && previous.valid)
         {
             const float delta[3]{camera.position[0] - previous.position[0],
@@ -868,7 +864,13 @@ inline bool StepDesktopViewer(RotationSmootherState& state, int64_t displayTimeN
                 outConstants.translation[0] = dlss::Dot(delta, camera.right);
                 outConstants.translation[1] = dlss::Dot(delta, camera.up);
                 outConstants.translation[2] = dlss::Dot(delta, camera.forward);
-                outConstants.translation[3] = exposure * Clamp(params.movementStrength, 0.f, 1.f);
+                outConstants.translation[3] = exposure * Clamp(params.haloStrength, 0.f, 1.f);
+                const float* axes[]{camera.right,camera.up,camera.forward};
+                const float* oldAxes[]{previous.right,previous.up,previous.forward};
+                for (int i=0;i<3;++i)
+                    for (int j=0;j<3;++j)
+                        outConstants.priorBasis[i][j]=dlss::Dot(oldAxes[i],axes[j]);
+                outConstants.priorBasis[0][3]=1.f;
                 const auto& p = camera.projection;
                 outConstants.motionProjection[0] = p.tanX;
                 outConstants.motionProjection[1] = p.tanY;

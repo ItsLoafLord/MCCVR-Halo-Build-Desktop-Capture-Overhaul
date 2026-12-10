@@ -4378,7 +4378,7 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
     bool ViewerWantsDepth() noexcept
     {
         return g_config.desktop_mirror &&
-            (g_config.desktop_mirror_movement_blur > 0.f || g_config.desktop_mirror_object_blur > 0.f);
+            g_config.desktop_mirror_halo_blur && g_config.desktop_mirror_halo_blur_strength > 0.f;
     }
     bool NeedsEyeGeometry() { return ViewerWantsDepth() || DlssgWantsGeometry() || VR_DlssWantsEyeCamera(); }
     void DlssCaptureEyeDepth(int eye)
@@ -19815,9 +19815,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             {
                                 // Capture after the world, first-person rig and optional accessories
                                 // have been composed, while the OpenXR image is still acquired.
-                                const bool keepBlurHistory = g_config.desktop_mirror_movement_blur > 0.f ||
-                                    g_config.desktop_mirror_object_blur > 0.f ||
-                                    (g_config.desktop_mirror_motion_blur && g_config.desktop_mirror_motion_blur_strength > 0.001f);
+                                const bool keepBlurHistory = ViewerWantsDepth();
                                 desktopMirrorSourceTime = fs.predictedDisplayTime;
                                 desktopMirrorSourceSerial = g_preparedFrame.serial;
                                 desktopMirrorSourceOrientation = projectionViews[desktopMirrorEye].pose.orientation;
@@ -21837,13 +21835,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 viewerParams.smoothing = g_config.desktop_mirror_smoothing;
                                 viewerParams.motionBlur = g_config.desktop_mirror_motion_blur;
                                 viewerParams.motionBlurStrength = g_config.desktop_mirror_motion_blur_strength;
-                                if (!desktopMirrorAimFrame && !monoFrame && !theaterPresentation &&
+                                if (!desktopMirrorAimFrame && !theaterPresentation &&
                                     !Menu_IsOpen() && ViewerWantsDepth())
                                 {
                                     viewerParams.motionSerial = desktopMirrorSourceSerial;
                                     viewerParams.motionSpace = g_contactSpaceEpoch.load(std::memory_order_acquire);
-                                    viewerParams.objectStrength = g_config.desktop_mirror_object_blur;
-                                    const auto& geometry = g_dlssEye[desktopMirrorEye];
+                                    viewerParams.haloStrength = g_config.desktop_mirror_halo_blur_strength;
+                                    const auto& geometry = g_dlssEye[monoFrame ? monoEye : desktopMirrorEye];
                                     if (geometry.published && geometry.depthValid && !geometry.depthDirect &&
                                         geometry.depthSerial == desktopMirrorSourceSerial && geometry.current.valid)
                                     {
@@ -21851,7 +21849,6 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         if (viewerDepth)
                                         {
                                             viewerParams.motionCamera = geometry.current;
-                                            viewerParams.movementStrength = g_config.desktop_mirror_movement_blur;
                                         }
                                     }
                                 }
@@ -21873,13 +21870,23 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             }
                             const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
                             auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c) {
-                                const auto& geometry = g_dlssEye[desktopMirrorEye];
-                                if (viewerParams.motionSerial && geometry.published && geometry.poseSerial == desktopMirrorSourceSerial) {
-                                    viewer_arms::Frame arms{};
+                                const auto& geometry = g_dlssEye[monoFrame ? monoEye : desktopMirrorEye];
+                                if (viewerParams.motionSerial) {
+                                    viewer_arms::Frame arms{}, secondary{};
                                     const auto title=TitleAdapter_GetActiveTitle();
-                                    if(Game_ReadViewerArms(title,TitleAdapter_GetGeneration(title),desktopMirrorSourceSerial,
-                                                           desktopMirrorEye,arms))
-                                        c.foreground=viewer_arms::Project(arms,geometry.current);
+                                    const auto generation=TitleAdapter_GetGeneration(title);
+                                    const int srcEye=monoFrame ? monoEye : desktopMirrorEye;
+                                    const bool dual=SecondaryWeaponPresentationActive();
+                                    const bool masked=geometry.published && geometry.poseSerial==desktopMirrorSourceSerial &&
+                                        Game_ReadViewerArms(title,generation,desktopMirrorSourceSerial,srcEye,0,arms) &&
+                                        arms.weaponValid && arms.arms[0].valid && arms.arms[1].valid &&
+                                        (!dual || (Game_ReadViewerArms(title,generation,desktopMirrorSourceSerial,srcEye,1,secondary)
+                                                  && secondary.weaponValid));
+                                    if (masked) c.foreground=viewer_arms::Project(arms,geometry.current,dual ? &secondary : nullptr);
+                                    if (TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay && (c.foreground.uvToTangent[0]<=0 ||
+                                        !viewer_arms::HasWeapon(c.foreground,0) || (dual && !viewer_arms::HasWeapon(c.foreground,1)))) {
+                                        c.motionDepth[2]=0; c.translation[3]=0;
+                                    }
                                 }
                                 if (desktopMirrorAimFrame || !g_config.desktop_capture_crosshair) return;
                                 XrPosef eye = projectionViews[desktopMirrorEye].pose;
@@ -22017,13 +22024,13 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 objectFrames += recorded.motionDepth[2] > 0.f && g_desktopMirrorHistorySrv;
                                 trackedArmFrames += recorded.foreground.uvToTangent[0] > 0.f;
                             }
-                            static unsigned cameraBlurFrames = 0, historyBlendFrames = 0, spectatorOnlyFrames = 0;
+                            static unsigned cameraBlurFrames = 0, haloFrames = 0, spectatorOnlyFrames = 0;
                             spectatorOnlyFrames += desktopMirrorRoutedToSpectator;
                             if (desktopMirrorDrawn)
                             {
                                 ++mirrorDraws;
                                 cameraBlurFrames += shaderConstants.blurParams[0] > 0.5f;
-                                historyBlendFrames += g_desktopMirrorHistorySrv && shaderConstants.historyRow2[3] > 0.0f;
+                                haloFrames += recorded.motionDepth[2] > 0.f;
                             }
                             if (mirrorReport)
                             {
@@ -22038,14 +22045,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         desktopMirrorEye, rect.offset.x, rect.offset.y, rect.extent.width,
                                         rect.extent.height, g_stereoW, g_stereoH);
                                 }
-                                LOG("desktop mirror effects: main window camera blur %u frames, previous-eye blend %u frames, spectator-only %u frames, blur enabled %d, strength %.2f",
-                                    cameraBlurFrames, historyBlendFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
+                                LOG("desktop mirror effects: main window camera blur %u frames, Halo exposure %u frames, spectator-only %u frames, blur enabled %d, strength %.2f",
+                                    cameraBlurFrames, haloFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
                                 if (ViewerWantsDepth())
-                                    LOG("desktop viewer movement: %u frames with camera travel and matched depth, %u frames with object-motion history, %u with projected local arms; strengths %.2f / %.2f",
-                                        travelFrames, objectFrames, trackedArmFrames, g_config.desktop_mirror_movement_blur, g_config.desktop_mirror_object_blur);
+                                    LOG("desktop viewer Halo-style blur: %u frames with travel and depth, %u with motion history, %u with foreground protection; strength %.2f",
+                                        travelFrames, objectFrames, trackedArmFrames, g_config.desktop_mirror_halo_blur_strength);
                                 travelFrames = objectFrames = trackedArmFrames = 0;
-                                cameraBlurFrames = historyBlendFrames = spectatorOnlyFrames = 0;
+                                cameraBlurFrames = haloFrames = spectatorOnlyFrames = 0;
                                 mirrorReportMs = mirrorNowMs;
                                 mirrorDraws = mirrorFrames = mirrorRepeated = 0;
                                 longestMirrorSourceGap = 0;

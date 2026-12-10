@@ -283,6 +283,8 @@ cbuffer ViewerConstants : register(b0)
     float4 armUvToTangent;
     float4 armBounds;
     ArmSegment arms[6];
+    float4 weaponBox[6];
+    float4 priorBasis[3];
 };
 struct Varying { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 float DecodeSrgbComponent(float x)
@@ -332,7 +334,7 @@ float PatchError(float3 a, float3 b) { return dot(abs(a-b),float3(.5,.25,.25)); 
 
 float2 ObjectTravel(float2 uv, float2 prior, float2 pixel)
 {
-    if (any(prior < pixel*32) || any(prior > 1-pixel*32)) return 0;
+    if (any(prior < pixel*2) || any(prior > 1-pixel*2)) return 0;
     float3 target = Patch(uv,pixel,false);
     float baseError = PatchError(target,Patch(prior,pixel,true));
     if (baseError < .025) return 0;
@@ -349,17 +351,33 @@ float2 ObjectTravel(float2 uv, float2 prior, float2 pixel)
             float2 step = dir==0 ? float2(1,0) : dir==1 ? float2(-1,0) :
                           dir==2 ? float2(0,1) : float2(0,-1);
             float2 candidate = seed + step*stride*pixel;
-            float error = PatchError(target,Patch(prior+candidate,pixel,true));
+            float2 probe=prior+candidate;
+            if (any(probe<pixel*2) || any(probe>1-pixel*2)) continue;
+            float error = PatchError(target,Patch(probe,pixel,true));
             if (error < best) { best=error; offset=candidate; }
         }
     }
     return best < .045 && best < baseError*.55 ? offset : 0;
 }
 
-bool FirstPersonArm(float2 uv, float z)
+bool FirstPersonForeground(float2 uv)
 {
     if (armUvToTangent.x <= 0) return false;
     float2 p=uv*armUvToTangent.xy+armUvToTangent.zw;
+    [unroll] for (int slot=0;slot<2;++slot) {
+        if (!any(weaponBox[slot*3].xyz)) continue;
+        float entry=0, exitT=1e8;
+        [unroll] for (int a=0;a<3;++a) {
+            float4 row=weaponBox[slot*3+a];
+            float d=dot(float3(p,1),row.xyz);
+            if (abs(d)<1e-7) { if(abs(row.w)>1) exitT=-1; }
+            else {
+                float2 t=(float2(-1,1)-row.w)/d;
+                entry=max(entry,min(t.x,t.y));exitT=min(exitT,max(t.x,t.y));
+            }
+        }
+        if (entry<=exitT) return true;
+    }
     if (any(p<armBounds.xy) || any(p>armBounds.zw)) return false;
     [loop] for (int i=0;i<6;++i) {
         ArmSegment seg=arms[i];
@@ -368,15 +386,29 @@ bool FirstPersonArm(float2 uv, float z)
         float t=saturate(dot(p-seg.a.xy,edge)/max(dot(edge,edge),1e-8));
         float2 delta=p-(seg.a.xy+t*edge);
         float radius=lerp(seg.a.w,seg.b.w,t);
-        float surface=rcp(lerp(rcp(seg.a.z),rcp(seg.b.z),t));
-        // A nearer wall can occlude the tracked arm. Some games keep the
-        // background depth under first-person art, so a farther Z is admissible.
-        if (dot(delta,delta)<=radius*radius && (z<=0 || z>=surface*(1-radius*1.5))) return true;
+        if (dot(delta,delta)<=radius*radius) return true;
     }
     return false;
 }
 
-float4 SampleCurrentViewer(float2 uv, float2 uv0)
+float HaloPeripheralWeight(float2 sceneUv)
+{
+    float2 aim=.5;
+    if (planes[0].right.w>0) {
+        Plane p=planes[0];
+        float3 eye=p.right.xyz*p.origin.x+p.up.xyz*p.origin.y+p.normal.xyz*p.origin.z;
+        float3 view=eye.x*rotRow0.xyz+eye.y*rotRow1.xyz+eye.z*rotRow2.xyz;
+        if (view.z < -1e-5) {
+            float2 projected=.5+view.xy/(-view.z)*float2(.5,-.5)/frustum.xy;
+            projected.y+=rotRow0.w;
+            aim=(projected-sourceUv.zw)/sourceUv.xy;
+        }
+    }
+    float aspect=frustum.x*sourceUv.x/(frustum.y*sourceUv.y);
+    return smoothstep(.075,.42,length((sceneUv-aim)*float2(aspect,1)));
+}
+
+float4 SampleCurrentViewer(float2 uv, float2 uv0, float2 sceneUv)
 {
     bool movement = motionDepth.w > .5 && (translation.w > 0 || motionDepth.z > 0);
     if (blurParams.x <= .5 && !movement && motionDepth.z <= 0)
@@ -392,15 +424,29 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
         if (abs(raw-motionDepth.x)>1e-7) z=motionDepth.y/(raw-motionDepth.x);
         travel = Travel(uv0,raw);
     }
-    bool onArm = FirstPersonArm(uv0,z);
+    bool onArm = FirstPersonForeground(uv0);
+    float radial=0;
+    if (!onArm && (movement || motionDepth.z>0)) radial=HaloPeripheralWeight(sceneUv);
     bool sceneMotion = false;
-    if (!onArm && (movement || motionDepth.z>0) && historyRow0.w>0 && historyRow1.w>0) {
+    if (radial>0 && historyRow0.w>0 && historyRow1.w>0) {
         float3 ray=float3((uv.x*2-1)*frustum.x,(1-uv.y*2)*frustum.y,-1);
         float3 r=float3(dot(historyRow0.xyz,ray),dot(historyRow1.xyz,ray),dot(historyRow2.xyz,ray));
         if(r.z < -1e-5) {
             float2 prior=.5+r.xy/-r.z*float2(historyRow0.w,-historyRow1.w);
             uint w,h; image.GetDimensions(w,h);
             float2 pixel=1.0/float2(w,h);
+            if (priorBasis[0].w>0 && movement) {
+                float2 rayXY=((uv0*float2(2,-2)+float2(-1,1))-motionProjection.zw)*motionProjection.xy;
+                float3 rayNow=float3(rayXY,1);
+                float3 old=float3(dot(priorBasis[0].xyz,rayNow),dot(priorBasis[1].xyz,rayNow),dot(priorBasis[2].xyz,rayNow));
+                float3 oldPoint=old*z+float3(dot(priorBasis[0].xyz,translation.xyz),
+                    dot(priorBasis[1].xyz,translation.xyz),dot(priorBasis[2].xyz,translation.xyz));
+                if (old.z>1e-4) {
+                    prior=.5+(old.xy/old.z/motionProjection.xy+motionProjection.zw)*float2(.5,-.5);
+                    if (z>0 && oldPoint.z>1e-4)
+                        travel=.5+(oldPoint.xy/oldPoint.z/motionProjection.xy+motionProjection.zw)*float2(.5,-.5)-prior;
+                }
+            }
             float2 worldPrior=prior+travel;
             // Without a tracked arm pose, spare detail which stays fixed to the eye
             // even though its depth predicts parallax. A tracked pose is authoritative:
@@ -420,12 +466,17 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
                     displacement+=motionDepth.z*ObjectTravel(uv0,worldPrior,pixel);
                 // Both estimates point from the current pixel to the previous image.
                 // Opposing velocities cancel before the shared shutter is capped.
-                halfDelta+=.5*displacement;
-                sceneMotion=any(abs(displacement)>0);
+                float2 haloTurn=.5*(prior-uv0)*motionDepth.z*radial;
+                // Both turn estimates describe the same rotation. The other
+                // motion is residual to that rotation and is accumulated once.
+                if (length(haloTurn/pixel)>length(halfDelta/pixel)) halfDelta=haloTurn;
+                halfDelta+=.5*displacement*radial;
+                sceneMotion=any(abs(displacement)>0) || any(abs(haloTurn)>0);
             }
         }
     }
-    float len = length(halfDelta);
+    uint sourceW,sourceH; image.GetDimensions(sourceW,sourceH);
+    float len = length(halfDelta*float2(float(sourceW)/sourceH,1));
     if (len <= 0.00025)
         return image.SampleLevel(imageSampler, uv0, 0.0);
     float maxHalf = max(blurParams.y, 1e-4);
@@ -443,14 +494,12 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
         float w = inBounds ? (1.0 - 0.35 * abs(t)) : 0.0;
         if (sceneMotion && k != 0 && w > 0)
         {
-            float sampleZ=0;
             if (movement) {
                 uint width,height; sceneDepth.GetDimensions(width,height);
                 float other=sceneDepth.Load(int3(min(uint2(saturate(suv)*float2(width,height)),uint2(width-1,height-1)),0));
                 if (abs(other-raw)>.25*max(abs(raw-motionDepth.x),1e-5)) w=0;
-                if (abs(other-motionDepth.x)>1e-7) sampleZ=motionDepth.y/(other-motionDepth.x);
             }
-            if (w>0 && FirstPersonArm(suv,sampleZ)) w=0;
+            if (w>0 && FirstPersonForeground(suv)) w=0;
         }
         sum += image.SampleLevel(imageSampler, suv, 0.0) * w;
         wSum += w;
@@ -459,52 +508,11 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0)
 }
 float4 SampleScene(float2 uv)
 {
+    float2 sceneUv=uv;
     uv = uv * sourceUv.xy + sourceUv.zw;
     uv.y -= rotRow0.w;
     float2 currentUv = ProjectUvMat(rotRow0.xyz, rotRow1.xyz, rotRow2.xyz, uv);
-    float4 color = SampleCurrentViewer(uv, currentUv);
-    [branch]
-    if (historyRow2.w <= 0.0 || motionDepth.z > 0.0 || (motionDepth.w > .5 && translation.w > 0.0))
-        return color;
-    float3 d = float3((2.0 * uv.x - 1.0) * frustum.x, (1.0 - 2.0 * uv.y) * frustum.y, -1.0);
-    float3 r = float3(dot(historyRow0.xyz, d), dot(historyRow1.xyz, d), dot(historyRow2.xyz, d));
-    if (r.z >= -1e-5)
-        return color;
-    float2 historyUv = 0.5 + (r.xy / -r.z) * float2(historyRow0.w, -historyRow1.w);
-    if (any(historyUv < 0.0) || any(historyUv > 1.0))
-        return color;
-    float3 previous = historyImage.SampleLevel(imageSampler, historyUv, 0.0).rgb;
-    // Rotation is already accounted for in historyUv. Estimate the remaining
-    // displacement normal to moving edges (arms, weapons, or the world).
-    // Use the unblurred centre for motion detection, so camera blur alone
-    // cannot trigger another exposure on stationary detail.
-    float3 centre = image.SampleLevel(imageSampler, currentUv, 0.0).rgb;
-    float3 change = previous - centre;
-    [branch]
-    if (max(abs(change.r), max(abs(change.g), abs(change.b))) > 0.025)
-    {
-        uint width, height;
-        image.GetDimensions(width, height);
-        float2 pixel = 1.0 / float2(width, height);
-        float3 dx = 0.5 * (image.SampleLevel(imageSampler, currentUv + float2(pixel.x, 0), 0).rgb
-                         - image.SampleLevel(imageSampler, currentUv - float2(pixel.x, 0), 0).rgb);
-        float3 dy = 0.5 * (image.SampleLevel(imageSampler, currentUv + float2(0, pixel.y), 0).rgb
-                         - image.SampleLevel(imageSampler, currentUv - float2(0, pixel.y), 0).rgb);
-        float2 travel = float2(dot(change, dx), dot(change, dy)) /
-                        (dot(dx, dx) + dot(dy, dy) + 0.001);
-        float distancePx = length(travel);
-        if (distancePx > 0.5)
-        {
-            travel *= min(1.0, 8.0 / distancePx);
-            float2 stepUv = pixel * travel;
-            // Sample along the exposure interval. Fall back to the original
-            // temporal blend when there is no measurable edge direction.
-            float3 early = image.SampleLevel(imageSampler, currentUv + stepUv / 3.0, 0).rgb;
-            float3 late = image.SampleLevel(imageSampler, currentUv + 2.0 * stepUv / 3.0, 0).rgb;
-            color.rgb = lerp(color.rgb, (early + late) * 0.5, historyRow2.w);
-        }
-    }
-    return float4(lerp(color.rgb, previous, historyRow2.w), color.a);
+    return SampleCurrentViewer(uv,currentUv,sceneUv);
 }
 float4 SampleViewer(float2 uv)
 {
@@ -646,7 +654,7 @@ float4 encode(Varying i) : SV_Target
     const bool useDepth = drawConstants.motionDepth[3] > 0.f;
     ID3D11ShaderResourceView* previousDepth = nullptr;
     if (useDepth) g_context->PSGetShaderResources(4, 1, &previousDepth);
-    const bool useHistory = drawConstants.historyRow2[3] > 0.0f || drawConstants.motionDepth[2] > 0.f ||
+    const bool useHistory = drawConstants.motionDepth[2] > 0.f ||
         (useDepth && drawConstants.translation[3] > 0.f);
     if (useHistory)
         g_context->PSGetShaderResources(1, 1, &savedHistorySrv);
