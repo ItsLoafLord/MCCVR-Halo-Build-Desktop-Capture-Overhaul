@@ -619,7 +619,7 @@ void TestComposedFrameMotionBlurShaderPath()
     target->GetDesc(&targetDesc);
 
     // A bright foreground shape moves across a static background while the
-    // camera stays still. The shared blur pass should expose both positions.
+    // camera stays still. Only the current foreground shape should be visible.
     const auto paintFrame = [&](UINT armLeft) {
         std::vector<uint32_t> pixels(width * height, 0xff000000u);
         for (UINT y = 0; y < height; ++y)
@@ -648,7 +648,7 @@ void TestComposedFrameMotionBlurShaderPath()
     g_context->PSSetShaderResources(1, 1, &nativeSrv);
     Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
                             target.Get(), targetDesc, constants, nullptr, false, g_desktopMirrorHistorySrv),
-          "Render temporal blur of the composed image");
+          "Render the current eye with camera-turn blur enabled");
     ComPtr<ID3D11ShaderResourceView> restored;
     g_context->PSGetShaderResources(1, 1, &restored);
     Check(restored.Get() == nativeSrv, "Composed history restores pixel shader slot one");
@@ -657,7 +657,14 @@ void TestComposedFrameMotionBlurShaderPath()
 
     const auto px = Pixels(target.Get());
     const auto redAt = [&](UINT x) { return px[(height / 2) * width + x] & 255u; };
-    Check(redAt(80)==255 && redAt(88)==255 && redAt(40)==0 && redAt(64)==255,
+    Check(redAt(88)==255 && redAt(40)==0 && redAt(64)==255,
+          "current glove and stationary landmark are visible while the old glove is gone");
+    auto sharpConstants = constants;
+    sharpConstants.blurParams[0] = 0.0f;
+    Check(DrawDesktopViewer(g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                            target.Get(), targetDesc, sharpConstants, nullptr, false, nullptr),
+          "Render the same current eye as a sharp reference");
+    Check(px == Pixels(target.Get()),
           "camera-turn blur cannot smear the arms or leave an old silhouette during a pure strafe");
 }
 
