@@ -3474,6 +3474,10 @@ namespace
                 g_aimFrameCrosshairAsks.fetch_add(1, std::memory_order_relaxed);
                 return true;
             }
+            // Mounted guns already draw the turret's sight in the scene.
+            // Stop capturing the separate class-2 weapon art for the hand ray.
+            if (Game_TitlePositionsNativeCrosshair())
+                return false;
             // Just out of the frame the HUD is still at the frame's layout for a present, and the crosshair is
             // still leaving its zoomed look: a picture taken now would be of either. The quad keeps the art it
             // holds meanwhile, the one from before the zoom.
@@ -55270,13 +55274,10 @@ bool Game_TitleCapturesAuthoredCrosshair()
 }
 bool Game_TitlePositionsNativeCrosshair()
 {
-#if HALOMCCVR_EXPERIMENTAL_HALO4_CAMERA
-    // Halo 4 now follows Halo 3/ODST/Reach: native pixels are captured and
-    // presented by the shared OpenXR reticle quad, never positioned in CUI.
-    if (TitleAdapter_GetActiveTitle() == GameTitle::Halo4)
-        return false;
-#endif
-    return false;
+    // Halo 3 publishes Turret only for an occupied physics-type-5 gun,
+    // including both walk-up emplacements and vehicle-mounted gunner seats.
+    return TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        TitleAdapter_GetRuntimeMode() == RuntimeMode::Turret;
 }
 
 

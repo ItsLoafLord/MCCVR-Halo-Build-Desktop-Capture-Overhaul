@@ -58,6 +58,12 @@ halo3_avatar::Request RequestFor(const halo3_avatar::Profile& p,const halo3_avat
 int main()
 {
     using namespace halo3_avatar;
+    Check(IsThirdPersonSupportWeapon((1u << 8) | (1u << 15) | (1u << 25)),
+          "a Halo 3 MCC support weapon can request the third-person camera without a tag name");
+    Check(!IsThirdPersonSupportWeapon(1u << 8) &&
+          !IsThirdPersonSupportWeapon(1u << 15) &&
+          !IsThirdPersonSupportWeapon((1u << 13) | (1u << 21)),
+          "neither a single flag nor the original Xbox flag layout proves a carried heavy weapon");
     {
         const SeatBodyModel* spartan=FindSeatBodyModel(0x1708080E,51);
         Check(spartan&&spartan->regions==8&&spartan->head==(1u<<4),"the multiplayer Spartan's helmet is its region 4");

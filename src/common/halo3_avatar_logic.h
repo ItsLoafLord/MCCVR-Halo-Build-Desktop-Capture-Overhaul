@@ -9,6 +9,18 @@
 // already-used 0x34 math value type; no H4 model indices/layouts are reused.
 namespace halo3_avatar
 {
+// Assembly's Halo3MCC weap layout matches the loaded flags dword confirmed
+// by the game's firing-assist reader (halo3_vehicle_gun_band.inl).
+inline constexpr size_t kWeaponFlagsOffset = 0x18C;
+inline constexpr uint32_t kSupportWeapon = 1u << 8;
+inline constexpr uint32_t kThirdPersonWeaponCamera = 1u << 15;
+
+inline constexpr bool IsThirdPersonSupportWeapon(uint32_t flags) noexcept
+{
+    constexpr uint32_t required = kSupportWeapon | kThirdPersonWeaponCamera;
+    return (flags & required) == required;
+}
+
 constexpr unsigned Capacity=55, RegionCapacity=16;
 using Matrix=Halo4FloatingTransform;
 using Pose=std::array<Matrix,Capacity>;

@@ -20269,7 +20269,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             authoredReticleThisFrame && reticleUploadAdmitted &&
                             !shouldUploadAuthoredReticle;
                         const bool reticleProbePending =
-                            g_authoredReticleProbePending;
+                            !titlePositionsNativeReticle && g_authoredReticleProbePending;
                         // A different crosshair, not the same one redrawn: the
                         // coverage bar must not judge a new weapon's reticle
                         // against the old one's ink. Reach is excluded because
@@ -20749,7 +20749,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 g_config.gun_pitch_deg,g_config.gun_roll_deg,secondaryQ);
                         secondaryAim={{secondaryQ[0],secondaryQ[1],secondaryQ[2],secondaryQ[3]},
                             {secondaryP[0],secondaryP[1],secondaryP[2]}};
-                        const bool dualReticles=dual_reticle::Eligible(reticleTitle,
+                        const bool dualReticles=!titlePositionsNativeReticle && dual_reticle::Eligible(reticleTitle,
                             SecondaryWeaponPresentationActive(),haveAim,secondaryTracked,
                             g_config.crosshair,VR_HudHidden(),theaterPresentation,
                             Game_SecondaryShotsOwnLine(reticleTitle)) &&

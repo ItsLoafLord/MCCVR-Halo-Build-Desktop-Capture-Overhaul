@@ -48,7 +48,14 @@ uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
         if (!body || *reinterpret_cast<const int16_t*>(body + kHalo3UnitSeatWordOffset) != -1 ||
             !Halo3ReadOwnedWeapons(unit, held, false)) return UINT32_MAX;
         const auto* weapon = Halo3MeleeSelectionObject(held[0], 2);
-        if (weapon && Halo3IsCarriedHeavyTag(*reinterpret_cast<const uint16_t*>(weapon), generation) &&
+        if (!weapon) return UINT32_MAX;
+        const uint32_t definition = Read<uint32_t>(weapon);
+        const auto* tag = Halo3LoadedTagDefinition(definition);
+        const bool supportWeapon = tag && halo3_avatar::IsThirdPersonSupportWeapon(
+            Read<uint32_t>(tag, halo3_avatar::kWeaponFlagsOffset));
+        // Live support weapons are still identifiable on maps with no
+        // validated names. Retain the known paths for custom heavy variants.
+        if ((supportWeapon || Halo3IsCarriedHeavyTag(uint16_t(definition), generation)) &&
             Halo3HeadlessMarker(unit, generation, origin)) return unit;
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return UINT32_MAX;
