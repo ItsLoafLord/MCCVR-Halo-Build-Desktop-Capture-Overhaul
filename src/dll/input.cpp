@@ -1491,7 +1491,8 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             state->Gamepad.sThumbLY = ToRawMenuStick(pad.moveY);
         }
 
-        if (g_config.head_aim_melee || g_config.head_aim_equipment)
+        if (g_config.head_aim_melee || g_config.head_aim_equipment ||
+            (currentTitle == GameTitle::Halo3 && g_config.native_sword_swing))
         {
             vr_mapping::Transports layout = gameLayout;
             if (!gameLayoutKnown)
@@ -1505,9 +1506,14 @@ std::atomic<uint32_t> g_menuPressSerial{0};
             const bool suppressed = !gameplayMode || inputMode != RuntimeMode::Gameplay ||
                 grenadeSeated || forgeMonitor || !VR_IsStereoEnabled() || !Game_IsHeadTracking() ||
                 VR_IsPausePresentation() || VR_IsPausePresentationTarget() || VR_IsCutsceneTheaterActive() ||
-                down(vr_mapping::Fire) || down(vr_mapping::Grenade);
-            Game_UpdateHeadActionAim(currentTitle, inputNow, down(vr_mapping::Melee) || gestureMelee != 0,
-                                     down(vr_mapping::Equipment), suppressed);
+                down(vr_mapping::Grenade) || pad.exclusiveInput;
+            const bool fire = down(vr_mapping::Fire);
+            const auto held = fire && !suppressed ? VR_PrimaryMeleeModel(currentTitle, inputNow) : PrimaryMeleeModel{};
+            if (currentTitle == GameTitle::Halo3 && g_config.native_sword_swing)
+                Game_SampleSwordTrigger(inputNow, fire && held.sword, suppressed || (fire && !held.sword));
+            Game_UpdateHeadActionAim(currentTitle, inputNow,
+                down(vr_mapping::Melee) || gestureMelee != 0 || (fire && held.melee),
+                down(vr_mapping::Equipment), suppressed || (fire && !held.melee));
         }
         if (semanticMode || blockedWeaponActions || (currentTitle == GameTitle::Halo3 && g_config.two_handed_aim))
             NativeVrActions_Publish(state, currentTitle, inputNow,

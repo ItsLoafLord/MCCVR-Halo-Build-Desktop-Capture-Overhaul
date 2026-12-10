@@ -48,6 +48,40 @@ inline Pose Compose(const Pose& a,const Pose& b)
     }
     return out;
 }
+// Shortest arc between two proper bases, retaining the source translation.
+inline bool BlendRotation(const Pose& from, const Pose& to, float alpha, Pose& result)
+{
+    const Pose relative=Relative(from,to);
+    const auto* m=relative.rotation;
+    float q[4]{};
+    const float trace=m[0]+m[4]+m[8];
+    if(trace>0) {
+        const float s=2.f*std::sqrt(trace+1.f);
+        q[3]=.25f*s;q[0]=(m[5]-m[7])/s;q[1]=(m[6]-m[2])/s;q[2]=(m[1]-m[3])/s;
+    } else {
+        const int i=m[0]>m[4]?(m[0]>m[8]?0:2):(m[4]>m[8]?1:2);
+        const int j=(i+1)%3,k=(i+2)%3;
+        const float s=2.f*std::sqrt(1.f+m[i*3+i]-m[j*3+j]-m[k*3+k]);
+        if(!(s>0))return false;
+        q[i]=.25f*s;q[j]=(m[j*3+i]+m[i*3+j])/s;
+        q[k]=(m[k*3+i]+m[i*3+k])/s;q[3]=(m[j*3+k]-m[k*3+j])/s;
+    }
+    if(q[3]<0)for(float& v:q)v=-v;
+    // Slerp from identity along the shortest arc, including near-pi poses.
+    const float length=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);
+    Pose step{};
+    if(length>1.e-7f) {
+        const float angle=std::atan2(length,q[3])*alpha;
+        const float scale=std::sin(angle)/length;
+        const float x=q[0]*scale,y=q[1]*scale,z=q[2]*scale,w=std::cos(angle);
+        const float basis[9]={1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),
+            2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),
+            2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)};
+        for(int i=0;i<9;++i)step.rotation[i]=basis[i];
+    }
+    result=Compose(from,step);
+    return Valid(result);
+}
 // Smooth authored rotation only, before composing with the live controller.
 // H3's 0.02 blend runs per interpolation invocation, not per headset frame.
 // The supplied 90Hz session reports about 520 samples/second; use that response
@@ -68,35 +102,9 @@ struct RotationFilter
         }
         const float alpha=1.f-std::pow(.98f,float(now-last)*.52f);
         last=now;
-        const Pose relative=Relative(value,target);
-        const auto* m=relative.rotation;
-        float q[4]{};
-        const float trace=m[0]+m[4]+m[8];
-        if(trace>0) {
-            const float s=2.f*std::sqrt(trace+1.f);
-            q[3]=.25f*s;q[0]=(m[5]-m[7])/s;q[1]=(m[6]-m[2])/s;q[2]=(m[1]-m[3])/s;
-        } else {
-            const int i=m[0]>m[4]?(m[0]>m[8]?0:2):(m[4]>m[8]?1:2);
-            const int j=(i+1)%3,k=(i+2)%3;
-            const float s=2.f*std::sqrt(1.f+m[i*3+i]-m[j*3+j]-m[k*3+k]);
-            if(!(s>0)){*this={};return false;}
-            q[i]=.25f*s;q[j]=(m[j*3+i]+m[i*3+j])/s;
-            q[k]=(m[k*3+i]+m[i*3+k])/s;q[3]=(m[j*3+k]-m[k*3+j])/s;
-        }
-        if(q[3]<0)for(float& v:q)v=-v;
-        // Slerp from identity along the shortest arc, including near-pi poses.
-        const float length=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);
-        Pose step{};
-        if(length>1.e-7f) {
-            const float angle=std::atan2(length,q[3])*alpha;
-            const float scale=std::sin(angle)/length;
-            const float x=q[0]*scale,y=q[1]*scale,z=q[2]*scale,w=std::cos(angle);
-            const float basis[9]={1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),
-                2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),
-                2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)};
-            for(int i=0;i<9;++i)step.rotation[i]=basis[i];
-        }
-        value=Compose(value,step);
+        Pose blended{};
+        if (!BlendRotation(value,target,alpha,blended)) { *this={}; return false; }
+        value=blended;
         if(!Valid(value)){*this={};return false;}
         output=value;return true;
     }

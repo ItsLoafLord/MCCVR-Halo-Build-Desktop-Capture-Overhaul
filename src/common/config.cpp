@@ -1328,6 +1328,8 @@ void ConfigLoad(const wchar_t* path)
         }
         if(bloomChoiceKey) continue;
         if(!strcmp(key,"vr_action_mapping")) {g_config.vr_action_mapping=atoi(val)!=0;continue;}
+        if(!strcmp(key,"native_sword_swing")) {ParseBoolSetting(key,val,g_config.native_sword_swing);continue;}
+        if(!strcmp(key,"head_aim_club_model")) {g_config.head_aim_club_model=strtoull(val,nullptr,0);continue;}
         if(!strcmp(key,"head_aim_melee")) {ParseBoolSetting(key,val,g_config.head_aim_melee);continue;}
         if(!strcmp(key,"head_aim_equipment")) {ParseBoolSetting(key,val,g_config.head_aim_equipment);continue;}
         if(!strcmp(key,"gesture_melee_speed")) {ParseFloatSetting(key,val,g_config.gesture_melee_speed);continue;}
@@ -4496,6 +4498,8 @@ void ConfigSave()
                "gesture_melee_aim_ramp_ms = %d\n",
             g_config.gesture_melee_off_hand ? 1 : 0, g_config.gesture_melee_directional ? 1 : 0,
             g_config.gesture_melee_aim_hold_ms, g_config.gesture_melee_aim_ramp_ms);
+    fprintf(f,"native_sword_swing = %d\nhead_aim_club_model = 0x%llX\n",
+            g_config.native_sword_swing ? 1 : 0, static_cast<unsigned long long>(g_config.head_aim_club_model));
     fprintf(f, "# Aim native melee or equipment with the headset during that action. 1 = on, 0 = off.\n"
                "head_aim_melee = %d\nhead_aim_equipment = %d\n",
             g_config.head_aim_melee ? 1 : 0, g_config.head_aim_equipment ? 1 : 0);

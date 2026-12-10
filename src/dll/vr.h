@@ -1195,7 +1195,9 @@ void VR_PublishReloadTarget(GameTitle title,uint32_t generation,uint64_t identit
     const contact_melee::TrackingToWorld& trackingToWorld,const float world[3]) noexcept;
 // Optional, read-only equipped-model observations. No inventory or animation writes.
 void VR_ObserveHalo2VisualModel(bool secondary,uint32_t generation,uint64_t identity) noexcept;
-void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity) noexcept;
+void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity,bool golfClub=false) noexcept;
+struct PrimaryMeleeModel { uint64_t identity{}; bool sword{}, melee{}; };
+PrimaryMeleeModel VR_PrimaryMeleeModel(GameTitle title, uint64_t now, bool inSettings=false) noexcept;
 uint64_t VR_GetWeaponModelIdentity(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) noexcept;
 #if HALOMCCVR_EXPERIMENTAL_REACH_RENDER_CANDIDATE
 // One immutable, exact-serial OpenXR tracking snapshot for Reach's complete

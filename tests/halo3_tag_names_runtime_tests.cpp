@@ -225,6 +225,7 @@ const std::vector<std::string> kHugeGrass = {
 };
 const std::vector<std::string> kSandtrap = {
     "", "globals\\globals", "objects\\vehicles\\scorpion\\scorpion", "levels\\multi\\shrine\\shrine",
+    R"(objects\levels\dlc\shared\golf_club\fp_golf_club\fp_golf_club)",
 };
 
 void TestInstall()
@@ -297,15 +298,17 @@ void TestColdWorker()
     LoadMap(image, sandtrap, "shrine", "levels\\multi\\shrine\\shrine", kSandtrap);
     g_log.clear();
     Tick(1000);
-    Check(Logged("header changed within one generation") && Logged("4 tags named in levels\\multi\\shrine\\shrine") &&
+    Check(g_halo3ClubRenderTag.load()==((uint64_t{7}<<32)|4u), "golf club recognized by its full model path");
+    Check(Logged("header changed within one generation") && Logged("5 tags named in levels\\multi\\shrine\\shrine") &&
               VerdictNow(2, 7) == static_cast<uint8_t>(Halo3VehicleId::Scorpion) && VerdictNow(3, 7) == kHalo3PathNotStock &&
-              Halo3TagNameOf(4).empty(),
+              Halo3TagNameOf(5).empty(),
           "a new map under one generation is read again, and only its names stand");
 
     // The game disposes of the map: its header copy is cleared.
     std::memset(image.data() + kHeaderAt, 0, kHeaderSize);
     g_log.clear();
     Tick(1000);
+    Check(g_halo3ClubRenderTag.load()==UINT64_MAX, "club tag cannot survive map disposal");
     Check(Logged("header was cleared (the map is ending)") && VerdictNow(2, 7) == kHalo3PathNoName &&
               !g_halo3TagNames.loaded,
           "a map ending withdraws its names");

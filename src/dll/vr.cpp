@@ -27087,12 +27087,32 @@ void VR_GetPadState(VrPadState& out)
     LeaveCriticalSection(&g_headCs);
 }
 
-void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity) noexcept
+void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity,bool golfClub) noexcept
 {
     if(title!=TitleAdapter_GetActiveTitle()||
         generation!=TitleAdapter_GetGeneration(title)) return;
     (void)g_weaponModels.Publish({title,generation,identity,
-        g_contactSpaceEpoch.load(std::memory_order_acquire),GetTickCount64()});
+        g_contactSpaceEpoch.load(std::memory_order_acquire),GetTickCount64(),golfClub});
+}
+
+PrimaryMeleeModel VR_PrimaryMeleeModel(GameTitle title, uint64_t now, bool inSettings) noexcept
+{
+    const auto seen = g_weaponModels.Fresh(title, TitleAdapter_GetGeneration(title),
+        g_contactSpaceEpoch.load(std::memory_order_acquire), now, inSettings ? 60000u : 150u);
+    if (!seen.identity) return {};
+    // Several native reads and model draws may share one model per tick.
+    static thread_local GameTitle lastTitle{};
+    static thread_local uint64_t lastId{};
+    static thread_local bool sword{}, melee{};
+    if (lastTitle != title || lastId != seen.identity) {
+        lastTitle = title;
+        lastId = seen.identity;
+        const auto* model = weapon_model::Find(title, seen.identity);
+        sword = weapon_model::IsSword(model);
+        melee = weapon_model::PrimaryIsMelee(model);
+    }
+    return {seen.identity, sword, melee ||
+        (title == GameTitle::Halo3 && (seen.golfClub || seen.identity == g_config.head_aim_club_model))};
 }
 
 uint64_t VR_GetWeaponModelIdentity(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) noexcept

@@ -1,6 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include "../src/common/sword_swing.h"
 #include "../src/common/weapon_animation_motion.h"
 #include "../src/common/halo2_weapon_animation.h"
 #include <cassert>
@@ -14,6 +15,17 @@ static void same(const Pose& a,const Pose& b)
 }
 int main()
 {
+    {
+        Pose grip{}, swing{}, out{};
+        swing.translation[0]=.15f;
+        swing.rotation[0]=0;swing.rotation[1]=1;swing.rotation[3]=-1;swing.rotation[4]=0;
+        assert(sword_swing::Weight(grip,grip,1,0)==0);
+        assert(sword_swing::Weight(grip,swing,1,50)==1);
+        assert(sword_swing::Weight(grip,swing,1,1000)==0);
+        assert(sword_swing::Mix(grip,swing,.5f,out) && near(out.translation[0],.075f));
+        assert(near(out.rotation[0],std::sqrt(.5f)) && near(out.rotation[1],std::sqrt(.5f)));
+        assert(sword_swing::Mix(grip,swing,1,out));same(out,swing);
+    }
     weapon_animation::Reference reference;
     std::array<uint64_t,4> key{1,2,3,4};Pose equip{},idle{},delta{};
     equip.translation[2]=.4f;equip.rotation[0]=0;equip.rotation[1]=1;

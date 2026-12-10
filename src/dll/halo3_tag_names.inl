@@ -29,6 +29,8 @@
 inline constexpr size_t kHalo3VehicleNameCapacity = 64;
 
 // Published by the cold worker for the camera thread: per tag index, Halo3PathVerdict of its name.
+// Compare a complete generation/tag pair. A tag index alone is map-local.
+std::atomic<uint64_t> g_halo3ClubRenderTag{UINT64_MAX};
 struct Halo3TagPathPublished
 {
     std::atomic<uint32_t> seq{0};        // even = stable
@@ -146,6 +148,7 @@ void Halo3TagPathsPublish(uint32_t generation, const uint8_t* verdicts, uint32_t
 // Back to no names: every identity by physics and radius, every unknown vehicle by its fingerprint.
 void Halo3TagNamesForget(bool release)
 {
+    g_halo3ClubRenderTag.store(UINT64_MAX, std::memory_order_release);
     Halo3TagNameState& names = g_halo3TagNames;
     if (names.published)
         Halo3TagPathsPublish(0, nullptr, 0);
@@ -259,17 +262,21 @@ std::string Halo3TagNamesLoad(uint32_t generation)
                "): still loading, or not this map's";
     names.verdicts.assign(header.nameCount, kHalo3PathNoName);
     uint32_t named = 0, stock = 0;
+    uint64_t clubTag = UINT64_MAX;
     for (uint32_t i = 0; i < header.nameCount; ++i)
     {
         const std::string_view path = tn::NameAt(table, i);
         if (path.empty())
             continue;
         ++named;
+        if (tn::EqualNoCase(path, R"(objects\levels\dlc\shared\golf_club\fp_golf_club\fp_golf_club)"))
+            clubTag = (uint64_t(generation) << 32) | i;
         names.verdicts[i] = Halo3PathVerdict(path.data(), path.size());
         stock += names.verdicts[i] != kHalo3PathNotStock ? 1u : 0u;
     }
     names.stamp = Halo3TagNamesStamp(names.headerBytes.data());
     Halo3TagPathsPublish(generation, names.verdicts.data(), header.nameCount);
+    g_halo3ClubRenderTag.store(clubTag, std::memory_order_release);
     LOG("H3 tag names: %u of %u tags named in %s (%s; the scenario's path at tag %04X), %u KB copied from the game's "
         "own table; %u carry a stock vehicle's path (a vehicle's model, collision and the like share its name). A "
         "vehicle at any other path is one the mod does not know, named by its tag",

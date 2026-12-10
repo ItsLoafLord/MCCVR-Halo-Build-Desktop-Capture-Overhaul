@@ -10,6 +10,7 @@ struct Observation
     GameTitle title{};
     uint32_t generation{};
     uint64_t identity{},space{},at{};
+    bool golfClub{};
 };
 class Observations
 {
@@ -20,13 +21,17 @@ public:
         const int i=static_cast<int>(o.title)-1;
         return i>=0&&i<6&&o.generation&&o.space&&o.at&&titles_[i].Publish(o);
     }
-    uint64_t Read(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) const noexcept
+    Observation Fresh(GameTitle title,uint32_t generation,uint64_t space,uint64_t now,uint64_t maxAge=150) const noexcept
     {
         const int i=static_cast<int>(title)-1;
         Observation o{};
         if(i<0||i>=6||!titles_[i].Read(o)||o.title!=title||o.generation!=generation||
-            o.space!=space||!o.at||now<o.at||now-o.at>150) return 0;
-        return o.identity;
+            o.space!=space||!o.at||now<o.at||now-o.at>maxAge) return {};
+        return o;
+    }
+    uint64_t Read(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) const noexcept
+    {
+        return Fresh(title,generation,space,now).identity;
     }
 };
 }

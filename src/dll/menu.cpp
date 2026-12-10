@@ -3530,7 +3530,23 @@ namespace
         {
         changed |= ImGui::Checkbox("Aim melee with your head", &g_config.head_aim_melee);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Aim the melee button and gesture-triggered melee where you look. Physical contact melee still strikes where your hand makes contact.");
+            ImGui::SetTooltip("Aim button melee, gesture melee and the primary attack of recognized melee weapons where you look. Physical contact follows your hand.");
+        if (TitleAdapter_GetActiveTitle() == GameTitle::Halo3) {
+            changed |= ImGui::Checkbox("Native sword swing", &g_config.native_sword_swing);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Show the original first-person sword arm and blade motion on trigger attacks. Experimental left-hand anatomical alignment uses its tracked pose.");
+            const auto held = VR_PrimaryMeleeModel(GameTitle::Halo3, GetTickCount64(), true);
+            if (g_config.head_aim_melee && held.identity && held.identity <= UINT32_MAX &&
+                (!held.melee || held.identity == g_config.head_aim_club_model)) {
+                bool marked = held.identity == g_config.head_aim_club_model;
+                if (ImGui::Checkbox("Treat this weapon as a custom golf club", &marked)) {
+                    g_config.head_aim_club_model = marked ? held.identity : 0;
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("For custom maps without readable tag names. Remembers one Halo 3 club model.");
+            }
+        }
         changed |= ImGui::Checkbox("True physical melee (experimental)",
                                    &g_config.physical_melee);
         SingleplayerOnly("In co-op, a swing presses the game's melee instead, automatically.");

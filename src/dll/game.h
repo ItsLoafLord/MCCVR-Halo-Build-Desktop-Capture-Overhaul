@@ -541,6 +541,7 @@ void Game_SetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
 void Game_ClearGrenadeThrowAimOverride() noexcept;
 bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
     uint64_t nowMs, float outTrackingDir[3]) noexcept;
+void Game_SampleSwordTrigger(uint64_t now, bool down, bool cancel) noexcept;
 void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
                               bool suppressed) noexcept;
 bool Game_GetActionAimOverride(GameTitle title, uint32_t generation,

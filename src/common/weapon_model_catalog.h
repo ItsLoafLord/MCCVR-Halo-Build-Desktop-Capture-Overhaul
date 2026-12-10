@@ -31,6 +31,17 @@ inline bool UsesTokenGeometry(const Model* model) noexcept
 #include "weapon_models.generated.h"
 namespace weapon_model
 {
+inline bool IsSword(const Model* model) noexcept
+{
+    return model && (strcmp(model->name,"fp_energy_blade")==0 || strcmp(model->name,"energy_sword")==0 ||
+        strcmp(model->name,"storm_energy_sword")==0 || strcmp(model->name,"storm_flood_sword")==0);
+}
+inline bool PrimaryIsMelee(const Model* model) noexcept
+{
+    return IsSword(model) || (model && (strcmp(model->name,"fp_gravity_hammer")==0 ||
+        strcmp(model->name,"gravity_hammer")==0 || strcmp(model->name,"storm_gravity_hammer")==0));
+}
+
 // A held weapon that aims one-handed; every other weapon with a grip zone aims two-handed. The grip point's distance
 // is no guide: the Needler's sits beside the SMG's, the Plasma Pistol's reads as a long gun's, and an SMG at the range
 // read both ways from grip to grip. The plasma rifles are held the same way, whatever the name says. The Spiker

@@ -21,8 +21,10 @@ bool LegacyReadWeaponRenderModelChecksum(GameTitle title,uint16_t,uint32_t& resu
 {readTitle=title;result=fixtureChecksum;return fixtureRead;}
 bool LegacyClassifyRuntimeWeapon(GameTitle,uint16_t,uint32_t,const BoneMatrix*,const int32_t*)
 {return fixtureHeld;}
-void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity) noexcept
-{++observations;observedTitle=title;observedGeneration=generation;observedIdentity=identity;}
+std::atomic<uint64_t> g_halo3ClubRenderTag{UINT64_MAX};
+bool observedClub{};
+void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity,bool club = false) noexcept
+{observedClub=club;++observations;observedTitle=title;observedGeneration=generation;observedIdentity=identity;}
 // This fixture extracts the production observer bodies but deliberately does not
 // exercise the separate secondary-presentation path.
 void VR_ObserveSecondaryWeaponModel(GameTitle,uint32_t,uint64_t) noexcept {}
@@ -41,6 +43,11 @@ void Check(bool ok,const char* message)
 {++checks;if(!ok){++failures;std::printf("FAIL: %s\n",message);}}
 int main()
 {
+    Check(weapon_model::IsSword(weapon_model::Find(GameTitle::Halo3,0x1c080c11)) &&
+          weapon_model::PrimaryIsMelee(weapon_model::Find(GameTitle::Halo3,0x161a180b)) &&
+          !weapon_model::PrimaryIsMelee(weapon_model::Find(GameTitle::Halo3,0x18070710)) &&
+          !weapon_model::PrimaryIsMelee(nullptr), "sword and hammer trigger aim excludes guns and unknown models");
+
     // Every title's Needler, Plasma Pistol, plasma rifles, magnums, Spiker, Mauler and Boltshot aim one-handed by name,
     // and nothing else does (the SMGs above all); the Needle Rifle is a long gun, and a plasma cannon or launcher is not
     // a plasma rifle.
@@ -112,6 +119,10 @@ int main()
         Check(!observations,"unfamiliar body/scene model cannot fabricate a generic magazine");
         fixtureHeld=true;LegacyObserveReloadModel(title,123,7,&primary,&remap);
         Check(observations==1&&observedIdentity==fixtureChecksum,"proven appended custom weapon publishes live identity");
+        g_halo3ClubRenderTag.store((uint64_t{7}<<32)|123u);
+        LegacyObserveReloadModel(title,123,7,&primary,&remap);
+        Check(observedClub==(title==GameTitle::Halo3),"golf model belongs to its title and map generation");
+        g_halo3ClubRenderTag.store(UINT64_MAX);
         fixtureChecksum=0;LegacyObserveReloadModel(title,123,7,&primary,&remap);
         Check(observedIdentity==weapon_model::LiveIdentity(0,123),"custom model with absent import checksum uses bounded native tag identity");
         fixtureRead=false;observations=0;LegacyObserveReloadModel(title,123,7,&primary,&remap);

@@ -4,6 +4,7 @@
 #include "../common/reach_weapon_defaults.h"
 #include "../common/visual_aim.h"
 #include "../common/weapon_alignment.h"
+#include "../common/sword_swing.h"
 #include "../common/weapon_animation_motion.h"
 #include "../common/dlss_logic.h"
 #include "contact_melee_queue.h"
@@ -9108,6 +9109,8 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         }
     }
 
+#include "halo3_sword_swing.inl"
+
     void __fastcall FpVisiblePaletteHook(uint16_t tag, const BoneMatrix* root,
                                          BoneMatrix* destination, uintptr_t unused,
                                          const BoneMatrix* source, const int32_t* boneMap)
@@ -9196,6 +9199,9 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 LegacyCollisionIgnoredObject(GameTitle::Halo3),
                 collisionGeneration);
         }
+
+        if (reconstructed && selectedSource==g_fpPaletteScratch)
+            ApplyHalo3SwordSwing(context,g_fpUnmodifiedInterpolations[context.slot]);
 
         // FLOATING HANDS (optional, OFF by default): a pure presentation filter
         // over the already-solved palette. The VRIK solve above still tracks the
@@ -30663,7 +30669,11 @@ static constexpr bool kOdstMappedFpEnabled = false;
             if((primary||secondary) && LegacyReadWeaponRenderModelChecksum(title,renderModelTag,identity) &&
                 (held||weapon_model::Find(title,identity))) {
                 const auto model=weapon_model::LiveIdentity(identity,renderModelTag);
-                if(primary)VR_ObserveWeaponModel(title,generation,model);
+                if(primary) {
+                    const bool club = title == GameTitle::Halo3 &&
+                        g_halo3ClubRenderTag.load(std::memory_order_acquire) == ((uint64_t(generation) << 32) | renderModelTag);
+                    VR_ObserveWeaponModel(title,generation,model,club);
+                }
                 else VR_ObserveSecondaryWeaponModel(title,generation,model);
             }
         }
@@ -55422,6 +55432,12 @@ bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
     return false;
 }
 
+void Game_SampleSwordTrigger(uint64_t now, bool down, bool cancel) noexcept
+{
+    if (cancel || down)
+        (void)g_swordTrigger.Publish({TitleAdapter_GetGeneration(GameTitle::Halo3),cancel ? 0 : now});
+}
+
 void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
                               bool suppressed) noexcept
 {
@@ -57330,6 +57346,8 @@ void Game_AutoVrTick()
                     Name(Outcome::Posed),at(Outcome::Posed),
                     Name(Outcome::RepeatSubmission),at(Outcome::RepeatSubmission));
             }
+            if (const unsigned draws=g_swordDraws.exchange(0,std::memory_order_relaxed))
+                LOG("Halo 3 sword: native swing used on %u first-person arm/weapon draws in this window",draws);
             static uint64_t heldReported[2]{};
             const uint64_t heldRight=g_heldControllerSolves[0].load(std::memory_order_relaxed)-heldReported[0];
             const uint64_t heldLeft=g_heldControllerSolves[1].load(std::memory_order_relaxed)-heldReported[1];
