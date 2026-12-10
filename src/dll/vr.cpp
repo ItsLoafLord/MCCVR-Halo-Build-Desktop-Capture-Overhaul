@@ -10533,12 +10533,14 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
     // A pair (eye 2) is shown as two quads at the same place, each seen by one eye from its own image. Returns how
     // many quads were prepared (0: the latest picture is not the frame's).
     int PrepareAimFrameQuad(bool monoFrame, int monoEye, bool haveAim, const float aimQ[4],
-                            const XrCompositionLayerProjectionView* views, XrCompositionLayerQuad quads[2])
+                            const XrCompositionLayerProjectionView* views, XrCompositionLayerQuad quads[2],
+                            float& pictureAspect)
     {
+        pictureAspect = 0.f;
         const int eye = g_aimFramePicture.eye.load(std::memory_order_acquire);
         const int title = g_aimFramePicture.title.load(std::memory_order_relaxed);
         const bool pair = eye == 2;
-        if (!haveAim || !views || !g_stereoChain || eye < 0 ||
+        if (!views || !g_stereoChain || eye < 0 ||
             (pair ? monoFrame : (!monoFrame || eye != monoEye ||
                                  title != g_monoPictureTitle.load(std::memory_order_acquire))) ||
             title != static_cast<int>(TitleAdapter_GetActiveTitle()))
@@ -10548,6 +10550,10 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         const float widthDeg = g_aimFramePicture.widthDeg.load(std::memory_order_relaxed);
         if (!(tanX > 1.0e-4f) || !(tanY > 1.0e-4f) || !(widthDeg > 1.0f) || !(widthDeg < 170.0f))
             return 0;
+        // The recording can present the flat zoom picture even when tracking
+        // cannot orient an upright quad (in particular, while aiming straight down).
+        pictureAspect = tanX / tanY;
+        if (!haveAim) return 0;
         const XrQuaternionf aim{aimQ[0], aimQ[1], aimQ[2], aimQ[3]};
         XrVector3f forward = Rotate(aim, {0.0f, 0.0f, -1.0f});
         const float fl = sqrtf(forward.x * forward.x + forward.y * forward.y + forward.z * forward.z);
@@ -19143,6 +19149,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                 XrQuaternionf desktopMirrorSourceOrientation{};
                 bool desktopMirrorTheater = false;
                 bool desktopMirrorAimFrame = false;
+                float zoomPictureAspect = 0.f;
                 const int desktopMirrorEye = monoFrame
                     ? monoEye
                     : std::clamp(g_config.desktop_mirror_eye, 0, 1);
@@ -20542,10 +20549,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                         // place of the projection layer.
                         const int aimFrameQuadCount = reachProjectionAdmitted && !theaterPresentation
                             ? PrepareAimFrameQuad(monoFrame, monoEye, haveAim, aimQ, projectionViews.data(),
-                                                  aimFrameQuads)
+                                                  aimFrameQuads, zoomPictureAspect)
                             : 0;
                         const bool aimFrameQueued = aimFrameQuadCount > 0;
-                        desktopMirrorAimFrame = aimFrameQueued;
+                        desktopMirrorAimFrame = aimFrameQueued ||
+                            (zoomPictureAspect > 0.f && TitleAdapter_GetActiveTitle() == GameTitle::Halo3);
                         if (g_config.match_openxr_resolution && reachProjectionAdmitted &&
                             nativeFovValid && projection.viewCount == 2 && !monoFrame &&
                             !aimFrameQueued && !theaterPresentation &&
@@ -21821,11 +21829,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             viewerParams.horizontalFovDeg = g_config.desktop_mirror_fov;
                             const float coverHalfX = stereoCoverHalfX[desktopMirrorEye];
                             const float coverHalfY = stereoCoverHalfY[desktopMirrorEye];
-                            float aimFrameAspect = 0.0f;
                             if (desktopMirrorAimFrame)
                             {
                                 // Preserve the full zoom picture. Its recording HUD uses output coordinates.
-                                aimFrameAspect = aimFrameQuads[0].size.width / aimFrameQuads[0].size.height;
                                 g_desktopMirrorSmoother.Reset();
                                 g_spectatorWindowSmoother.Reset();
                             }
@@ -21868,7 +21874,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     viewerParams.smoothing = 0;
                                 }
                             }
-                            const float contentAspect = desktopMirrorAimFrame ? aimFrameAspect : viewerParams.submittedEye.aspect;
+                            const float contentAspect = desktopMirrorAimFrame ? zoomPictureAspect : viewerParams.submittedEye.aspect;
                             auto setOverlays = [&](vr_desktop_mirror::ShaderConstants& c) {
                                 const auto& geometry = g_dlssEye[monoFrame ? monoEye : desktopMirrorEye];
                                 if (viewerParams.motionSerial) {

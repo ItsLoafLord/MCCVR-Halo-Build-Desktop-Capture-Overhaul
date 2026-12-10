@@ -81,6 +81,15 @@ int main() {
             assert(std::fabs(a.x*w*visor.sx+visor.dx-(a.x+.1f)*w)<.001f);
         }
     }
+    // The entire zoom mask, including artwork in an inset native viewport,
+    // must line up with the same part of the scene as it does on the headset quad.
+    for (auto eye : {std::pair<float,float>{3816,2752}, {2560,1440}, {2048,2048}}) {
+        const auto z=halo3_presentation::RecordingZoomFrame(eye.first,eye.second);
+        for (float uv : {0.f,.15f,.5f,.85f,1.f}) {
+            assert(std::fabs((uv*eye.first*z.sx+z.dx)/1920-uv)<1.e-6f);
+            assert(std::fabs((uv*eye.second*z.sy+z.dy)/1080-uv)<1.e-6f);
+        }
+    }
     // Reclaimer reported a 3816x2752 eye, .5002/.2850 safe frame and
     // a 200-unit downward shift of both the tracker and its contacts.
     for (const unsigned canvasHeight : {720u,580u}) {

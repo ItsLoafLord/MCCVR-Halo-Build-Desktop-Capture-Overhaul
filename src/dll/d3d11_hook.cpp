@@ -716,6 +716,11 @@ public:
             } else g_origOMSetRenderTargets(ctx_,1,&visor_,nullptr);
             draw();
         }
+        if (recording_ && Game_IsAimFramePass()) {
+            ApplyLayout(recording_, halo3_presentation::RecordingZoomFrame(float(width_), float(height_)));
+            draw();
+            return;
+        }
         if (recording_ && !(captureBorder_ && g_config.desktop_capture_hide_visor)) {
             // Stock visor art can use the centre anchor. Only an explicit
             // artwork mark opts a draw into hiding; centred HUD remains visible.
@@ -733,7 +738,8 @@ public:
                 safeY = frame.safeY;
                 canvasHeight = frame.canvasHeight;
             } else if (!Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
-                safeX = safeY = g_hostIsProjectReclaimer ? .97f : halo3_presentation::stockSafeFrame;
+                safeX = safeY = g_hostIsProjectReclaimer && !lifted::Active()
+                    ? .97f : halo3_presentation::stockSafeFrame;
             const auto layout = halo3_presentation::RecordingLayout(visorLayout ? -1 : group_,
                 vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, safeX, safeY, scale,
                 hud_visibility::drawShiftY, canvasHeight);

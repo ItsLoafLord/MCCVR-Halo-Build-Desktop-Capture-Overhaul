@@ -43,6 +43,12 @@ inline Transform HeadsetLayout(int group, float w, float h, float scale, float x
     return {scale,scale,w*(a.x*(1-scale)+x),h*(a.y*(1-scale)+y)};
 }
 
+// The native aim frame already contains the zoom HUD laid out for its flat picture.
+// Replay its geometry in the same normalized bounds as the captured zoomed scene.
+inline Transform RecordingZoomFrame(float eyeWidth, float eyeHeight) noexcept {
+    return {width / eyeWidth, height / eyeHeight, 0.f, 0.f};
+}
+
 // Undo the eye's horizontal and vertical safe-frame scales before restoring
 // Halo 3's stock widescreen margins. The viewport can be offset within the eye.
 // At 100% all widgets share this map, preserving their authored relative placement.
