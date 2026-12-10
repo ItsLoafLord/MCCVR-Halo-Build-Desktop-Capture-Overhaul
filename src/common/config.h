@@ -808,6 +808,10 @@ struct Config
     // Blender-authored point instead of the third-person chase position; head
     // look and leaning stay fully live. 0 restores the stock chase view.
     bool vehicle_first_person = true;
+    int halo3_death_camera = 0; // stock, VR death camera, follow body
+    bool halo3_death_head_controls = true;
+    bool halo3_death_full_rotation = false;
+    bool halo3_pickup_first_person = false;
     // + = toward the windshield / raise out of the seat / vehicle's right.
     float vehicle_cam_forward_m = kVehicleCamForwardDefault;
     float vehicle_cam_up_m = kVehicleCamUpDefault;

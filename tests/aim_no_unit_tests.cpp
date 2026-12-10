@@ -1,6 +1,7 @@
 // The free camera with no player unit (src/common/aim_no_unit_logic.h): the debounce that decides it, its
 // fail-open rules, the release on respawn, and the frame the aim servo composes and actuates while it holds.
 #include "aim_no_unit_logic.h"
+#include "halo3_death_camera_logic.h"
 #include <cstdio>
 #include <initializer_list>
 
@@ -175,6 +176,29 @@ void TestFrame()
               !aim_no_unit::TitlePublishes(GameTitle::None),
           "Halo 2, CE and no title do not");
 }
+void TestDeathCamera()
+{
+    using namespace halo3_death_camera;
+    Vec forward{}, up{};
+    const Vec north{1,0,0}, worldUp{0,0,1};
+    Check(HeadBasis(north, worldUp, {}, 0.f, forward, up) &&
+          Dot(forward,north) > .999f && Dot(up,worldUp) > .999f,
+          "neutral tracking preserves the level camera basis");
+    Check(HeadBasis(north, worldUp*-1.f, {}, 0.f, forward, up) &&
+          Dot(up,worldUp) < -.999f, "full rotation preserves an upside-down body");
+    constexpr float half = .70710678f;
+    Check(HeadBasis(north, worldUp, {0,-half,0,half}, 1.57079633f, forward, up) &&
+          Dot(forward,north) > .999f, "entry heading cancels the initial headset yaw");
+    Check(HeadBasis(north, worldUp, {0,-half,0,half}, 0.f, forward, up) &&
+          forward.y < -.999f, "headset yaw turns the death camera");
+    Check(!HeadBasis(north, north, {}, 0.f, forward, up), "invalid camera basis fails open");
+    const Vec ahead=Dolly({}, {1,0,1}, 1.f, .05f, 1.f);
+    const Vec back=Dolly(ahead, {1,0,1}, -1.f, .05f, 1.f);
+    Check(ahead.x > 0.f && ahead.z == 0.f && std::abs(back.x) < .0001f,
+          "left stick moves forward and back along the view heading");
+    Check(Dolly({}, north, .1f, .05f, 1.f).x == 0.f, "stick noise does not drift");
+    Check(Dolly({8,0,0}, north, 1.f, .05f, 1.f).x <= 8.f, "camera movement stays bounded");
+}
 } // namespace
 
 int main()
@@ -185,6 +209,7 @@ int main()
     TestRelease();
     TestFailOpen();
     TestFrame();
+    TestDeathCamera();
     std::printf("aim_no_unit_tests: %u checks, %u failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

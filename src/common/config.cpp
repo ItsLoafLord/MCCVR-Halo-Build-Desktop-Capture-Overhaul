@@ -2348,6 +2348,14 @@ void ConfigLoad(const wchar_t* path)
             continue; // retired switches; accept old config files quietly
         else if (!strcmp(key, "dpad_hand"))
             g_config.dpad_hand = atoi(val) != 0 ? 1 : 0;
+        else if (!strcmp(key, "halo3_death_camera"))
+            g_config.halo3_death_camera = std::clamp(atoi(val), 0, 2);
+        else if (!strcmp(key, "halo3_death_head_controls"))
+            ParseBoolSetting(key, val, g_config.halo3_death_head_controls);
+        else if (!strcmp(key, "halo3_death_full_rotation"))
+            ParseBoolSetting(key, val, g_config.halo3_death_full_rotation);
+        else if (!strcmp(key, "halo3_pickup_first_person"))
+            ParseBoolSetting(key, val, g_config.halo3_pickup_first_person);
         else if (!strcmp(key, "vehicle_first_person"))
             g_config.vehicle_first_person = atoi(val) != 0;
         else if (!strcmp(key, "vehicle_cam_forward_m"))
@@ -3571,6 +3579,11 @@ void ConfigSave()
     fprintf(f, "# (default %.2f, range -0.3 to 0.3; ~0.11 is about 4 inches)\n",
             d.muzzle_height_m);
     fprintf(f, "muzzle_height_m = %.2f\n\n", SharedAlignmentValue(&Config::muzzle_height_m));
+    fprintf(f, "# Halo 3 death camera: 0 stock, 1 VR death camera, 2 follow body.\n");
+    fprintf(f, "halo3_death_camera = %d\nhalo3_death_head_controls = %d\n"
+               "halo3_death_full_rotation = %d\nhalo3_pickup_first_person = %d\n\n",
+            g_config.halo3_death_camera, g_config.halo3_death_head_controls ? 1 : 0,
+            g_config.halo3_death_full_rotation ? 1 : 0, g_config.halo3_pickup_first_person ? 1 : 0);
     fprintf(f, "# -------------------------------------------------------------------\n");
     fprintf(f, "#  FIRST-PERSON VEHICLES\n");
     fprintf(f, "#  Sit in the seat instead of floating behind the vehicle.\n");

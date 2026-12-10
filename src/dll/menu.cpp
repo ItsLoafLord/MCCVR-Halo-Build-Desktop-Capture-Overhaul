@@ -1328,6 +1328,22 @@ namespace
 
         if (CategorySection section{Cat_Comfort}; section.visible)
         {
+        if (SectionHeader("Death Camera (Halo 3)##section", ImGuiTreeNodeFlags_None))
+        {
+            changed |= Combo("Death camera", &g_config.halo3_death_camera,
+                             "Stock\0VR death camera\0Follow body\0");
+            if (g_config.halo3_death_camera == 1)
+            {
+                changed |= ImGui::Checkbox("Headset steering and left-stick movement",
+                                           &g_config.halo3_death_head_controls);
+                ImGui::TextDisabled("Look to steer. Push the left stick forward or back to move.");
+            }
+            if (g_config.halo3_death_camera == 2)
+            {
+                changed |= ImGui::Checkbox("Full rotation with the body", &g_config.halo3_death_full_rotation);
+                ImGui::TextDisabled("Follow the fallen character's head. Full rotation follows flips.");
+            }
+        }
         if (SectionHeader("Virtual screen##section", ImGuiTreeNodeFlags_None))
         {
         // These two used to stop at 10 m even though the config file accepts 20,
@@ -3064,6 +3080,10 @@ namespace
 
         if (SectionHeader("Hand-held weapon##section", ImGuiTreeNodeFlags_None))
         {
+        changed |= ImGui::Checkbox("First-person carried heavy weapons (Halo 3)",
+                                   &g_config.halo3_pickup_first_person);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("View carried heavy weapons from your character's eyes, including detached turrets.");
         if(ImGui::Checkbox("Per-gun alignment",&g_config.per_gun_alignment))
         { Config_RefreshWeaponProfile();changed=true; }
         if(g_config.per_gun_alignment)

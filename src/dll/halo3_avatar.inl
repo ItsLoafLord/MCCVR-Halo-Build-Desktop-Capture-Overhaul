@@ -22,6 +22,38 @@ bool SeatBodyGate() noexcept {
         !exclusive_input::Active()&&TitleAdapter_GetActiveTitle()==GameTitle::Halo3&&
         (mode==RuntimeMode::Vehicle||mode==RuntimeMode::Turret);
 }
+bool HeadCameraGate() noexcept
+{
+    const auto mode = TitleAdapter_GetRuntimeMode();
+    return g_enabled.load(std::memory_order_relaxed) && VR_IsStereoEnabled() &&
+        !g_scopeRenderActive.load(std::memory_order_acquire) && !VR_IsCutsceneTheaterActive() &&
+        !VR_IsPausePresentation() && !VR_IsPausePresentationTarget() && !exclusive_input::Active() &&
+        TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        (mode == RuntimeMode::Gameplay || mode == RuntimeMode::Dead);
+}
+
+uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
+{
+    if (!origin || !g_config.halo3_pickup_first_person ||
+        TitleAdapter_GetRuntimeMode() != RuntimeMode::Gameplay || !g_halo3PlayerUnitGetter)
+        return UINT32_MAX;
+    __try {
+        int32_t directorMode = -1, perspective = -1, scene = -1, shot = -1;
+        if (!ReadHalo3DirectorCamera(generation, directorMode, perspective) || perspective != 1 ||
+            (directorMode != 0 && directorMode != 1) ||
+            ReadCinematicControl(scene, shot) != CinematicControlState::PlayerControlled) return UINT32_MAX;
+        const uint32_t unit = static_cast<uint32_t>(g_halo3PlayerUnitGetter(0));
+        const auto* body = Halo3MeleeSelectionObject(unit, 0);
+        uint32_t held[2]{};
+        if (!body || *reinterpret_cast<const int16_t*>(body + kHalo3UnitSeatWordOffset) != -1 ||
+            !Halo3ReadOwnedWeapons(unit, held, false)) return UINT32_MAX;
+        const auto* weapon = Halo3MeleeSelectionObject(held[0], 2);
+        if (weapon && Halo3IsCarriedHeavyTag(*reinterpret_cast<const uint16_t*>(weapon), generation) &&
+            Halo3HeadlessMarker(unit, generation, origin)) return unit;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return UINT32_MAX;
+}
+
 bool Capture(uint32_t unit,void* info,Candidate& out) {
     if(!info||unit!=pair.unit||Read<uint32_t>(info,0x48)!=unit||
        (Read<uint32_t>(info,0x58)&0x10)||!runtime.world)return false;
@@ -115,8 +147,23 @@ __declspec(noinline) void Observe(uint16_t tag,const BoneMatrix* destination) {
     if(fault)Fault();
     runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
 }
-__declspec(noinline) void Begin(const void* centerCamera) {
-    if(!BeginPairState())return;
+__declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) {
+    if(!BeginPairState())return false;
+    const uint32_t generation = g_halo3RuntimeGeneration.load(std::memory_order_acquire);
+    if (HeadCameraGate() && Halo3HeadlessCameraReady(generation)) {
+        const auto& death = g_halo3DeathView;
+        const uint64_t now = GetTickCount64();
+        const bool followBody = g_config.halo3_death_camera == halo3_death_camera::kBody &&
+            death.generation == generation && death.headlessUnit != UINT32_MAX &&
+            now >= death.lastMs && now - death.lastMs <= 150;
+        const uint32_t unit = followBody ? death.headlessUnit : CarriedHeavyCamera(generation, carriedOrigin);
+        if (unit != UINT32_MAX) {
+            pair.seatBody = pair.headCamera = true;
+            pair.seatUnit = unit;
+            pair.seatGeneration = generation;
+            return !followBody;
+        }
+    }
     volatile bool fault=false;
     __try {
         const auto& tracking=g_fpStereoSolveScope.anatomicalTracking;
@@ -192,10 +239,21 @@ __declspec(noinline) void Begin(const void* centerCamera) {
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){fault=true;}
     if(fault)Fault();
+    return false;
 }
 void End() noexcept {EndPairState();}
 }
-void BeginHalo3AvatarPair(const void* centerCamera){halo3_avatar_native::Begin(centerCamera);}
+bool Halo3HeadlessCameraReady(uint32_t generation) noexcept
+{
+    const auto& hooks = halo3_avatar_native::runtime;
+    return generation && hooks.enabled.load(std::memory_order_acquire) &&
+        !hooks.faulted.load(std::memory_order_acquire) &&
+        hooks.generation.load(std::memory_order_acquire) == generation;
+}
+bool BeginHalo3AvatarPair(const void* centerCamera, float* carriedOrigin)
+{
+    return halo3_avatar_native::Begin(centerCamera, carriedOrigin);
+}
 void EndHalo3AvatarPair(){halo3_avatar_native::End();}
 void ObserveHalo3AvatarFp(uint16_t tag,const BoneMatrix* destination){halo3_avatar_native::Observe(tag,destination);}
 
@@ -208,7 +266,9 @@ Level RequestedLevel() noexcept {
     if(g_config.experimental_body_ik)return Level::Full;
     // A seat's body, or a camera hiding regions of its vehicle: the same four hooks.
     const bool body=g_config.vehicle_first_person&&g_config.vehicle_hide_body&&Halo3VehicleCameraHeadlessBodyWanted();
-    return body||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
+    const bool headCamera = g_config.halo3_pickup_first_person ||
+        g_config.halo3_death_camera == halo3_death_camera::kBody;
+    return body||headCamera||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
 }
 // The hooks (in the order of the bindings below) each level installs.
 bool LevelHooks(Level level,unsigned index) noexcept {

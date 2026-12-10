@@ -31,6 +31,23 @@ inline constexpr size_t kHalo3VehicleNameCapacity = 64;
 // Published by the cold worker for the camera thread: per tag index, Halo3PathVerdict of its name.
 // Compare a complete generation/tag pair. A tag index alone is map-local.
 std::atomic<uint64_t> g_halo3ClubRenderTag{UINT64_MAX};
+constexpr std::string_view kHalo3CarriedHeavyPaths[]{
+    R"(objects\weapons\turret\machinegun_turret\machinegun_turret)",
+    R"(objects\weapons\turret\plasma_cannon\plasma_cannon)",
+    R"(objects\weapons\turret\missile_pod\missile_pod)",
+    R"(objects\weapons\turret\flamethrower\flamethrower)",
+    R"(objects\weapons\support_high\flak_cannon\flak_cannon)",
+};
+std::atomic<uint64_t> g_halo3CarriedHeavyTags[std::size(kHalo3CarriedHeavyPaths)]{};
+
+bool Halo3IsCarriedHeavyTag(uint16_t definition, uint32_t generation) noexcept
+{
+    if (!generation || definition == UINT16_MAX) return false;
+    const uint64_t key = (uint64_t(generation) << 32) | definition;
+    for (const auto& tag : g_halo3CarriedHeavyTags)
+        if (tag.load(std::memory_order_acquire) == key) return true;
+    return false;
+}
 struct Halo3TagPathPublished
 {
     std::atomic<uint32_t> seq{0};        // even = stable
@@ -149,6 +166,7 @@ void Halo3TagPathsPublish(uint32_t generation, const uint8_t* verdicts, uint32_t
 void Halo3TagNamesForget(bool release)
 {
     g_halo3ClubRenderTag.store(UINT64_MAX, std::memory_order_release);
+    for (auto& tag : g_halo3CarriedHeavyTags) tag.store(0, std::memory_order_release);
     Halo3TagNameState& names = g_halo3TagNames;
     if (names.published)
         Halo3TagPathsPublish(0, nullptr, 0);
@@ -263,6 +281,7 @@ std::string Halo3TagNamesLoad(uint32_t generation)
     names.verdicts.assign(header.nameCount, kHalo3PathNoName);
     uint32_t named = 0, stock = 0;
     uint64_t clubTag = UINT64_MAX;
+    uint64_t carriedHeavyTags[std::size(kHalo3CarriedHeavyPaths)]{};
     for (uint32_t i = 0; i < header.nameCount; ++i)
     {
         const std::string_view path = tn::NameAt(table, i);
@@ -271,12 +290,17 @@ std::string Halo3TagNamesLoad(uint32_t generation)
         ++named;
         if (tn::EqualNoCase(path, R"(objects\levels\dlc\shared\golf_club\fp_golf_club\fp_golf_club)"))
             clubTag = (uint64_t(generation) << 32) | i;
+        for (size_t heavy = 0; heavy < std::size(kHalo3CarriedHeavyPaths); ++heavy)
+            if (tn::EqualNoCase(path, kHalo3CarriedHeavyPaths[heavy]))
+                carriedHeavyTags[heavy] = (uint64_t(generation) << 32) | i;
         names.verdicts[i] = Halo3PathVerdict(path.data(), path.size());
         stock += names.verdicts[i] != kHalo3PathNotStock ? 1u : 0u;
     }
     names.stamp = Halo3TagNamesStamp(names.headerBytes.data());
     Halo3TagPathsPublish(generation, names.verdicts.data(), header.nameCount);
     g_halo3ClubRenderTag.store(clubTag, std::memory_order_release);
+    for (size_t heavy = 0; heavy < std::size(g_halo3CarriedHeavyTags); ++heavy)
+        g_halo3CarriedHeavyTags[heavy].store(carriedHeavyTags[heavy], std::memory_order_release);
     LOG("H3 tag names: %u of %u tags named in %s (%s; the scenario's path at tag %04X), %u KB copied from the game's "
         "own table; %u carry a stock vehicle's path (a vehicle's model, collision and the like share its name). A "
         "vehicle at any other path is one the mod does not know, named by its tag",

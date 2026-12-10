@@ -11190,6 +11190,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
     XrAction g_actX = XR_NULL_HANDLE, g_actY = XR_NULL_HANDLE;
     XrAction g_actClickL = XR_NULL_HANDLE, g_actClickR = XR_NULL_HANDLE;
     VrPadState g_padState{};
+    std::atomic<float> g_deathCameraMoveY{0.f};
+    std::atomic<uint64_t> g_deathCameraMoveMs{0};
     ControllerFingerSample g_controllerFingerSample{};
     float g_nativePointerTrigger = 0;
     float g_nativePointerStickX = 0.0f, g_nativePointerStickY = 0.0f; // beside the trigger: the pointer's input consumes the stick
@@ -16690,6 +16692,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         }
         else pad.supportOnOneHandedGun=false;
         g_padState = pad;
+        g_deathCameraMoveY.store(pad.valid && !pad.exclusiveInput ? pad.moveY : 0.f, std::memory_order_relaxed);
+        g_deathCameraMoveMs.store(inputNow, std::memory_order_release);
         g_thumbrestDpadSampleMs.store(pad.thumbrestDpad ? inputNow : 0,
             std::memory_order_release);
         LeaveCriticalSection(&g_headCs);
@@ -27105,6 +27109,14 @@ bool VR_GetHeadPose(float outQuat[4], float outPos[3])
 const char* VR_ControllerProfileName(bool left)
 {
     return vr_mapping::ProfileName(g_controllerProfiles[left?0:1].load(std::memory_order_acquire));
+}
+
+float VR_DeathCameraMoveStick(uint64_t nowMs) noexcept
+{
+    const uint64_t sample = g_deathCameraMoveMs.load(std::memory_order_acquire);
+    if (!sample || nowMs < sample || nowMs - sample > 100 || !VR_SessionFocused() || Menu_IsOpen())
+        return 0.f;
+    return g_deathCameraMoveY.load(std::memory_order_relaxed);
 }
 
 void VR_GetPadState(VrPadState& out)

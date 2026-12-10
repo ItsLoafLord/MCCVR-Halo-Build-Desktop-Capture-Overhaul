@@ -394,6 +394,7 @@ bool Halo4Type13LogInstall(uintptr_t base, size_t size, uint32_t generation);
 #include "../common/log.h"
 #include "../common/config.h"
 #include "../common/halo3_presentation.h"
+#include "../common/halo3_death_camera_logic.h"
 #include "../common/cutscene_theater_logic.h"
 #include "../common/halo3_cinematic_facing.h"
 #include "../common/halo3_theater_logic.h"
@@ -2869,7 +2870,7 @@ namespace
     void BindHalo3PartDraw(uintptr_t base,size_t size,uint32_t generation);
     bool RemoveHalo3PartDraw();
     void ReportHalo3PartDraw();
-    void BeginHalo3AvatarPair(const void* centerCamera);
+    bool BeginHalo3AvatarPair(const void* centerCamera, float* carriedOrigin);
     void EndHalo3AvatarPair();
     void ObserveHalo3AvatarFp(uint16_t tag,const BoneMatrix* destination);
     bool InstallHalo3DualAim(uintptr_t base, size_t size, uint32_t generation);
@@ -9961,6 +9962,11 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     // Whether the vehicle camera in use for the seat the player is in holds the exposure (vehicle_cameras.inl).
     bool Halo3VehicleCameraHoldsExposure();
 
+    const uint8_t* Halo3MeleeSelectionObject(uint32_t handle, uint8_t kind);
+    bool ApplyHalo3DeathCamera(CinematicControlState control, uint32_t generation,
+                              const float head[4], float headYaw, float* pos, float* fwd, float* up);
+    bool Halo3HeadlessCameraReady(uint32_t generation) noexcept;
+
     bool ApplyHeadLook(void* src)
     {
         // Every exit publishes what this pass lifted the view by (g_baseCamViewLiftZ): 0 unless it is
@@ -10034,6 +10040,12 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             TitleAdapter_PublishCinematicControl(
                 GameTitle::Halo3, cinematicGeneration, cinematicControl,
                 GetTickCount64());
+        }
+        if (ApplyHalo3DeathCamera(cinematicControl, cinematicGeneration, q, hy, pos, fwd, up))
+        {
+            g_baseCamViewLiftZ.store(0.f, std::memory_order_relaxed);
+            Halo3HeadRelativePublish(nullptr, nullptr, false);
+            return true; // do not train the persistent world-up estimate on the death view
         }
         if (cinematic && VR_IsCutsceneTheaterActive())
         {
@@ -11223,6 +11235,126 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if (outHeadMatrix)
             *outHeadMatrix = marker.matrix;
         return providerReturned ? Halo3HeadRead::Drawn : Halo3HeadRead::Simulated;
+    }
+
+    struct Halo3DeathView
+    {
+        uint32_t generation = 0;
+        uint32_t lastUnit = UINT32_MAX;
+        uint32_t headlessUnit = UINT32_MAX;
+        int mode = halo3_death_camera::kStock;
+        uint64_t lastMs = 0;
+        float nativeYaw = 0.f, headYaw = 0.f;
+        halo3_death_camera::Vec anchor{}, movement{};
+    };
+    thread_local Halo3DeathView g_halo3DeathView;
+    std::atomic<uint64_t> g_halo3DeathControlsMs{0};
+
+    int32_t Halo3DeathLocalUnit() noexcept
+    {
+        __try {
+            return g_halo3PlayerUnitGetter ? g_halo3PlayerUnitGetter(0) : -1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    }
+
+    bool Halo3HeadlessMarker(uint32_t unit, uint32_t generation, float position[3],
+                             Halo3Matrix4x3* matrix = nullptr) noexcept
+    {
+        if (unit == UINT32_MAX || !Halo3HeadlessCameraReady(generation)) return false;
+        __try {
+            const auto* object = Halo3MeleeSelectionObject(unit, 0);
+            if (!object) return false;
+            const auto result = Halo3ReadOccupantHead(static_cast<int32_t>(unit),
+                const_cast<uint8_t*>(object), true, position, matrix);
+            return result == Halo3HeadRead::Drawn || result == Halo3HeadRead::Simulated;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool ApplyHalo3DeathCamera(CinematicControlState control, uint32_t generation,
+                              const float head[4], float headYaw, float* pos, float* fwd, float* up)
+    {
+        namespace death = halo3_death_camera;
+        const int want = g_config.halo3_death_camera;
+        auto& view = g_halo3DeathView;
+        view.headlessUnit = UINT32_MAX;
+        g_halo3DeathControlsMs.store(0, std::memory_order_relaxed);
+        if (view.generation != generation) {
+            view = {};
+            view.generation = generation;
+        }
+        if (want == death::kStock || !VR_IsStereoEnabled() || VR_IsPausePresentation() ||
+            VR_IsPausePresentationTarget() || control != CinematicControlState::PlayerControlled)
+        {
+            view.mode = death::kStock;
+            view.lastUnit = UINT32_MAX;
+            return false;
+        }
+
+        int32_t mode = -1, perspective = -1;
+        if (!ReadHalo3DirectorCamera(generation, mode, perspective)) return false;
+        if (mode != death::kDeadDirectorMode)
+        {
+            view.mode = death::kStock;
+            if (want == death::kBody)
+                view.lastUnit = static_cast<uint32_t>(Halo3DeathLocalUnit());
+            return false;
+        }
+        if (want == death::kFree && !g_config.halo3_death_head_controls) {
+            view.mode = death::kStock;
+            return false;
+        }
+
+        const uint64_t now = GetTickCount64();
+        const auto vector = [](const float v[3]) { return death::Vec{v[0],v[1],v[2]}; };
+        const death::Vec nativePosition = vector(pos);
+        if (!weapon_interaction::Finite(nativePosition)) return false;
+        const bool entering = view.mode != want || now < view.lastMs || now - view.lastMs > 250;
+        const bool recenter = g_needRecenter.exchange(false, std::memory_order_acq_rel);
+        if (entering || recenter) {
+            view.nativeYaw = std::atan2(fwd[1], fwd[0]);
+            view.headYaw = headYaw;
+            view.anchor = nativePosition;
+            view.movement = {};
+        }
+        const float dt = entering ? 0.f : float(now - view.lastMs) * .001f;
+        view.lastMs = now;
+        view.mode = want;
+
+        death::Vec baseForward{std::cos(view.nativeYaw),std::sin(view.nativeYaw),0.f};
+        death::Vec baseUp{0.f,0.f,1.f};
+        const float blend = 1.f - std::exp(-std::min(dt,.05f) / .035f);
+        view.anchor = view.anchor + (nativePosition - view.anchor)*blend;
+        death::Vec position = view.anchor;
+        if (want == death::kBody) {
+            float bodyPosition[3]{};
+            Halo3Matrix4x3 body{};
+            if (Halo3HeadlessMarker(view.lastUnit, generation, bodyPosition, &body)) {
+                position = vector(bodyPosition);
+                if (entering && std::hypot(body.forward[0], body.forward[1]) > .01f) {
+                    view.nativeYaw = std::atan2(body.forward[1], body.forward[0]);
+                    baseForward = {std::cos(view.nativeYaw),std::sin(view.nativeYaw),0.f};
+                }
+                if (g_config.halo3_death_full_rotation) {
+                    baseForward = vector(body.forward);
+                    baseUp = vector(body.up);
+                }
+                view.headlessUnit = view.lastUnit;
+            }
+        }
+        death::Vec forward{}, vertical{};
+        if (!death::HeadBasis(baseForward, baseUp, {head[0],head[1],head[2],head[3]},
+                              view.headYaw, forward, vertical)) {
+            view.headlessUnit = UINT32_MAX;
+            return false;
+        }
+        if (want == death::kFree)
+            view.movement = death::Dolly(view.movement, forward, VR_DeathCameraMoveStick(now), dt, g_worldScale.load());
+        position = position + view.movement;
+        pos[0]=position.x; pos[1]=position.y; pos[2]=position.z;
+        fwd[0]=forward.x; fwd[1]=forward.y; fwd[2]=forward.z;
+        up[0]=vertical.x; up[1]=vertical.y; up[2]=vertical.z;
+        g_halo3DeathControlsMs.store(now, std::memory_order_release);
+        return true;
     }
 
     // WHY A SEAT HAS NO EYE (the sampler's THE EYE): counted on each sampler frame a seat has none, and reported once
@@ -14769,7 +14901,6 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         g_fpStereoSolveScope.armed = true;
         g_fpStereoSolveScope.twoHandAimActive = VR_IsTwoHandAiming();
         (void)VR_GetContactTrackingSnapshot(g_fpStereoSolveScope.anatomicalTracking);
-        BeginHalo3AvatarPair(saved);
         // MONO RENDERING (mono_view_logic.h): the world once, from between the eyes, for both of them. The one
         // pass is drawn as the eye the eye-order setting draws first, so what is done once a frame in that pass
         // (the crosshair's capture) is done in it; its camera has no eye offset and no cant, and its frustum
@@ -14804,6 +14935,9 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             aimRight[1] = aimFrame.forward[2] * aimFrame.up[0] - aimFrame.forward[0] * aimFrame.up[2];
             aimRight[2] = aimFrame.forward[0] * aimFrame.up[1] - aimFrame.forward[1] * aimFrame.up[0];
         }
+        float carriedOrigin[3]{};
+        const bool carriedView = BeginHalo3AvatarPair(saved,
+            (aimFrameFrame || cutsceneTheater) ? nullptr : carriedOrigin);
         bool aimFrameCapturedAll = true;
         const float aimFrameSpacing = aimFrameStereo ? g_config.aim_frame_3d_strength : 1.0f;
         const float aimFrameMeetWu = AimFrameMeetWu(GameTitle::Halo3, aimFrameStereo, aimFrameSpacing);
@@ -14825,6 +14959,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             VR_BeginRasterEye(eye);
             memcpy(camera, saved, sizeof(saved));
             float* pos = reinterpret_cast<float*>(camera);
+            if (carriedView) memcpy(pos, carriedOrigin, sizeof(carriedOrigin));
             const float sign = eye == 0 ? -1.0f : 1.0f;
             // Render from the exact eye offsets returned by xrLocateViews.
             // Quest 2's physical lens spacing is adjustable, and OpenXR may
@@ -60558,6 +60693,16 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     // motion can feed back into, and the servo parks inside its rest band so the 27.5% stick floor cannot hunt
     // round the target on two uncapped axes (seen as a circle / figure eight).
     const bool freeCamera = AimNoUnit_Step();
+    if (TitleAdapter_GetActiveTitle() == GameTitle::Halo3 &&
+        g_config.halo3_death_camera != halo3_death_camera::kStock)
+    {
+        const uint64_t active = g_halo3DeathControlsMs.load(std::memory_order_acquire);
+        const uint64_t now = GetTickCount64();
+        if (active && now >= active && now - active <= 150) {
+            outRx = outRy = 0.f; // headset steers the view without the native hand-aim servo
+            return true;
+        }
+    }
     const aim_no_unit::Frame aimFrame = aim_no_unit::FrameFor(freeCamera);
     // Preserve C-H2-43's rejected ON-FOOT hand-driven turning. A newly verified
     // native seated-local-unit sample admits the normal controller stick loop

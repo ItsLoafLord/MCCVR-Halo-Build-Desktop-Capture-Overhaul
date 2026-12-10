@@ -49,7 +49,9 @@ struct Pair {
     Candidate rows[4]{};
     // A SEAT'S BODY (a vehicle camera's "showHeadlessBody"): in a seat, where the avatar is never active. The unit whose
     // own rows are drawn without the head, and the hook generation that decided it.
-    bool seatBody=false;uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
+    bool seatBody=false;
+    bool headCamera=false; // carried weapon or the local player's fallen body
+    uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
     // A CAMERA'S "hideRegions" (halo3_vehicle_parts.inl): the seat's vehicle, its render model's tag index and region
     // count, and the regions its rows leave out; mask 0 = none.
     uint32_t hideObject=UINT32_MAX,hideModel=UINT32_MAX,hideRegions=0,hideMask=0,hideGeneration=0;
@@ -94,6 +96,7 @@ bool Current() noexcept;
 // The hooks are live for this world and the player looks through his own eyes in a VR gameplay frame. Unlike
 // Current() it does not ask for the full-body avatar: a seat's body needs only the exclusion and the regions.
 bool SeatBodyGate() noexcept;
+bool HeadCameraGate() noexcept;
 bool Capture(uint32_t unit,void* info,Candidate& out);
 bool IsOwnFpRow(void* model,void* info);
 bool SelectUpload(void* mesh,UploadScope& scope);
@@ -103,7 +106,8 @@ bool PairCurrent() noexcept {
     return pair.active&&!pair.rejected&&!pair.nestedDepth&&Current()&&pair.generation==runtime.generation.load(std::memory_order_acquire);
 }
 bool SeatBodyCurrent() noexcept {
-    return pair.seatBody&&!pair.rejected&&!pair.nestedDepth&&SeatBodyGate()&&
+    return pair.seatBody&&!pair.rejected&&!pair.nestedDepth&&
+        (pair.headCamera ? HeadCameraGate() : SeatBodyGate())&&
         pair.seatGeneration==runtime.generation.load(std::memory_order_acquire);
 }
 __declspec(noinline) bool SafeCapture(uint32_t unit,void* info,Candidate& out) {

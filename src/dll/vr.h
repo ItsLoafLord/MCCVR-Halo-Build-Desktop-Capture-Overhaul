@@ -1182,6 +1182,7 @@ struct VrPadState
 #endif
 };
 void VR_GetPadState(VrPadState& out);
+float VR_DeathCameraMoveStick(uint64_t nowMs) noexcept;
 const char* VR_ControllerProfileName(bool left);
 // Cold worker only: optional gesture status/counters, never render-hook logs.
 void VR_ReportWeaponInteractions(uint64_t nowMs);
