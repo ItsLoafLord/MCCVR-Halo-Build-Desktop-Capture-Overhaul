@@ -271,6 +271,7 @@ template <Halo3PlayerTagsLane& Lane>
 __declspec(noinline) void __fastcall PlayerTagsDetour(uint8_t* navpoints, int user)
 {
     Lane.callbacks.fetch_add(1, std::memory_order_acq_rel);
+    const auto profileParent = stereo_profile::Enter(stereo_profile::Phase::Markers);
     __try
     {
         const halo3_player_tags::Settings settings = Halo3PlayerTagsSettings();
@@ -290,6 +291,7 @@ __declspec(noinline) void __fastcall PlayerTagsDetour(uint8_t* navpoints, int us
     }
     __finally
     {
+        stereo_profile::Leave(profileParent);
         Lane.callbacks.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
@@ -441,6 +443,7 @@ __declspec(noinline) bool __fastcall ReclaimerPlayerTagsDetour(uint8_t* navpoint
 {
     ReclaimerPlayerTagsHook& hook = g_reclaimerPlayerTags;
     hook.callbacks.fetch_add(1, std::memory_order_acq_rel);
+    const auto profileParent = stereo_profile::Enter(stereo_profile::Phase::Markers);
     bool drew = false;
     __try
     {
@@ -466,6 +469,7 @@ __declspec(noinline) bool __fastcall ReclaimerPlayerTagsDetour(uint8_t* navpoint
     }
     __finally
     {
+        stereo_profile::Leave(profileParent);
         hook.callbacks.fetch_sub(1, std::memory_order_acq_rel);
     }
     return drew;

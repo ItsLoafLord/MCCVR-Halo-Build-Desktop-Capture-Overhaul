@@ -1,5 +1,6 @@
 #include "../common/hud_visibility.h"
 #include <windows.h>
+#include <realtimeapiset.h>
 #include <windowsx.h>
 #include <shlobj.h>
 #include <d3d11.h>
@@ -19,6 +20,7 @@
 #include "d3d11_hook.h"
 #include "menu.h"
 #include "../common/reclaimer_draw.h"
+#include "reclaimer_stereo_timing.h"
 #include "game.h"
 #include "vr.h"
 #include "../common/dlss_logic.h"
@@ -3788,12 +3790,16 @@ bool D3D_HostDrawsOverFrame()
     const ULONGLONG now = GetTickCount64();
     return at && now >= at && now - at <= 200;
 }
+#include "reclaimer_stereo_timing.inl"
+
 // When a frame last drew like a game engine does (a level draws thousands; a host's own screen a handful).
 static std::atomic<uint64_t> g_lastEngineDrawMs{0};
 uint32_t D3D_TakeFrameDrawCalls(uint32_t& smallDraws)
 {
     smallDraws = g_frameSmallDraws.exchange(0, std::memory_order_relaxed);
     const uint32_t draws = g_frameDraws.exchange(0, std::memory_order_relaxed);
+    if (g_hostIsProjectReclaimer)
+        stereo_profile::Boundary(draws);
     if (draws >= 64)
         g_lastEngineDrawMs.store(GetTickCount64(), std::memory_order_relaxed);
     return draws;

@@ -9,6 +9,7 @@ of them fits, see [Asking for help](#asking-for-help) at the end.
 - [The game crashes a few seconds after the headset picture appears](#the-game-crashes-a-few-seconds-after-the-headset-picture-appears)
 - [Project Reclaimer closes as soon as it starts (NVIDIA)](#project-reclaimer-closes-as-soon-as-it-starts-nvidia)
 - [Project Reclaimer is very slow or crashes in fullscreen](#project-reclaimer-is-very-slow-or-crashes-in-fullscreen)
+- [Crowded Project Reclaimer matches slow down in stereo](#crowded-project-reclaimer-matches-slow-down-in-stereo)
 - [You can't choose Yes in a menu, or a menu won't scroll (more than one monitor)](#you-cant-choose-yes-in-a-menu-or-a-menu-wont-scroll-more-than-one-monitor)
 - [I updated, but nothing changed](#i-updated-but-nothing-changed)
 - [Antivirus flags the launcher](#antivirus-flags-the-launcher)
@@ -76,6 +77,23 @@ picture`. That line on its own is normal: it means the mod set that window aside
 - Use **Borderless** in Project Reclaimer's own display settings, not exclusive fullscreen. The launcher
   switches exclusive fullscreen to borderless each time it starts Project Reclaimer. Don't switch it back while
   you play in VR.
+
+## Crowded Project Reclaimer matches slow down in stereo
+
+In Project Reclaimer Halo 3, open **F1 → Advanced → Reclaimer CPU timing → Profile stereo CPU**.
+Close F1 and play on foot with both eyes rendering and no zoom. The profiler needs 360 complete stereo pairs.
+At 72 pairs per second this takes about five seconds. F1 pauses sampling. Run **Compare CPU cost** separately.
+
+For a useful comparison, turn frame generation off and keep VSync, headset refresh rate, upscaling and game
+settings fixed. Take one sample facing a crowded part of a small Forge map and another facing a quiet area
+from the same position. Reopen F1 for each summary. Both reports remain in **HaloMCCVR.log** under
+`Reclaimer stereo CPU`.
+
+The log separates setup, view preparation, world rendering, eye capture, HUD widgets and player markers.
+Nested time counts once. Each p95 is calculated separately, so use the full-frame p95 for the slowest 5%
+of frames. Time outside the eyes can include presentation and waiting. The running and off-CPU estimates
+cover the presenting thread only. They cannot identify GPU stalls or work on other threads. Timing itself
+can add some overhead during a capture.
 
 ## You can't choose Yes in a menu, or a menu won't scroll (more than one monitor)
 

@@ -23,6 +23,7 @@
 #include "../common/native_shot_target_lease.h"
 #include "../common/halo4_vehicle_input_logic.h"
 #include "../common/hud_visibility.h"
+#include "reclaimer_stereo_timing.h"
 #include "../common/exclusive_input.h"
 #include "../common/weapon_hand_logic.h"
 #include "../common/weapon_order_diagnostic_logic.h"
@@ -3410,10 +3411,12 @@ namespace
         hud_visibility::anchor = -1;
         hud_visibility::widget = widgetIndex;
         hud_visibility::drawSource = hud_visibility::DrawSource::Widget;
+        const auto profileParent = stereo_profile::Enter(stereo_profile::Phase::Hud);
         __try { g_realHudDrawWidget(userIndex, descriptor, widgetIndex,
                             useAlternatePath, drawState); }
         __finally
         {
+            stereo_profile::Leave(profileParent);
             hud_visibility::drawSource = previousDrawSource;
             hud_visibility::anchor = previousAnchor;
             hud_visibility::widget = previousWidget;
@@ -14736,11 +14739,16 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         const bool monoFrame = !aimFrameFrame && VR_MonoRenderThisFrame(GameTitle::Halo3, monoFov) &&
             !cutsceneTheater;
         bool monoCaptured = false;
+        auto& profile = stereo_profile::current;
+        const bool timingPair = stereo_profile::Active();
+        if (timingPair && (monoFrame || aimFrameFrame || cutsceneTheater)) profile.bad = true;
         __try {
         const int firstEye = g_config.right_eye_first ? 1 : 0;
         for (int pass = 0; pass < (monoFrame || (aimFrameFrame && !aimFrameStereo) ? 1 : 2); ++pass)
         {
             const int eye = pass == 0 ? firstEye : 1 - firstEye;
+            if (timingPair)
+                profile.startEye(eye, VR_CurrentPreparedSerial(), stereo_profile::ReadStamp());
             g_stereoEye = eye;
             VR_BeginRasterEye(eye);
             memcpy(camera, saved, sizeof(saved));
@@ -15013,6 +15021,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             g_aimFramePass.store(aimFrameFrame, std::memory_order_release);
             // From the view's preparation, where the client's object passes run, to the end of its render.
             const int32_t visrUserBefore = ReclaimerVisrViewUserBegin();
+            if (timingPair) profile.stage(stereo_profile::Phase::Prepare, stereo_profile::ReadStamp());
             if (g_prepareView)
                 g_prepareView(view, 0);
             if (g_hostIsProjectReclaimer)
@@ -15026,13 +15035,16 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     g_reclaimerEyeVerticalFov.store(2.0f * atanf(1.0f / p5), std::memory_order_relaxed);
                 }
             }
+            if (timingPair) profile.stage(stereo_profile::Phase::World, stereo_profile::ReadStamp());
             g_origRenderView(view);
+            if (timingPair) profile.stage(stereo_profile::Phase::Finish, stereo_profile::ReadStamp());
             ReclaimerVisrViewUserEnd(visrUserBefore);
             g_aimFramePass.store(false, std::memory_order_release);
             g_eyeFpView.store(nullptr, std::memory_order_release);
             monoCaptured = VR_CaptureRenderedEye(eye);
             aimFrameCapturedAll = aimFrameCapturedAll && monoCaptured;
             VR_EndRasterEye();
+            if (timingPair) profile.endEye(monoCaptured, stereo_profile::ReadStamp());
         }
         // A capture that missed keeps the last picture, mono or a pair, as it was.
         if (aimFrameFrame)
@@ -15059,6 +15071,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if(g_buildViewport && g_buildMatrices && VR_ScopeShouldRenderThisFrame() &&
            BuildRightHandScopeCamera(camera,saved) && VR_BeginScopeRaster())
         {
+            if (timingPair) profile.bad = true;
             alignas(16) unsigned char scopeTemporary[0x40]{};
             const float zoom=VR_GetScopeZoom();
             float sourceAspect=4.0f/3.0f;
@@ -53973,6 +53986,7 @@ static constexpr bool kOdstMappedFpEnabled = false;
             }
 #endif
             {
+                stereo_profile::PublishReport();
                 LegacyWorldCollisionLogTick();
                 const bool halo4Active = activeTitle &&
                     activeTitle->title == GameTitle::Halo4;
