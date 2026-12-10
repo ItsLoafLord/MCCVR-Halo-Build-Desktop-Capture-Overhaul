@@ -1526,6 +1526,22 @@ void ConfigLoad(const wchar_t* path)
             break;
         }
         if (weaponButtonKey) continue;
+        if (!strcmp(key, "halo3_death_camera")) {
+            g_config.halo3_death_camera = std::clamp(atoi(val), 0, 2);
+            continue;
+        }
+        if (!strcmp(key, "halo3_death_head_controls")) {
+            ParseBoolSetting(key, val, g_config.halo3_death_head_controls);
+            continue;
+        }
+        if (!strcmp(key, "halo3_death_full_rotation")) {
+            ParseBoolSetting(key, val, g_config.halo3_death_full_rotation);
+            continue;
+        }
+        if (!strcmp(key, "halo3_pickup_first_person")) {
+            ParseBoolSetting(key, val, g_config.halo3_pickup_first_person);
+            continue;
+        }
         if (!strcmp(key,"vehicle_smooth_turn")) {g_config.vehicle_smooth_turn=atoi(val)!=0;continue;}
         if (!strcmp(key,"turn_disable_on_foot")) {g_config.turn_disable_on_foot=atoi(val)!=0;continue;}
         if (!strcmp(key,"horizontal_body_lock")) {g_config.horizontal_body_lock=atoi(val)!=0;continue;}
@@ -2348,14 +2364,6 @@ void ConfigLoad(const wchar_t* path)
             continue; // retired switches; accept old config files quietly
         else if (!strcmp(key, "dpad_hand"))
             g_config.dpad_hand = atoi(val) != 0 ? 1 : 0;
-        else if (!strcmp(key, "halo3_death_camera"))
-            g_config.halo3_death_camera = std::clamp(atoi(val), 0, 2);
-        else if (!strcmp(key, "halo3_death_head_controls"))
-            ParseBoolSetting(key, val, g_config.halo3_death_head_controls);
-        else if (!strcmp(key, "halo3_death_full_rotation"))
-            ParseBoolSetting(key, val, g_config.halo3_death_full_rotation);
-        else if (!strcmp(key, "halo3_pickup_first_person"))
-            ParseBoolSetting(key, val, g_config.halo3_pickup_first_person);
         else if (!strcmp(key, "vehicle_first_person"))
             g_config.vehicle_first_person = atoi(val) != 0;
         else if (!strcmp(key, "vehicle_cam_forward_m"))

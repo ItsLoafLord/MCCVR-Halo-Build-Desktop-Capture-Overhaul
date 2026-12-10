@@ -70,6 +70,7 @@ bool NativeSubmitThrows() {
 namespace halo3_avatar_native {
 bool Current() noexcept{return live&&runtime.enabled.load()&&!runtime.faulted.load();}
 bool SeatBodyGate() noexcept{return seatGate&&runtime.enabled.load()&&!runtime.faulted.load();}
+bool HeadCameraGate() noexcept{return live&&runtime.enabled.load()&&!runtime.faulted.load();}
 bool Capture(uint32_t unit,void* info,Candidate& out) {
     if(sourceFault){volatile auto ignored=*reinterpret_cast<volatile uint32_t*>(uintptr_t(1));(void)ignored;}
     if(!sourceResult)return false;
@@ -186,6 +187,10 @@ int main() {
     SeatReset();seatGate=false;Check(ExcludeHook(0,0xAA000005)==1,"never outside a VR gameplay frame");
     SeatReset();pair.seatGeneration=6;Check(ExcludeHook(0,0xAA000005)==1,"never for another hook generation");
     SeatReset();pair.seatBody=false;Check(ExcludeHook(0,0xAA000005)==1,"never without a camera asking for it");
+    SeatReset();seatGate=false;pair.headCamera=true;
+    Check(ExcludeHook(0,0xAA000005)==0,"a head camera can mask its own body without a seat");
+    live=false;
+    Check(ExcludeHook(0,0xAA000005)==1,"a retired head camera leaves the body alone");
     SeatReset();const auto seatRow=body;const uint64_t drawnBefore=runtime.seatDrawn.load();submitModel=chief.data();
     SubmitAHook(0,body.data(),0,0,0,0);
     Check(drawRegionCount==6&&drawHead==-1&&body==seatRow,"the seated body is drawn without its head, then restored");
