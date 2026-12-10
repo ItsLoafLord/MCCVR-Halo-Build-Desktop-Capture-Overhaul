@@ -16390,14 +16390,21 @@ int main()
             for(const auto& model:weapon_model::kModels)
                 if(model.title==titles[title]&&count<2) guns[count++]=model.identity;
             Check(count==2,"each title has independently identified alignment fixtures");
+            if (title == 0)
+            {
+                guns[0] = 0x151A0912ull; // Rocket Launcher, with a shipped position
+                guns[1] = 0x1F100F1Full; // Spartan Laser, inherits the title position
+            }
             Config_ApplyTitleProfile(title);
             g_config.per_gun_alignment=false;Config_ApplyWeaponProfile(guns[0]);
             g_config.gun_forward_m=-.123f;g_config.barrel_roll_deg=3.f;
             g_config.halo2_classic_gun_pitch_deg=-9.5f;
             g_config.muzzle_height_m=.03f;Config_StoreLiveTunables();
             g_config.per_gun_alignment=true;Config_RefreshWeaponProfile();
-            Check(Config_ActiveWeaponProfileName()!=nullptr&&g_config.gun_forward_m==-.123f,
-                "first gun inherits title calibration when enabled");
+            const float initialForward = title == 0 ? .05f : -.123f;
+            Check(Config_ActiveWeaponProfileName()!=nullptr &&
+                g_config.gun_forward_m==initialForward && g_config.barrel_roll_deg==3.f,
+                "the first gun uses its shipped position when available and inherits title rotation");
             // Exercise precision within the new +/-0.30 m slider range.
             const float firstGunForward=weapon_alignment::Baseline(title).forward+.231234f;
             g_config.gun_forward_m=firstGunForward;g_config.barrel_roll_deg=37.f;
