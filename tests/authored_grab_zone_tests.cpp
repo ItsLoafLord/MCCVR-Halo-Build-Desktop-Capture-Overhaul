@@ -10,6 +10,9 @@ int main(){
     const Point rear{-.025f,0,.01f},front{0,0,-.35f};
     assert(Hit(rear,{0,0,0}));assert(!Hit(front,{0,0,0}));assert(Hit(front,{.02f,0,-.34f}));
     assert(!Hit(rear,{0,0,-.6f}));assert(!Hit(rear,{std::numeric_limits<float>::quiet_NaN(),0,0}));
+    assert(!Hit(front,{.18f,0,-.35f}));
+    assert(Hit(front,{.18f,0,-.35f},.22f));
+    assert(!Hit(front,{.23f,0,-.35f},.22f));
     Learner learner;assert(!learner.Observe(pistol,rear,100));
     for(uint64_t t=200;t<600;t+=100)assert(!learner.Observe(pistol,rear,t));
     assert(learner.Observe(pistol,rear,600));

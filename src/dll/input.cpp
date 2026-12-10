@@ -1492,7 +1492,7 @@ std::atomic<uint32_t> g_menuPressSerial{0};
         }
 
         if (g_config.head_aim_melee || g_config.head_aim_equipment ||
-            (currentTitle == GameTitle::Halo3 && g_config.native_sword_swing))
+            (currentTitle == GameTitle::Halo3 && (g_config.native_sword_swing || g_config.native_heavy_swing || g_config.native_melee_swing)))
         {
             vr_mapping::Transports layout = gameLayout;
             if (!gameLayoutKnown)
@@ -1509,8 +1509,14 @@ std::atomic<uint32_t> g_menuPressSerial{0};
                 down(vr_mapping::Grenade) || pad.exclusiveInput;
             const bool fire = down(vr_mapping::Fire);
             const auto held = fire && !suppressed ? VR_PrimaryMeleeModel(currentTitle, inputNow) : PrimaryMeleeModel{};
-            if (currentTitle == GameTitle::Halo3 && g_config.native_sword_swing)
-                Game_SampleSwordTrigger(inputNow, fire && held.sword, suppressed || (fire && !held.sword));
+            if (currentTitle == GameTitle::Halo3) {
+                NativeSwingAction action=NativeSwingAction::None;
+                if ((down(vr_mapping::Melee) || gestureMelee) && g_config.native_melee_swing)
+                    action=NativeSwingAction::Melee;
+                else if (held.sword && g_config.native_sword_swing) action=NativeSwingAction::Sword;
+                else if (held.melee && !held.sword && g_config.native_heavy_swing) action=NativeSwingAction::Heavy;
+                Game_SampleNativeSwing(inputNow,action,suppressed,pad.dualWield);
+            }
             Game_UpdateHeadActionAim(currentTitle, inputNow,
                 down(vr_mapping::Melee) || gestureMelee != 0 || (fire && held.melee),
                 down(vr_mapping::Equipment), suppressed || (fire && !held.melee));

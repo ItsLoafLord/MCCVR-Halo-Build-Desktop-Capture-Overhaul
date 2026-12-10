@@ -1196,7 +1196,7 @@ void VR_PublishReloadTarget(GameTitle title,uint32_t generation,uint64_t identit
 // Optional, read-only equipped-model observations. No inventory or animation writes.
 void VR_ObserveHalo2VisualModel(bool secondary,uint32_t generation,uint64_t identity) noexcept;
 void VR_ObserveWeaponModel(GameTitle title,uint32_t generation,uint64_t identity,bool golfClub=false) noexcept;
-struct PrimaryMeleeModel { uint64_t identity{}; bool sword{}, melee{}; };
+struct PrimaryMeleeModel { uint64_t identity{}; bool sword{}, melee{}, hammer{}; };
 PrimaryMeleeModel VR_PrimaryMeleeModel(GameTitle title, uint64_t now, bool inSettings=false) noexcept;
 uint64_t VR_GetWeaponModelIdentity(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) noexcept;
 #if HALOMCCVR_EXPERIMENTAL_REACH_RENDER_CANDIDATE

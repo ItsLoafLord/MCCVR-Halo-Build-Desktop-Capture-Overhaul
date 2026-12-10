@@ -3562,9 +3562,15 @@ namespace
             changed |= ImGui::Checkbox("Native sword swing", &g_config.native_sword_swing);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show the original first-person sword arm and blade motion on trigger attacks. Experimental left-hand anatomical alignment uses its tracked pose.");
+            changed |= ImGui::Checkbox("Native hammer and golf club swing", &g_config.native_heavy_swing);
+            changed |= ImGui::Checkbox("Native arms on melee attack", &g_config.native_melee_swing);
+            changed |= ImGui::Checkbox("Automatically seat support hand on hammer and golf club", &g_config.heavy_auto_support_hand);
+            changed |= ImGui::Checkbox("Wider hammer grip zone", &g_config.hammer_wide_grip);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Grab within 22 cm of the authored hammer grip. Two-handed aim uses your existing grip settings.");
 #if !HALOMCCVR_SETTINGS_WINDOW
             const auto held = VR_PrimaryMeleeModel(GameTitle::Halo3, GetTickCount64(), true);
-            if (g_config.head_aim_melee && held.identity && held.identity <= UINT32_MAX &&
+            if (held.identity && held.identity <= UINT32_MAX &&
                 (!held.melee || held.identity == g_config.head_aim_club_model)) {
                 bool marked = held.identity == g_config.head_aim_club_model;
                 if (ImGui::Checkbox("Treat this weapon as a custom golf club", &marked)) {

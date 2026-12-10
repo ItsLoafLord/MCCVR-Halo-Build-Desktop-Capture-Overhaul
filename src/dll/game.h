@@ -543,7 +543,8 @@ bool Game_GetGrenadeThrowAimOverride(GameTitle title, uint32_t generation,
     uint64_t nowMs, float outTrackingDir[3]) noexcept;
 namespace viewer_arms { struct Frame; }
 bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int eye,viewer_arms::Frame& frame) noexcept;
-void Game_SampleSwordTrigger(uint64_t now, bool down, bool cancel) noexcept;
+enum class NativeSwingAction : uint8_t { None, Sword, Heavy, Melee };
+void Game_SampleNativeSwing(uint64_t now, NativeSwingAction action, bool cancel, bool dual) noexcept;
 void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
                               bool suppressed) noexcept;
 bool Game_GetActionAimOverride(GameTitle title, uint32_t generation,

@@ -106,7 +106,7 @@ inline float GripZoneAuthority(bool shortZone,Point local){
     const float authority=(distance-kGripZoneNoLineMetres)/(kGripZoneFullLineMetres-kGripZoneNoLineMetres);
     return authority<=0?0.f:authority>=1?1.f:authority;
 }
-inline bool Hit(Point centre,Point sample){
+inline bool Hit(Point centre,Point sample,float radius=.12f){
     if(!Valid(centre)||!Valid(sample))return false;
     // 22cm segment plus 12cm rounded ends: 46cm total. OpenXR forward
     // is negative Z: trim 4cm from the front and 4cm from the rear.
@@ -114,6 +114,6 @@ inline bool Hit(Point centre,Point sample){
     // Extend only downward by 5cm; keep the top and lateral boundaries.
     nearest[1]+=std::fmax(-.05f,std::fmin(0.f,sample[1]-centre[1]));
     nearest[2]+=std::fmax(-.11f,std::fmin(.11f,sample[2]-centre[2]));
-    return Distance2(nearest,sample)<.12f*.12f;
+    return radius>0.f && Distance2(nearest,sample)<radius*radius;
 }
 }

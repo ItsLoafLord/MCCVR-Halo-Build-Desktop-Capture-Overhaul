@@ -7037,6 +7037,7 @@ namespace
     // Same single same-frame rigid transform as the visible palette (wrist ->
     // controller), applied to the live interpolation buffer that feeds
     // markers/muzzle effects, so the flash and the gun cannot diverge.
+    void ApplyHalo3NativeSwing(const FpInterpolationContext&, const BoneMatrix*, BoneMatrix*, bool markers);
     bool ApplyControllerToMarkerBonesWithTarget(
         const BoneMatrix& root, const BoneMatrix& desiredWristWorld,
         float meshScale, BoneMatrix* bones, int count, int transformAnchor)
@@ -7954,8 +7955,8 @@ namespace
                                 "camera-forward invariant holds",b[0],b[1],b[2]);
                     }
                 }
-                ApplyControllerToMarkerBones(view,*outBones,count,wrist,
-                                             cameraControl,slot==1);
+                if (ApplyControllerToMarkerBones(view,*outBones,count,wrist,cameraControl,slot==1) && slot==0)
+                    ApplyHalo3NativeSwing(context,g_fpUnmodifiedInterpolations[slot],*outBones,true);
             }
         }
         if (g_fpInterpolationContexts[slot].valid)
@@ -9242,7 +9243,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         }
 
         if (reconstructed && root && selectedSource==g_fpPaletteScratch) {
-            ApplyHalo3SwordSwing(context,g_fpUnmodifiedInterpolations[context.slot]);
+            ApplyHalo3NativeSwing(context,g_fpUnmodifiedInterpolations[context.slot],g_fpPaletteScratch,false);
             CaptureViewerArms(GameTitle::Halo3, context, *root, !g_config.floating_hands);
         }
 
@@ -55483,10 +55484,10 @@ bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int
         frame.title==title && frame.generation==generation;
 }
 
-void Game_SampleSwordTrigger(uint64_t now, bool down, bool cancel) noexcept
+void Game_SampleNativeSwing(uint64_t now, NativeSwingAction action, bool cancel, bool dual) noexcept
 {
-    if (cancel || down)
-        (void)g_swordTrigger.Publish({TitleAdapter_GetGeneration(GameTitle::Halo3),cancel ? 0 : now});
+    if (cancel || action!=NativeSwingAction::None)
+        (void)g_swordTrigger.Publish({TitleAdapter_GetGeneration(GameTitle::Halo3),cancel ? 0 : now,action,dual});
 }
 
 void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,
@@ -57398,7 +57399,9 @@ void Game_AutoVrTick()
                     Name(Outcome::RepeatSubmission),at(Outcome::RepeatSubmission));
             }
             if (const unsigned draws=g_swordDraws.exchange(0,std::memory_order_relaxed))
-                LOG("Halo 3 sword: native swing used on %u first-person arm/weapon draws in this window",draws);
+                LOG("Halo 3 melee: native swing used on %u visible arm/weapon draws in this window",draws);
+            if (const unsigned markers=g_swordMarkerSwings.exchange(0,std::memory_order_relaxed))
+                LOG("Halo 3 sword: animated %u effect-marker palettes in this window",markers);
             static uint64_t heldReported[2]{};
             const uint64_t heldRight=g_heldControllerSolves[0].load(std::memory_order_relaxed)-heldReported[0];
             const uint64_t heldLeft=g_heldControllerSolves[1].load(std::memory_order_relaxed)-heldReported[1];

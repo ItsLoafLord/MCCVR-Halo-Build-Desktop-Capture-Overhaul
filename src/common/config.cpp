@@ -1329,6 +1329,10 @@ void ConfigLoad(const wchar_t* path)
         }
         if(bloomChoiceKey) continue;
         if(!strcmp(key,"vr_action_mapping")) {g_config.vr_action_mapping=atoi(val)!=0;continue;}
+        if(!strcmp(key,"native_heavy_swing")) {ParseBoolSetting(key,val,g_config.native_heavy_swing);continue;}
+        if(!strcmp(key,"native_melee_swing")) {ParseBoolSetting(key,val,g_config.native_melee_swing);continue;}
+        if(!strcmp(key,"heavy_auto_support_hand")) {ParseBoolSetting(key,val,g_config.heavy_auto_support_hand);continue;}
+        if(!strcmp(key,"hammer_wide_grip")) {ParseBoolSetting(key,val,g_config.hammer_wide_grip);continue;}
         if(!strcmp(key,"native_sword_swing")) {ParseBoolSetting(key,val,g_config.native_sword_swing);continue;}
         if(!strcmp(key,"head_aim_club_model")) {g_config.head_aim_club_model=strtoull(val,nullptr,0);continue;}
         if(!strcmp(key,"head_aim_melee")) {ParseBoolSetting(key,val,g_config.head_aim_melee);continue;}
@@ -4531,6 +4535,10 @@ void ConfigSave()
                "gesture_melee_aim_ramp_ms = %d\n",
             g_config.gesture_melee_off_hand ? 1 : 0, g_config.gesture_melee_directional ? 1 : 0,
             g_config.gesture_melee_aim_hold_ms, g_config.gesture_melee_aim_ramp_ms);
+    fprintf(f,"native_heavy_swing = %d\n",g_config.native_heavy_swing);
+    fprintf(f,"native_melee_swing = %d\n",g_config.native_melee_swing);
+    fprintf(f,"heavy_auto_support_hand = %d\n",g_config.heavy_auto_support_hand);
+    fprintf(f,"hammer_wide_grip = %d\n",g_config.hammer_wide_grip);
     fprintf(f,"native_sword_swing = %d\nhead_aim_club_model = 0x%llX\n",
             g_config.native_sword_swing ? 1 : 0, static_cast<unsigned long long>(g_config.head_aim_club_model));
     fprintf(f, "# Aim native melee or equipment with the headset during that action. 1 = on, 0 = off.\n"

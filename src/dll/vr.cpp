@@ -14740,7 +14740,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
         const auto relative=Rotate(inverse,{supportPoint.x-primaryPoint.x,supportPoint.y-primaryPoint.y,supportPoint.z-primaryPoint.z});
         const authored_grab::Point sample{relative.x,relative.y,relative.z};
         const float side=std::clamp(g_config.two_hand_zone_right_m,-.02f,.18f);
-        if(authored_grab::Short(local)) {
+        if (title==GameTitle::Halo3 && g_config.hammer_wide_grip &&
+            VR_PrimaryMeleeModel(title,GetTickCount64()).hammer) {
+            local[0]+=side;
+            hit=authored_grab::Hit(local,sample,.22f);
+        } else if(authored_grab::Short(local)) {
             auto shiftedSample=sample;
             shiftedSample[0]-=side;
             hit=authored_grab::ShortHit(shiftedSample);
@@ -27126,7 +27130,7 @@ PrimaryMeleeModel VR_PrimaryMeleeModel(GameTitle title, uint64_t now, bool inSet
         melee = weapon_model::PrimaryIsMelee(model);
     }
     return {seen.identity, sword, melee ||
-        (title == GameTitle::Halo3 && (seen.golfClub || seen.identity == g_config.head_aim_club_model))};
+        (title == GameTitle::Halo3 && (seen.golfClub || seen.identity == g_config.head_aim_club_model)), melee && !sword && !seen.golfClub && seen.identity != g_config.head_aim_club_model};
 }
 
 uint64_t VR_GetWeaponModelIdentity(GameTitle title,uint32_t generation,uint64_t space,uint64_t now) noexcept

@@ -1938,6 +1938,10 @@ struct Config
     // Higher required speed makes both less sensitive; existing saves persist.
     bool physical_melee = false;
     bool gesture_melee = false;
+    bool native_heavy_swing = true;
+    bool native_melee_swing = true;
+    bool heavy_auto_support_hand = true;
+    bool hammer_wide_grip = true;
     bool native_sword_swing = true; // Halo 3 / Reclaimer first-person presentation.
     uint64_t head_aim_club_model = 0; // A player-marked custom H3 club (stable import checksum).
     bool head_aim_melee = false;       // Native melee button and gesture-triggered native melee.
