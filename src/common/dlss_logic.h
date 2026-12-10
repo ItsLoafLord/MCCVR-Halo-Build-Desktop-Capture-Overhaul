@@ -197,8 +197,11 @@ namespace dlss
         constexpr int offsets[]{0, 2, -2, 4, -4, 6, -6};
         for (int offset : offsets)
         {
-            if (Alignment == 2 && offset > 4)
-                break; // Keep the existing Reclaimer search window.
+            if constexpr (Alignment == 2)
+            {
+                if (offset > 4)
+                    break; // Keep the existing Reclaimer search window.
+            }
             const int candidate = static_cast<int>(output) + offset;
             if (candidate <= 0 || static_cast<unsigned>(candidate) > maximum)
                 continue;
