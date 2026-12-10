@@ -1615,15 +1615,20 @@ struct Config
     bool reclaimer_dlss_limit_output = true;
     bool desktop_capture_crosshair = true;
     bool visor_hud_customize = false;
-    bool visor_hud_visible[5]{true,true,true,true,true};
-    float visor_hud_x[5]{}, visor_hud_y[5]{}, visor_hud_scale[5]{100,100,100,100,100};
+    static constexpr int visorRegionCount = 13; // 0-9 native, 10 chat, 11 player names, 12 scoreboard
+    int reclaimer_hud_artwork[3][4]{}; // host variants for event feed, chat and player names
+    bool visor_hud_visible[visorRegionCount]{true,true,true,true,true,true,true,true,true,true,true,true,true};
+    float visor_hud_x[visorRegionCount]{}, visor_hud_y[visorRegionCount]{};
+    float visor_hud_scale[visorRegionCount]{100,100,100,100,100,100,100,100,100,100,100,100,100};
     bool visor_hide_borders=false;
     int visor_border_widgets[12]{};
+    int desktop_capture_border_widgets[12]{};
     bool zoom_smoothing=true;
     float zoom_smoothing_ms=25, zoom_smoothing_max_ms=100;
     bool desktop_capture_hud = true; // Legacy cfg value. Desktop capture always uses the independent H3 HUD.
     bool desktop_capture_hide_visor = true;
     float desktop_capture_hud_scale = 140.0f;
+    bool desktop_capture_visor_follows_hud = true;
     float desktop_capture_visor_scale = 100.0f;
     float desktop_capture_hud_region_scale[5]{100, 100, 100, 100, 100};
     bool desktop_mirror_match_eye = false;

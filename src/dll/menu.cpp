@@ -1224,6 +1224,33 @@ namespace
     }
 
     // The page chosen in the sidebar.
+    void DrawVisorArtworkPicker(const char* label,int (&marks)[12],bool& changed)
+    {
+        if (!ImGui::TreeNode(label)) return;
+        ImGui::TextWrapped("Select the border artwork drawn by this map. Select it again to clear the mark.");
+        int index=0;
+        for (auto& slot : halo3_presentation::seen) {
+            const uint64_t entry=slot.load(std::memory_order_relaxed);
+            if (!entry) break;
+            int key=static_cast<int>(entry & 0x7fffffffu);
+            ++index;
+            auto end=std::end(marks);
+            auto found=std::find(std::begin(marks),end,key);
+            char entryLabel[64];
+            snprintf(entryLabel,sizeof(entryLabel),"%d. Anchor %d / widget %u##%08X",index,
+                     int(entry>>48)-1,unsigned((entry>>32)&0xffffu),static_cast<unsigned>(key));
+            if (ImGui::Selectable(entryLabel,found!=end)) {
+                if (found!=end) { *found=0; changed=true; }
+                else if (auto empty=std::find(std::begin(marks),end,0); empty!=end) { *empty=key; changed=true; }
+            }
+        }
+        if (ImGui::Button("Clear marked borders")) {
+            for (auto& id:marks) id=0;
+            changed=true;
+        }
+        ImGui::TreePop();
+    }
+
     void DrawPageContent(bool& changed)
     {
         g_sectionOwners.clear();
@@ -3672,41 +3699,49 @@ namespace
         if (g_config.visor_hud_customize) {
             static int region=0;
             const char* regions[]{"Upper left (grenades)","Upper centre (shields)",
-                                  "Upper right (ammo)","Lower left (radar)","Lower right (team scores)"};
-            ImGui::Combo("Visor region",&region,regions,5);
+                                  "Upper right (ammo)","Lower left (radar)","Lower right (team scores)", "Killfeed / event messages", "Medals",
+                                  "Equipment", "Territory indicators", "Status messages / prompts", "Reclaimer chat", "Reclaimer player names", "Reclaimer scoreboard"};
+            static_assert(IM_ARRAYSIZE(regions) == Config::visorRegionCount);
+            const int count = g_hostIsProjectReclaimer ? Config::visorRegionCount : 10;
+            region = std::min(region, count - 1);
+            ImGui::Combo("Visor region",&region,regions,count);
+            if (g_hostIsProjectReclaimer && (region==5 || region==10 || region==11) &&
+                ImGui::TreeNode("Assign Reclaimer artwork")) {
+                ImGui::TextWrapped("Open this list after the item appears in a match. Select its host artwork to apply this region's settings. Items drawn together move together.");
+                const int group=region==5 ? 0 : region-9;
+                auto& assigned=g_config.reclaimer_hud_artwork[group];
+                for (const auto& slot : halo3_presentation::hostArtwork) {
+                    const uint64_t entry=slot.load(std::memory_order_relaxed);
+                    if (!entry) break;
+                    const int key=int(entry & 0x7fffffffu);
+                    char title[64];
+                    snprintf(title,sizeof(title),"%u x %u / %08X",unsigned(entry>>48),
+                             unsigned((entry>>32)&0xffffu),unsigned(key));
+                    auto end=std::end(assigned);
+                    auto found=std::find(std::begin(assigned),end,key);
+                    const auto empty=std::find(std::begin(assigned),end,0);
+                    ImGui::BeginDisabled(found==end && empty==end);
+                    if (ImGui::Selectable(title,found!=end)) {
+                        if (found!=end) *found=0;
+                        else {
+                            for (auto& row:g_config.reclaimer_hud_artwork)
+                                for (auto& id:row) if (id==key) id=0;
+                            *empty=key;
+                        }
+                        changed=true;
+                    }
+                    ImGui::EndDisabled();
+                }
+                ImGui::TreePop();
+            }
             changed |= ImGui::Checkbox("Show region",&g_config.visor_hud_visible[region]);
             changed |= vr_menu::SliderFloat("Visor horizontal offset",&g_config.visor_hud_x[region],-80.f,80.f,"%+.0f%%");
             changed |= vr_menu::SliderFloat("Visor vertical offset",&g_config.visor_hud_y[region],-80.f,80.f,"%+.0f%%");
             changed |= vr_menu::SliderFloat("Element size",&g_config.visor_hud_scale[region],25.f,250.f,"%.0f%%");
             changed |= ImGui::Checkbox("Hide marked visor borders",&g_config.visor_hide_borders);
         }
-        if (g_config.visor_hud_customize || g_config.desktop_mirror) {
-            if (ImGui::TreeNode("Choose visor border artwork")) {
-                ImGui::TextWrapped("In a match, mark the visor artwork. The hide controls for the headset and capture use these marks. Select a marked widget again to undo.");
-                int index=0;
-                for (auto& slot : halo3_presentation::seen) {
-                    const uint64_t entry=slot.load(std::memory_order_relaxed);
-                    if (!entry) break;
-                    int key=static_cast<int>(entry & 0x7fffffffu);
-                    ++index;
-                    auto& marks=g_config.visor_border_widgets;
-                    auto end=std::end(marks);
-                    auto found=std::find(std::begin(marks),end,key);
-                    char label[64];
-                    snprintf(label,sizeof(label),"%d. Anchor %d / widget %u##%08X",index,
-                             int(entry>>48)-1,unsigned((entry>>32)&0xffffu),static_cast<unsigned>(key));
-                    if (ImGui::Selectable(label,found!=end)) {
-                        if (found!=end) { *found=0; changed=true; }
-                        else if (auto empty=std::find(std::begin(marks),end,0); empty!=end) { *empty=key; changed=true; }
-                    }
-                }
-                if (ImGui::Button("Clear marked borders")) {
-                    for (auto& id:g_config.visor_border_widgets) id=0;
-                    changed=true;
-                }
-                ImGui::TreePop();
-            }
-        }
+        if (g_config.visor_hud_customize)
+            DrawVisorArtworkPicker("Choose headset visor artwork",g_config.visor_border_widgets,changed);
         }
         if (SectionHeader("Motion tracker##section", ImGuiTreeNodeFlags_None))
         {
@@ -4305,9 +4340,11 @@ namespace
             }
             changed |= ImGui::Checkbox("Hide marked visor borders in capture", &g_config.desktop_capture_hide_visor);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Mark artwork in HUD > Visor layout > Choose visor border artwork.");
-            if (!g_config.desktop_capture_hide_visor)
-                changed |= vr_menu::SliderFloat("Marked visor size in capture", &g_config.desktop_capture_visor_scale,
+                ImGui::SetTooltip("Select the border under Choose capture visor artwork.");
+            DrawVisorArtworkPicker("Choose capture visor artwork",g_config.desktop_capture_border_widgets,changed);
+            changed |= ImGui::Checkbox("Scale visor with capture HUD", &g_config.desktop_capture_visor_follows_hud);
+            if (!g_config.desktop_capture_visor_follows_hud)
+                changed |= vr_menu::SliderFloat("Visor size in capture", &g_config.desktop_capture_visor_scale,
                                                 50.0f, 300.0f, "%.0f%%");
         }
         changed |= ImGui::Checkbox("Match submitted headset eye", &g_config.desktop_mirror_match_eye);

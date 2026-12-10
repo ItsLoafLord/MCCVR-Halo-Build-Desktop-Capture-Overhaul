@@ -1130,6 +1130,7 @@ void ConfigLoad(const wchar_t* path)
         ConfigSave();
         return;
     }
+    bool captureMarksLoaded = false;
     bool legacyReclaimerDlssQuality = false;
     bool loadedReclaimerDlssUpscaler = false;
     bool reachNumericKeyLoaded[kReachVehicleTrimSlots] = {};
@@ -2110,6 +2111,26 @@ void ConfigLoad(const wchar_t* path)
             continue;
         }
         if (!strcmp(key,"visor_hide_borders")) { ParseBoolSetting(key,val,g_config.visor_hide_borders); continue; }
+        if (!strncmp(key,"reclaimer_hud_artwork_",22)) {
+            for (int i=0;i<3;++i) for (int j=0;j<4;++j) {
+                char name[48];
+                snprintf(name,sizeof(name),"reclaimer_hud_artwork_%d_%d",i,j);
+                if (!strcmp(key,name))
+                    ParseIntSetting(key,val,0,2147483647,g_config.reclaimer_hud_artwork[i][j]);
+            }
+            continue;
+        }
+        if (!strncmp(key,"desktop_capture_border_widget_",30)) {
+            for (int i=0;i<12;++i) {
+                char name[48];
+                snprintf(name,sizeof(name),"desktop_capture_border_widget_%d",i);
+                if (!strcmp(key,name)) {
+                    captureMarksLoaded |= ParseIntSetting(key,val,0,2147483647,g_config.desktop_capture_border_widgets[i]);
+                    break;
+                }
+            }
+            continue;
+        }
         if (!strncmp(key,"visor_border_widget_",19)) {
             for (int i=0;i<12;++i) {
                 char name[48];
@@ -2123,7 +2144,7 @@ void ConfigLoad(const wchar_t* path)
             continue;
         }
         if (!strncmp(key,"visor_hud_",10)) {
-            for (int i=0;i<5;++i) {
+            for (int i=0;i<Config::visorRegionCount;++i) {
                 char name[48];
                 snprintf(name,sizeof(name),"visor_hud_%d_visible",i);
                 if (!strcmp(key,name)) ParseBoolSetting(key,val,g_config.visor_hud_visible[i]);
@@ -2148,6 +2169,11 @@ void ConfigLoad(const wchar_t* path)
         {
             if (ParseFloatSetting(key, val, g_config.desktop_capture_hud_scale))
                 g_config.desktop_capture_hud_scale = std::clamp(g_config.desktop_capture_hud_scale, 50.0f, 300.0f);
+            continue;
+        }
+        if (!strcmp(key, "desktop_capture_visor_follows_hud"))
+        {
+            ParseBoolSetting(key, val, g_config.desktop_capture_visor_follows_hud);
             continue;
         }
         if (!strcmp(key, "desktop_capture_visor_scale"))
@@ -2564,6 +2590,9 @@ void ConfigLoad(const wchar_t* path)
             LOG("config: unknown key '%s' ignored", key);
     }
     fclose(f);
+    if (!captureMarksLoaded)
+        std::copy(std::begin(g_config.visor_border_widgets), std::end(g_config.visor_border_widgets),
+                  std::begin(g_config.desktop_capture_border_widgets));
     if (!loadedReclaimerDlssUpscaler && legacyReclaimerDlssQuality)
         g_config.reclaimer_dlss_upscaler = dlss::kUpscalerDlss;
     // A file from before input presets. A remapping player's Automatic rows meant the fixed VR layout, and Automatic
@@ -3970,7 +3999,10 @@ void ConfigSave()
             g_config.zoom_smoothing,g_config.zoom_smoothing_ms,g_config.zoom_smoothing_max_ms);
     fprintf(f,"visor_hide_borders = %d\n",g_config.visor_hide_borders);
     for (int i=0;i<12;++i) fprintf(f,"visor_border_widget_%d = %d\n",i,g_config.visor_border_widgets[i]);
-    for (int i=0;i<5;++i) {
+    for (int i=0;i<3;++i) for (int j=0;j<4;++j)
+        fprintf(f,"reclaimer_hud_artwork_%d_%d = %d\n",i,j,g_config.reclaimer_hud_artwork[i][j]);
+    for (int i=0;i<12;++i) fprintf(f,"desktop_capture_border_widget_%d = %d\n",i,g_config.desktop_capture_border_widgets[i]);
+    for (int i=0;i<Config::visorRegionCount;++i) {
         fprintf(f,"visor_hud_%d_scale = %.2f\n",i,g_config.visor_hud_scale[i]);
         fprintf(f,"visor_hud_%d_visible = %d\n",i,g_config.visor_hud_visible[i]);
         fprintf(f,"visor_hud_%d_x = %.2f\n",i,g_config.visor_hud_x[i]);
@@ -3979,6 +4011,7 @@ void ConfigSave()
     fprintf(f, "desktop_capture_hud = %d\n", g_config.desktop_capture_hud ? 1 : 0);
     fprintf(f, "desktop_capture_hide_visor = %d\ndesktop_capture_hud_scale = %.2f\n",
             g_config.desktop_capture_hide_visor ? 1 : 0, g_config.desktop_capture_hud_scale);
+    fprintf(f, "desktop_capture_visor_follows_hud = %d\n", g_config.desktop_capture_visor_follows_hud);
     fprintf(f, "desktop_capture_visor_scale = %.2f\n", g_config.desktop_capture_visor_scale);
     for (int region = 0; region < 5; ++region)
         fprintf(f, "desktop_capture_hud_region_%d_scale = %.2f\n",

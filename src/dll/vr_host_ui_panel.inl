@@ -115,12 +115,25 @@ bool DrawHostUiPanel(ID3D11Texture2D* picture, const D3D11_TEXTURE2D_DESC& pictu
     return true;
 }
 
+bool EditingReclaimerScoreboard()
+{
+    return g_hostIsProjectReclaimer && g_config.visor_hud_customize &&
+        (GetAsyncKeyState(g_config.reclaimer_scoreboard_key) & 0x8000) && D3D_HostUiPanelIsScreen();
+}
+
 void SetHostUiPanelQuad(XrCompositionLayerQuad& quad)
 {
     // Colour already multiplied by alpha: the source-alpha flag alone.
     quad = MakeQuad(g_hostUiChain, static_cast<int32_t>(g_hostUiImageW), static_cast<int32_t>(g_hostUiImageH),
                     g_config.host_ui_panel_width_m, g_config.host_ui_panel_distance_m, 0.0f,
                     XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, true);
+    if (EditingReclaimerScoreboard()) {
+        constexpr int region = Config::visorRegionCount - 1;
+        quad.pose.position.x += quad.size.width * .01f * g_config.visor_hud_x[region];
+        quad.pose.position.y -= quad.size.height * .01f * g_config.visor_hud_y[region];
+        quad.size.width *= .01f * g_config.visor_hud_scale[region];
+        quad.size.height *= .01f * g_config.visor_hud_scale[region];
+    }
 }
 
 bool HoldHostUiPanel(XrCompositionLayerQuad& quad, uint64_t now)

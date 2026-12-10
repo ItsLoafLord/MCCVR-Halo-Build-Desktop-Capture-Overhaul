@@ -625,8 +625,8 @@ class DesktopHudDrawScope
     D3D11_RECT scissors_[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
     ID3D11RenderTargetView* visor_{};
     ID3D11RenderTargetView* recording_{};
-    int group_{-1};
-    bool border_{}, changedRaster_{};
+    int group_{-1}, headsetGroup_{-1};
+    bool border_{}, captureBorder_{}, changedRaster_{};
     void ApplyLayout(ID3D11RenderTargetView* layer, const halo3_presentation::Transform& t) {
         g_origOMSetRenderTargets(ctx_,1,&layer,nullptr);
         D3D11_VIEWPORT vp=vp_;
@@ -676,6 +676,7 @@ public:
         ctx->RSGetScissorRects(&scissorCount_,scissors_);
         const bool radar=hud_visibility::drawSource==hud_visibility::DrawSource::MotionTracker;
         group_=radar ? 3 : halo3_presentation::Group(hud_visibility::anchor);
+        headsetGroup_=radar ? 3 : halo3_presentation::HeadsetGroup(hud_visibility::anchor);
         if ((g_config.visor_hud_customize || recording_) && !radar && hud_visibility::widget >= 0) {
             // The texture view disambiguates artwork sharing an engine widget index.
             ID3D11ShaderResourceView* srv=nullptr;
@@ -697,29 +698,37 @@ public:
             halo3_presentation::Observe(key,hud_visibility::anchor,hud_visibility::widget);
             const auto& marks=g_config.visor_border_widgets;
             border_=std::find(std::begin(marks),std::end(marks),key)!=std::end(marks);
-            if (border_) group_=-1; // marked artwork stays fixed when the player moves a HUD group
+            const auto& captureMarks=g_config.desktop_capture_border_widgets;
+            captureBorder_=std::find(std::begin(captureMarks),std::end(captureMarks),key)!=std::end(captureMarks);
+            if (captureBorder_) group_=-1;
+            if (border_) headsetGroup_=-1; // marked artwork stays fixed when the player moves a HUD group
         }
         ctx->OMSetBlendState(capture,factor_,mask_);
     }
     template<class Draw> void Render(Draw draw) {
-        if (!ctx_) { draw(); return; }
-        const bool customize=group_>=0 && g_config.visor_hud_customize;
+        if (!ctx_) { if (!hud_visibility::Hidden()) draw(); return; }
+        const bool customize=headsetGroup_>=0 && g_config.visor_hud_customize;
         const bool hideVisor = border_ && g_config.visor_hud_customize && g_config.visor_hide_borders;
-        if (!hideVisor && (!customize || g_config.visor_hud_visible[group_])) {
+        if (!hud_visibility::Hidden() && !hideVisor && (!customize || g_config.visor_hud_visible[headsetGroup_])) {
             if (customize) {
-                ApplyLayout(visor_,halo3_presentation::Layout(group_,float(width_),float(height_),false,
-                    .01f*g_config.visor_hud_scale[group_],.01f*g_config.visor_hud_x[group_],.01f*g_config.visor_hud_y[group_]));
+                ApplyLayout(visor_,halo3_presentation::Layout(headsetGroup_,float(width_),float(height_),false,
+                    .01f*g_config.visor_hud_scale[headsetGroup_],.01f*g_config.visor_hud_x[headsetGroup_],.01f*g_config.visor_hud_y[headsetGroup_]));
             } else g_origOMSetRenderTargets(ctx_,1,&visor_,nullptr);
             draw();
         }
-        if (recording_ && !(border_ && g_config.desktop_capture_hide_visor)) {
-            const float scale = halo3_presentation::CaptureScale(group_, border_,
+        if (recording_ && !(captureBorder_ && g_config.desktop_capture_hide_visor)) {
+            // Stock visor art can use the centre anchor. Only an explicit
+            // artwork mark opts a draw into hiding; centred HUD remains visible.
+            const bool visorLayout = captureBorder_ || hud_visibility::anchor == 13;
+            const float scale = halo3_presentation::CaptureScale(group_, visorLayout,
                 g_config.desktop_capture_hud_scale, g_config.desktop_capture_hud_region_scale,
-                g_config.desktop_capture_visor_scale);
-            // Unassigned native art shares the recording canvas, including custom
-            // visors that the player has never marked in the artwork picker.
+                g_config.desktop_capture_visor_follows_hud ? g_config.desktop_capture_hud_scale :
+                    g_config.desktop_capture_visor_scale);
+            float safeX = 1.f, safeY = 1.f;
+            if (visorLayout && !Game_GetHalo3HudSafeFrameInEffect(safeX, safeY, nullptr))
+                safeX = safeY = .87f; // Stock Halo 3 safe frame.
             const auto layout = group_ < 0 && vp_.Width > 0 && vp_.Height > 0
-                ? halo3_presentation::RecordingVisor(vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, scale)
+                ? halo3_presentation::RecordingVisor(vp_.TopLeftX, vp_.TopLeftY, vp_.Width, vp_.Height, scale, safeX, safeY)
                 : halo3_presentation::Layout(group_, float(width_), float(height_), true, scale, 0, 0);
             ApplyLayout(recording_, layout);
             draw();
@@ -775,7 +784,8 @@ static void STDMETHODCALLTYPE Halo2DrawIndexedCensusHook(
 #endif
     if (TitleAdapter_GetActiveTitle() == GameTitle::Halo2)
         VR_Halo2NoteDraw();
-    if(hud_visibility::Hidden()) return;
+    if(hud_visibility::Hidden() && !(g_config.desktop_mirror && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+        hud_visibility::drawSource!=hud_visibility::DrawSource::None)) return;
     Halo2HudDrawMutation mutation = BeginHalo2HudDraw(context);
     if(mutation.kind==Halo2HudDrawMutation::Kind::Hidden) return;
     VrHalo4ReticleDrawScope reticleDraw(context);
@@ -813,7 +823,8 @@ static void STDMETHODCALLTYPE Halo2DrawCensusHook(
 #endif
     if (TitleAdapter_GetActiveTitle() == GameTitle::Halo2)
         VR_Halo2NoteDraw();
-    if(hud_visibility::Hidden()) return;
+    if(hud_visibility::Hidden() && !(g_config.desktop_mirror && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+        hud_visibility::drawSource!=hud_visibility::DrawSource::None)) return;
     Halo2HudDrawMutation mutation = BeginHalo2HudDraw(context);
     if(mutation.kind==Halo2HudDrawMutation::Kind::Hidden) return;
     VrHalo4ReticleDrawScope reticleDraw(context);
@@ -3287,6 +3298,10 @@ struct HostUiLayer
     uint32_t readyDraws = 0, readyUnblended = 0;
     // The host's own state, held while one of its draws is being repeated.
     bool repeating = false;
+    bool layoutChanged = false;
+    D3D11_VIEWPORT hostViewport{};
+    D3D11_RECT hostScissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    UINT hostScissorCount = 0;
     ID3D11RenderTargetView* hostRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
     ID3D11DepthStencilView* hostDsv = nullptr;
     ID3D11BlendState* hostBlend = nullptr;
@@ -3457,6 +3472,56 @@ static ID3D11BlendState* HostUiLayerBlendFor(HostUiLayer& layer, ID3D11BlendStat
 }
 // A draw is about to reach the device. True: it is the host's, into the frame, and the picture is now the
 // target with its own blend: the caller draws once and calls HostUiLayerClose.
+static void ApplyHostHeadsetLayout(HostUiLayer& layer, const void* caller, ID3D11DeviceContext* ctx)
+{
+    if (!g_hostIsProjectReclaimer || !g_config.visor_hud_customize || D3D_HostUiPanelIsScreen() ||
+        !g_origRSSetViewports || !g_origRSSetScissorRects) return;
+    ID3D11ShaderResourceView* srv=nullptr;
+    ctx->PSGetShaderResources(0,1,&srv);
+    if (!srv) return;
+    ID3D11Resource* resource=nullptr;
+    srv->GetResource(&resource);
+    srv->Release();
+    D3D11_RESOURCE_DIMENSION dim{};
+    resource->GetType(&dim);
+    D3D11_TEXTURE2D_DESC desc{};
+    if (dim==D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+        static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
+    resource->Release();
+    if (!desc.Width || !desc.Height) return;
+    const auto site = int(static_cast<const BYTE*>(caller)-g_exeBase);
+    const int key = halo3_presentation::WidgetKey(-1,site,desc.Width,desc.Height);
+    halo3_presentation::ObserveHostArtwork(key,desc.Width,desc.Height);
+    const int region=halo3_presentation::HostRegion(key,desc.Width,desc.Height,g_config.reclaimer_hud_artwork);
+    if (region<0) return;
+    const float zoom=g_config.visor_hud_scale[region]*.01f;
+    const float x=g_config.visor_hud_x[region]*.01f, y=g_config.visor_hud_y[region]*.01f;
+    if (g_config.visor_hud_visible[region] && zoom==1.f && x==0.f && y==0.f) return;
+    UINT count=0;
+    ctx->RSGetViewports(&count,nullptr);
+    if (count!=1) return;
+    ctx->RSGetViewports(&count,&layer.hostViewport);
+    layer.hostScissorCount=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ctx->RSGetScissorRects(&layer.hostScissorCount,layer.hostScissors);
+    layer.layoutChanged=true;
+    if (!g_config.visor_hud_visible[region]) {
+        g_origRSSetViewports(ctx,0,nullptr);
+        return;
+    }
+    const float dx=layer.width*(.5f*(1.f-zoom)+x), dy=layer.height*(.5f*(1.f-zoom)+y);
+    auto vp=layer.hostViewport;
+    vp.TopLeftX=vp.TopLeftX*zoom+dx; vp.TopLeftY=vp.TopLeftY*zoom+dy;
+    vp.Width*=zoom; vp.Height*=zoom;
+    g_origRSSetViewports(ctx,1,&vp);
+    D3D11_RECT moved[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    for (UINT i=0;i<layer.hostScissorCount;++i) {
+        const auto& r=layer.hostScissors[i];
+        moved[i]={LONG(std::floor(r.left*zoom+dx)),LONG(std::floor(r.top*zoom+dy)),
+                  LONG(std::ceil(r.right*zoom+dx)),LONG(std::ceil(r.bottom*zoom+dy))};
+    }
+    if (layer.hostScissorCount) g_origRSSetScissorRects(ctx,layer.hostScissorCount,moved);
+}
+
 static bool HostUiLayerOpen(const void* caller, ID3D11DeviceContext* context)
 {
     HostUiLayer& layer = g_hostUiLayer;
@@ -3517,6 +3582,7 @@ static bool HostUiLayerOpen(const void* caller, ID3D11DeviceContext* context)
     // depth buffer must not be written twice.
     g_origOMSetRenderTargets(context, 1, &layer.rtv, nullptr);
     context->OMSetBlendState(ours, factor, mask);
+    ApplyHostHeadsetLayout(layer,caller,context);
     return true;
 }
 static void HostUiLayerClose(ID3D11DeviceContext* context)
@@ -3526,6 +3592,12 @@ static void HostUiLayerClose(ID3D11DeviceContext* context)
         return;
     g_origOMSetRenderTargets(context, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, layer.hostRtvs, layer.hostDsv);
     context->OMSetBlendState(layer.hostBlend, layer.hostFactor, layer.hostMask);
+    if (layer.layoutChanged) {
+        g_origRSSetViewports(context,1,&layer.hostViewport);
+        if (layer.hostScissorCount)
+            g_origRSSetScissorRects(context,layer.hostScissorCount,layer.hostScissors);
+        layer.layoutChanged=false;
+    }
     for (ID3D11RenderTargetView*& target : layer.hostRtvs)
     {
         if (target)

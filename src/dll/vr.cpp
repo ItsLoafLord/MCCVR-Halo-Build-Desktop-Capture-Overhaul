@@ -19912,10 +19912,11 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 if (eye==static_cast<uint32_t>(desktopMirrorEye) && desktopMirrorCaptured) {
                                     const auto& wide = g_recordingHud[monoFrame ? monoEye : eye];
                                     const bool haveWide = wide.srv && wide.serial == g_preparedFrame.serial;
-                                    desktopHud = haveWide ? wide.srv.Get() : hud.srv.Get();
+                                    desktopHud = haveWide ? wide.srv.Get() : nullptr;
                                     const auto& regions = g_config.desktop_capture_hud_region_scale;
                                     const std::array<float, 7> scale{
-                                        g_config.desktop_capture_hud_scale, g_config.desktop_capture_visor_scale,
+                                        g_config.desktop_capture_hud_scale, g_config.desktop_capture_visor_follows_hud ?
+                                            g_config.desktop_capture_hud_scale : g_config.desktop_capture_visor_scale,
                                         regions[0], regions[1], regions[2], regions[3], regions[4]};
                                     const int route = haveWide ? 1 : 2;
                                     static int lastRoute = 0;
@@ -19932,7 +19933,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         lastHideVisor = g_config.desktop_capture_hide_visor;
                                         LOG("Desktop HUD: %s eye %u, master %.0f%%, visor %.0f%% (%s), "
                                             "regions %.0f/%.0f/%.0f/%.0f/%.0f%%",
-                                            haveWide ? "independent capture" : "isolated visor fitted to 16:9", eye,
+                                            haveWide ? "independent capture" : "recording layer unavailable", eye,
                                             scale[0], scale[1], lastHideVisor ? "marked artwork hidden" : "visible",
                                             scale[2], scale[3], scale[4], scale[5], scale[6]);
                                     }
@@ -21740,7 +21741,8 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
 
                 // A host's own UI of this frame, over the stereo picture and under the mod's own menu, which is
                 // queued next.
-                if (stereoWorldFrame && PrepareHostUiPanel(hostUiQuad))
+                if (stereoWorldFrame && PrepareHostUiPanel(hostUiQuad) &&
+                    (g_config.visor_hud_visible[Config::visorRegionCount-1] || !EditingReclaimerScoreboard()))
                 {
                     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&hostUiQuad));
                     hostUiPanelQueued = true;

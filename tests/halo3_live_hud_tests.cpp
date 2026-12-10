@@ -34,6 +34,16 @@ int main() {
     assert(std::fabs(CaptureScale(1, false, 200, regionSizes, 75) - 2.5f) < .001f);
     assert(CaptureScale(4, false, 200, regionSizes, 75) == 3.0f);
     assert(Group(10)==4 && Group(11)==4 && Group(29)==4 && Group(30)==4);
+    for (int anchor : {22,39,40,15,17,18,19,20,21,25,26,27,28,37}) {
+        assert(halo3_presentation::HeadsetGroup(anchor)>=5);
+        assert(Group(anchor)==-1);
+    }
+    int assigned[3][4]{{101},{202},{303}};
+    assert(halo3_presentation::HostRegion(42,720,92,assigned)==10);
+    assert(halo3_presentation::HostRegion(42,944,968,assigned)==-1);
+    assert(halo3_presentation::HostRegion(101,720,92,assigned)==5);
+    assert(halo3_presentation::HostRegion(303,720,92,assigned)==11);
+    assert(halo3_presentation::HeadsetGroup(22)==5);
     assert(Group(22)==-1 && Group(13)==-1 && Group(-1)==-1);
     assert(ZoomTime(1,25,100)==0 && ZoomTime(4,25,100)>ZoomTime(2,25,100));
     assert(std::fabs(ZoomTime(32,25,80)-.08f)<1e-6f);
@@ -42,6 +52,18 @@ int main() {
         assert(std::fabs(53 * fit.sx + fit.dx) < .001f && std::fabs(91 * fit.sy + fit.dy) < .001f);
         assert(std::fabs((53 + dims.first) * fit.sx + fit.dx - 1920) < .001f);
         assert(std::fabs((91 + dims.second) * fit.sy + fit.dy - 1080) < .001f);
+        for (const float zoom : {.5f, 1.f, 2.f, 3.f}) {
+            for (auto safe : {std::pair<float,float>{.87f,.87f}, {.43f,.30f}}) {
+                const auto t = halo3_presentation::RecordingVisor(53, 91, float(dims.first),
+                    float(dims.second), zoom, safe.first, safe.second);
+                for (const float edge : {-1.f, 1.f}) {
+                    const float x = 53 + dims.first * .5f * (1 + edge * safe.first);
+                    const float y = 91 + dims.second * .5f * (1 + edge * safe.second);
+                    assert(std::fabs(x*t.sx+t.dx - 960*(1+edge*zoom))<.004f);
+                    assert(std::fabs(y*t.sy+t.dy - 540*(1+edge*zoom))<.004f);
+                }
+            }
+        }
         for (int i=0;i<5;++i) {
             const auto anchor=anchors[i];
             auto canvas=Layout(i,float(dims.first),float(dims.second),true,1,0,0);

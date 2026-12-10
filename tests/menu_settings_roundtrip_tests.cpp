@@ -60,6 +60,10 @@ void Populate()
     g_config.reclaimer_talk_key='N';
     g_config.desktop_capture_hud_scale=300;
     g_config.desktop_capture_visor_scale=275;
+    g_config.desktop_capture_border_widgets[0]=4321;
+    g_config.visor_border_widgets[0]=1234;
+    g_config.visor_hud_scale[5]=173;
+    g_config.visor_hud_x[Config::visorRegionCount-1]=-31;
     g_config.desktop_capture_hud_region_scale[3]=250;
     g_config.reclaimer_mouth_radius=.145f;
     g_config.hook_cost_frames=251; // The loader clamps nonzero intervals to at least eight frames.
