@@ -742,6 +742,8 @@ static void Clamp()
         std::clamp(g_config.halo2_classic_gun_right_m, -0.3f, 0.3f);
     g_config.halo2_classic_gun_up_m =
         std::clamp(g_config.halo2_classic_gun_up_m, -0.3f, 0.3f);
+    for (float* offset : { &g_config.halo3_carried_forward_cm, &g_config.halo3_carried_right_cm, &g_config.halo3_carried_up_cm })
+        *offset = std::isfinite(*offset) ? std::clamp(*offset, -35.f, 35.f) : 0.f;
     g_config.muzzle_height_m = std::clamp(g_config.muzzle_height_m, -0.3f, 0.3f);
     g_config.scope_zoom = std::clamp(g_config.scope_zoom, 6.0f, 24.0f);
     for (int level = 0; level < 2; ++level)
@@ -1538,6 +1540,14 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_death_full_rotation);
             continue;
         }
+        if (!strcmp(key, "halo3_onfoot_chest")) {
+            ParseBoolSetting(key, val, g_config.halo3_onfoot_chest);
+            continue;
+        }
+        if (!strcmp(key, "halo3_carried_chest")) {
+            ParseBoolSetting(key, val, g_config.halo3_carried_chest);
+            continue;
+        }
         if (!strcmp(key, "halo3_pickup_first_person")) {
             ParseBoolSetting(key, val, g_config.halo3_pickup_first_person);
             continue;
@@ -1991,6 +2001,9 @@ void ConfigLoad(const wchar_t* path)
         {
             struct FloatKey { const char* name; float* destination; };
             const FloatKey kFloatKeys[] = {
+                {"halo3_carried_forward_cm", &g_config.halo3_carried_forward_cm},
+                {"halo3_carried_right_cm", &g_config.halo3_carried_right_cm},
+                {"halo3_carried_up_cm", &g_config.halo3_carried_up_cm},
                 {"virtual_stock_rear_height_m", &g_config.virtual_stock_rear_height_m},
                 {"virtual_stock_shoulder_back_m", &g_config.virtual_stock_shoulder_back_m},
                 {"virtual_stock_shoulder_side_m", &g_config.virtual_stock_shoulder_side_m},
@@ -3592,6 +3605,10 @@ void ConfigSave()
                "halo3_death_full_rotation = %d\nhalo3_pickup_first_person = %d\n\n",
             g_config.halo3_death_camera, g_config.halo3_death_head_controls ? 1 : 0,
             g_config.halo3_death_full_rotation ? 1 : 0, g_config.halo3_pickup_first_person ? 1 : 0);
+    fprintf(f, "halo3_onfoot_chest = %d\nhalo3_carried_chest = %d\n", g_config.halo3_onfoot_chest, g_config.halo3_carried_chest);
+    fprintf(f, "halo3_carried_forward_cm = %.2f\n", g_config.halo3_carried_forward_cm);
+    fprintf(f, "halo3_carried_right_cm = %.2f\n", g_config.halo3_carried_right_cm);
+    fprintf(f, "halo3_carried_up_cm = %.2f\n", g_config.halo3_carried_up_cm);
     fprintf(f, "# -------------------------------------------------------------------\n");
     fprintf(f, "#  FIRST-PERSON VEHICLES\n");
     fprintf(f, "#  Sit in the seat instead of floating behind the vehicle.\n");

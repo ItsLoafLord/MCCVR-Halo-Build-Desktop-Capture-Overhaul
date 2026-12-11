@@ -6,6 +6,19 @@ const uint8_t* Block(const void* p,size_t offset) {
     const auto* base=g_halo3TagDataBase?static_cast<const uint8_t*>(*g_halo3TagDataBase):nullptr;
     return base&&encoded?base+size_t(encoded)*4:nullptr;
 }
+uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions) {
+    // Campaign Chief has a separately authored body region at index 1.
+    if (checksum==0x17121B0Du && nodes==51 && regions==6) return 1u<<1;
+    const auto* entries=Block(model,0x10);
+    if (!entries || Read<uint32_t>(model,0x0C)!=regions || regions>halo3_avatar::RegionCapacity) return 0;
+    const auto chest=g_halo3ChestSid.load(), torso=g_halo3TorsoSid.load();
+    uint16_t mask=0;
+    for (unsigned i=0;i<regions;++i) {
+        const uint32_t id=Read<uint32_t>(entries,16*i);
+        if (id!=UINT32_MAX && (id==chest || id==torso)) mask|=uint16_t(1u<<i);
+    }
+    return mask;
+}
 bool Current() noexcept {
     return runtime.enabled.load(std::memory_order_acquire)&&!runtime.faulted.load(std::memory_order_acquire)&&
         runtime.generation.load(std::memory_order_acquire)==g_halo3RuntimeGeneration.load(std::memory_order_acquire)&&
@@ -57,6 +70,18 @@ uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
         // validated names. Retain the known paths for custom heavy variants.
         if ((supportWeapon || Halo3IsCarriedHeavyTag(uint16_t(definition), generation)) &&
             Halo3HeadlessMarker(unit, generation, origin)) {
+            // Use the biped heading so a head turn alone cannot move the turret across the body.
+            float heading[2]{};
+            std::memcpy(heading, body+kHalo3ObjectForwardOffset, sizeof(heading));
+            const float length=std::hypot(heading[0],heading[1]);
+            if (std::isfinite(length) && length>.001f) {
+                const float x=heading[0]/length, y=heading[1]/length;
+                const float unitsPerCm=.01f*g_worldScale.load(std::memory_order_relaxed);
+                pair.carriedOffset[0]=(x*g_config.halo3_carried_forward_cm+y*g_config.halo3_carried_right_cm)*unitsPerCm;
+                pair.carriedOffset[1]=(y*g_config.halo3_carried_forward_cm-x*g_config.halo3_carried_right_cm)*unitsPerCm;
+                pair.carriedOffset[2]=g_config.halo3_carried_up_cm*unitsPerCm;
+            }
+            pair.hideCarriedChest = !g_config.halo3_carried_chest;
             pair.carriedWeapon = held[0];
             pair.timeUs = Sight_NowUs();
             std::memcpy(pair.eyeOrigin, origin, sizeof(pair.eyeOrigin));
@@ -178,6 +203,17 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
     }
     volatile bool fault=false;
     __try {
+        if (g_config.halo3_onfoot_chest && !g_config.experimental_body_ik && !g_config.body_wip &&
+            carriedOrigin && HeadCameraGate() && Halo3HeadlessCameraReady(generation) &&
+            g_halo3PlayerUnitGetter && Game_TitleOnFootPlayerControlled(GameTitle::Halo3)) {
+            const uint32_t unit=uint32_t(g_halo3PlayerUnitGetter(0));
+            if (unit!=UINT32_MAX && (unit>>16) && Halo3MeleeSelectionObject(unit,0)) {
+                pair.chestOnly=pair.seatBody=pair.headCamera=true;
+                pair.seatUnit=unit;
+                pair.seatGeneration=generation;
+                return false; // add the chest to the pair; keep the game camera
+            }
+        }
         const auto& tracking=g_fpStereoSolveScope.anatomicalTracking;
         if(Current()&&centerCamera&&g_fpStereoSolveScope.armed&&tracking.serial&&tracking.referenceEpoch&&tracking.timeNs&&
            tracking.headValid&&tracking.hands[0].valid&&tracking.hands[1].valid&&!tracking.locomotionBlocked&&
@@ -280,7 +316,7 @@ Level RequestedLevel() noexcept {
     // A seat's body, or a camera hiding regions of its vehicle: the same four hooks.
     const bool body=g_config.vehicle_first_person&&g_config.vehicle_hide_body&&Halo3VehicleCameraHeadlessBodyWanted();
     const bool headCamera = g_config.halo3_death_camera == halo3_death_camera::kBody;
-    return body||headCamera||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
+    return body||headCamera||g_config.halo3_onfoot_chest||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
 }
 // The hooks (in the order of the bindings below) each level installs.
 bool LevelHooks(Level level,unsigned index) noexcept {

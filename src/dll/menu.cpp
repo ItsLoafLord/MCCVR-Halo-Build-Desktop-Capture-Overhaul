@@ -3084,6 +3084,16 @@ namespace
                                    &g_config.halo3_pickup_first_person);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("View carried heavy weapons from your character's eyes, including detached turrets.");
+        if (g_config.halo3_pickup_first_person) {
+            changed |= ImGui::Checkbox("Show chest while carrying", &g_config.halo3_carried_chest);
+            changed |= ImGui::SliderFloat("Carried pose forward", &g_config.halo3_carried_forward_cm, -35.f, 35.f, "%.1f cm");
+            changed |= ImGui::SliderFloat("Carried pose right", &g_config.halo3_carried_right_cm, -35.f, 35.f, "%.1f cm");
+            changed |= ImGui::SliderFloat("Carried pose up", &g_config.halo3_carried_up_cm, -35.f, 35.f, "%.1f cm");
+            if (ImGui::Button("Center carried pose")) {
+                g_config.halo3_carried_forward_cm = g_config.halo3_carried_right_cm = g_config.halo3_carried_up_cm = 0.f;
+                changed = true;
+            }
+        }
         if(ImGui::Checkbox("Per-gun alignment",&g_config.per_gun_alignment))
         { Config_RefreshWeaponProfile();changed=true; }
         if(g_config.per_gun_alignment)
@@ -3559,6 +3569,9 @@ namespace
         ImGui::TextDisabled("Hands and held weapons stop on the world and pulse gently on contact.\n"
                             "Available in Halo CE, Halo 2, Halo 3, ODST, Reach, and Halo 4.");
         ImGui::Spacing();
+        changed |= ImGui::Checkbox("Show chest on foot (Halo 3)", &g_config.halo3_onfoot_chest);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Add the world model's chest to your regular first-person arms and legs. Full-body modes take priority.");
         changed |= ImGui::Checkbox("Show full body", &g_config.body_wip);
         ImGui::TextWrapped("Legacy body visibility can affect Halo 3's first-person hands. Tracked full-body IK takes priority over this option. Native body visibility in other games is still in development.");
         changed |= ImGui::Checkbox("Tracked full-body IK (experimental)", &g_config.experimental_body_ik);

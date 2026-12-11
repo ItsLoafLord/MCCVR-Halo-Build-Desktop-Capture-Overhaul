@@ -33,6 +33,8 @@ struct Halo3StringIdState
     halo3_string_ids::Strings strings;
 };
 Halo3StringIdState g_halo3StringIds;
+// The render thread only compares numeric region IDs. Resolve their names once on map load.
+std::atomic<uint32_t> g_halo3ChestSid{UINT32_MAX}, g_halo3TorsoSid{UINT32_MAX};
 
 namespace
 {
@@ -70,6 +72,8 @@ void Halo3StringIdsForget()
 {
     Halo3StringIdState& ids = g_halo3StringIds;
     ids.loaded = false;
+    g_halo3ChestSid.store(UINT32_MAX);
+    g_halo3TorsoSid.store(UINT32_MAX);
     ids.strings.Clear();
     std::vector<char>().swap(ids.copy);
 }
@@ -198,6 +202,13 @@ std::string Halo3StringIdsLoad()
     }
     if (fault != si::Fault::None)
         return si::FaultName(fault);
+    for (uint32_t n=0; n<ids.strings.Count(); ++n) {
+        const auto name=ids.strings.At(n);
+        if (name!="chest" && name!="torso") continue;
+        const uint32_t id=n<ids.strings.GlobalCount() ? uint32_t(ids.globalIds[n]) :
+            ids.strings.FirstMapIndex()+(n-ids.strings.GlobalCount());
+        (name=="chest" ? g_halo3ChestSid : g_halo3TorsoSid).store(id);
+    }
     uint8_t fixed[kHalo3TagNamesStampBytes];
     ids.stamp = Halo3TagNamesCopy(fixed, ids.header, sizeof(fixed)) ? Halo3TagNamesStamp(fixed) : 0;
     LOG("H3 string ids: %u read (%u of them the map's own, from id 0x%X), %u KB copied from the game's own buffer",

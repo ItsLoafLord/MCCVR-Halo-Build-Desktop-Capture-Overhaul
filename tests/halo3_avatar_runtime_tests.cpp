@@ -75,6 +75,9 @@ bool NativeSubmitThrows() {
 }
 }
 namespace halo3_avatar_native {
+uint16_t ChestRegionMask(const uint8_t*,uint32_t checksum,uint32_t nodes,uint32_t regions) {
+    return (checksum==0x17121B0D && nodes==51 && regions==6) ? 2u : 0u;
+}
 bool Current() noexcept{return live&&runtime.enabled.load()&&!runtime.faulted.load();}
 bool SeatBodyGate() noexcept{return seatGate&&runtime.enabled.load()&&!runtime.faulted.load();}
 bool HeadCameraGate() noexcept{return live&&runtime.enabled.load()&&!runtime.faulted.load();}
@@ -203,6 +206,12 @@ int main() {
             Check(first>0.f&&first<.4f,"frame between native aim steps for local body and gun");
             UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)==first,"both stereo eyes share the same carried pose");
+            pair.carriedOffset[0]=.125f;
+            UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==first+.125f,"offset applies to the rendered pose");
+            UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==first+.125f,"offset never feeds back between draws");
+            pair.carriedOffset[0]=0;
             pair.nonce++;pair.timeUs+=14000;
             UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)>first,"next rendered frame advances with unchanged native aim");
@@ -228,6 +237,17 @@ int main() {
     Check(runtime.seatDrawn.load()==drawnBefore+1&&submitted[0]==0x17,"counted, and posed by the game itself");
     submitModel=legs.data();const auto seatLegs=fp;SubmitBHook(0,fp.data(),0,0);
     Check(drawRegionCount==0&&fp==seatLegs,"its first-person legs are left out once the body is drawn, then restored");
+    SeatReset();pair.chestOnly=pair.headCamera=true;submitModel=chief.data();
+    regionScope.info=body.data();RegionsHook(submitModel,body.data());
+    for(unsigned i=0;i<6;++i) Check(Get<int16_t>(body.data(),0xE+2*i)==(i==1?1:-1),"only the chest drawn on foot");
+    RestoreRegions();Check(body==seatRow,"on-foot chest draw restores the player's native selections");
+    submitModel=legs.data();SubmitBHook(0,fp.data(),0,0);
+    Check(drawRegionCount==6,"chest preview keeps native first-person legs");
+    SeatReset();pair.hideCarriedChest=pair.headCamera=true;regionScope.info=body.data();
+    RegionsHook(chief.data(),body.data());
+    Check(Get<int16_t>(body.data(),0x10)==-1 && Get<int16_t>(body.data(),0x12)==-1 &&
+          Get<int16_t>(body.data(),0x0e)==0,"turret can hide chest while showing arms with helmet hidden");
+    RestoreRegions();
     SeatReset();submitModel=legs.data();SubmitBHook(0,fp.data(),0,0);
     Check(drawRegionCount==6,"first-person legs before any seated body is drawn are left as they are");
     SeatReset();submitModel=unknown.data();const uint64_t refusedBefore=runtime.seatRefused.load();

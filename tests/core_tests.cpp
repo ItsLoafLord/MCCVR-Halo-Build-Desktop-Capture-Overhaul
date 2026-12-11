@@ -16865,6 +16865,8 @@ int main()
         file << "coop_safe_shots = 0\n";
         file << "aim_lead_ticks = 1.5\n";
         file << "experimental_body_ik = 1\nbody_ik_hide_lower = 1\n";
+        file << "halo3_onfoot_chest = 1\nhalo3_carried_chest = 0\nhalo3_carried_forward_cm = 41\n"
+                "halo3_carried_right_cm = -8.5\nhalo3_carried_up_cm = 12.25\n";
         file << "physical_melee_swing_speed = 0.10\n";
         file << "halo4_seat_converge = 0\n";
     }
@@ -16887,6 +16889,9 @@ int main()
     Check(g_config.physical_running&&g_config.physical_running_speed==.6f&&
         g_config.physical_running_sensitivity==2&&g_config.experimental_body_ik&&g_config.body_ik_hide_lower,
         "physical running controls and separate avatar/lower-body toggles survive config save/load");
+    Check(g_config.halo3_onfoot_chest && !g_config.halo3_carried_chest &&
+          g_config.halo3_carried_forward_cm==35.f && g_config.halo3_carried_right_cm==-8.5f &&
+          g_config.halo3_carried_up_cm==12.25f,"independent Halo 3 chest settings and bounded turret offsets round-trip");
     Check(!g_config.physical_crouch, "a config that switched the physical crouch off keeps it off through save/load");
     Check(!g_config.coop_safe_shots, "a config that switched co-op safe shots off keeps it off through save/load");
     Check(g_config.aim_lead_ticks == 1.5f, "the aim lead survives config save/load");

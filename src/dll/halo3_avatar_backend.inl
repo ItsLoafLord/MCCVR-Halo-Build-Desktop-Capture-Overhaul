@@ -53,7 +53,8 @@ struct Pair {
     bool seatBody=false;
     uint32_t carriedWeapon=UINT32_MAX;
     uint64_t timeUs=0;
-    float eyeOrigin[3]{};
+    float eyeOrigin[3]{}, carriedOffset[3]{};
+    bool chestOnly=false, hideCarriedChest=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
     // A CAMERA'S "hideRegions" (halo3_vehicle_parts.inl): the seat's vehicle, its render model's tag index and region
@@ -103,6 +104,7 @@ bool Current() noexcept;
 // Current() it does not ask for the full-body avatar: a seat's body needs only the exclusion and the regions.
 bool SeatBodyGate() noexcept;
 bool HeadCameraGate() noexcept;
+uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions);
 bool Capture(uint32_t unit,void* info,Candidate& out);
 bool IsOwnFpRow(void* model,void* info);
 bool SelectUpload(void* mesh,UploadScope& scope);
@@ -185,6 +187,16 @@ void FilterCarriedUpload() noexcept {
             std::memcpy(c.origin,pair.eyeOrigin,sizeof(c.origin));
         }
         std::memcpy(u.mapped,c.pose.data(),u.bytes);
+        if (pair.carriedOffset[0] || pair.carriedOffset[1] || pair.carriedOffset[2]) {
+            auto* bytes=static_cast<uint8_t*>(u.mapped);
+            for (size_t bone=0; bone<u.bytes/sizeof(halo3_avatar::GpuMatrix); ++bone) {
+                for (int axis=0; axis<3; ++axis) {
+                    const size_t element=axis*4+3;
+                    const float shifted=c.pose[bone][element]+pair.carriedOffset[axis];
+                    std::memcpy(bytes+bone*sizeof(halo3_avatar::GpuMatrix)+element*sizeof(float), &shifted, sizeof(shifted));
+                }
+            }
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         c.nonce=0;
         if (backedUp) {
@@ -345,6 +357,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         if(object!=pair.seatUnit)return;
         std::memcpy(&checksum,tag+8,4);std::memcpy(&count,tag+0x30,4);std::memcpy(&extra,tag+0xB0,4);
         if(flags&0x10) {
+            if(pair.chestOnly) return; // keep native FP arms, weapon and legs
             if(seatMemory.drawn&&seatMemory.unit==pair.seatUnit&&seatMemory.generation==pair.seatGeneration&&
                halo3_avatar::IsFpBodyPalette(checksum,count)&&Hide(info))
                 runtime.seatLegs.fetch_add(1,std::memory_order_relaxed);
@@ -358,7 +371,14 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         if(!known)why=1;
         else if(extra!=0)why=2;
         else if(regions!=known->regions)why=3;
-        else if(!MaskInfoRegions(info,regions,known->head))why=4;
+        else {
+            uint16_t hidden=known->head;
+            if (pair.chestOnly || pair.hideCarriedChest) {
+                const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
+                hidden |= pair.chestOnly ? uint16_t(~chest) : chest;
+            }
+            if (!MaskInfoRegions(info,regions,hidden)) why=4;
+        }
         const bool drawn=why==0;
 #if HALOMCCVR_DEV_DIAGNOSTICS
         // Dev builds' probe (dev_seat_body_probe): an unknown model is drawn with one region left out instead.
@@ -379,7 +399,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
             runtime.seatRefusedRegions.store(regions,std::memory_order_relaxed);
             runtime.seatRefusedWhy.store(why,std::memory_order_relaxed);
         }
-        seatMemory={pair.seatUnit,pair.seatGeneration,drawn};
+        if (!pair.chestOnly) seatMemory={pair.seatUnit,pair.seatGeneration,drawn};
         (drawn?runtime.seatDrawn:runtime.seatRefused).fetch_add(1,std::memory_order_relaxed);
     } __except(EXCEPTION_EXECUTE_HANDLER){fault=true;}
     if(fault){RestoreRegions(true);Fault();}
