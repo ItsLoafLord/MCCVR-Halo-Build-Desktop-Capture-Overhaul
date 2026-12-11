@@ -276,6 +276,7 @@ int main() {
         "missing names leave a headless Spartan, not an empty body");
     RestoreRegions();
     pair.chestRegion=3;
+    regionScope={}; // A new native submit starts with a fresh region scope.
     regionScope.info=body.data();
     RegionsHook(spartan.data(),body.data());
     for(unsigned i=0;i<8;++i)
