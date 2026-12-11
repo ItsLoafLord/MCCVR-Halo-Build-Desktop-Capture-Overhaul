@@ -32,7 +32,7 @@
 #include "../common/support_grip_logic.h"
 #include "../common/halo4_owner_evidence.h"
 #include "../common/anatomical_palette_logic.h"
-#include "../common/halo3_avatar_logic.h"
+#include "../common/halo3_carried_pose.h"
 #include "../common/reach_finger_pose_logic.h"
 #include "../common/halo4_runtime_weapon_bounds.h"
 #include "../common/legacy_runtime_weapon_bounds.h"
