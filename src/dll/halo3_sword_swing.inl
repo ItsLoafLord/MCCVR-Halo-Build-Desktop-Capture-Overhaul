@@ -67,7 +67,8 @@ void ApplyHalo3NativeSwing(const FpInterpolationContext& context, const BoneMatr
     }
     float weight=0;
     if (attack && rest.ready) {
-        weight=sword_swing::Weight(rest.previousIdle,localWrist,g_worldScale.load(),now-trigger.at);
+        const int duration = trigger.action == NativeSwingAction::Sword ? g_config.sword_swing_ms : 1000;
+        weight = sword_swing::Weight(rest.previousIdle, localWrist, g_worldScale.load(), now-trigger.at, duration);
         if (trigger.action==NativeSwingAction::Melee && !trigger.dual && haveLeft && rest.previousLeftValid)
             weight=std::max(weight,sword_swing::Weight(rest.previousLeftIdle,left,g_worldScale.load(),now-trigger.at));
     }

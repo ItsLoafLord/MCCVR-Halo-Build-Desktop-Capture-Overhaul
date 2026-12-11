@@ -283,6 +283,19 @@ int main() {
         Check(Get<int16_t>(body.data(),0xE+2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
     RestoreRegions();
     Check(body==spartanRow,"preview restores native row");
+    {
+        std::array<uint8_t,0x60> mesh{};
+        carriedFixture = true;
+        carriedX = .25f;
+        pair.carriedOffset[0] = .125f;
+        for (auto* row : {&body, &fp, &other}) {
+            Put(mesh,8,row->data());
+            UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12) == (row == &body ? .375f : .25f),
+                  "only the local world chest moves forward");
+        }
+        carriedFixture = false;
+    }
     SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
     submitModel=spartan.data();runtime.regions=[](void*,void* info){
         ++stockRegions;Check(Get<int16_t>(info,0xE+2*4)==4,"the native routine writes the row first");};

@@ -238,6 +238,15 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 (eye.directorRead ? shot_lag::ClassifyFirstPersonEye(eye)==shot_lag::FirstPersonEye::Yes
                                   : Halo3TickEyeProofEligible())) {
                 pair.chestRegion=g_config.halo3_chest_region;
+                const float x = Read<float>(biped, kHalo3ObjectForwardOffset);
+                const float y = Read<float>(biped, kHalo3ObjectForwardOffset + sizeof(float));
+                const float length = std::hypot(x, y);
+                const float scale = g_worldScale.load(std::memory_order_relaxed);
+                if (std::isfinite(length) && length > .001f && std::isfinite(scale) && scale > 0.f) {
+                    const float offset = .01f * g_config.halo3_chest_forward_cm * scale / length;
+                    pair.carriedOffset[0] = x * offset;
+                    pair.carriedOffset[1] = y * offset;
+                }
                 runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.seatUnit=unit;
@@ -343,11 +352,11 @@ enum class Level : uint8_t {Off,SeatBody,Carried,Full};
 struct DesiredBinding {uintptr_t base{};size_t size{};uint32_t generation{};Level lastRequested=Level::Off;} desired;
 Level RequestedLevel() noexcept {
     if(g_config.experimental_body_ik)return Level::Full;
-    if(g_config.halo3_pickup_first_person)return Level::Carried;
+    if(g_config.halo3_pickup_first_person || g_config.halo3_onfoot_chest)return Level::Carried;
     // A seat's body, or a camera hiding regions of its vehicle: the same four hooks.
     const bool body=g_config.vehicle_first_person&&g_config.vehicle_hide_body&&Halo3VehicleCameraHeadlessBodyWanted();
     const bool headCamera = g_config.halo3_death_camera == halo3_death_camera::kBody;
-    return body||headCamera||g_config.halo3_onfoot_chest||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
+    return body||headCamera||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
 }
 // The hooks (in the order of the bindings below) each level installs.
 bool LevelHooks(Level level,unsigned index) noexcept {
@@ -527,8 +536,11 @@ void ReportHalo3Avatar() {
         const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
         const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);
         if (g_config.halo3_onfoot_chest || chestPairs)
-            LOG("Halo 3 chest: on-foot pairs=%llu isolated draws=%llu missing region=%llu legacy applied=%d tracked IK=%d",
-                chestPairs,chestDraws,missing,int(g_bodyApplied.load()),int(g_config.experimental_body_ik));
+            LOG("Halo 3 chest: on-foot pairs=%llu isolated draws=%llu missing region=%llu legacy applied=%d tracked IK=%d "
+                "palette uploads=%llu model=%08X selected=%04X visible=%04X forward=%d cm region=%d",
+                chestPairs,chestDraws,missing,int(g_bodyApplied.load()),int(g_config.experimental_body_ik),
+                r.chestUploads.exchange(0), r.chestModel.load(), r.chestSelected.load(), r.chestVisible.load(),
+                g_config.halo3_chest_forward_cm, g_config.halo3_chest_region);
         const auto body=r.carriedBodySamples.exchange(0,std::memory_order_relaxed);
         const auto gun=r.carriedGunSamples.exchange(0,std::memory_order_relaxed);
         if (body||gun) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu",body,gun);

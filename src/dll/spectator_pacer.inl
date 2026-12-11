@@ -20,6 +20,7 @@ struct SpectatorPacer {
     UINT flags{};
     int fps{};
     bool blend{};
+    std::atomic<bool> presentedOnce{false};
     std::atomic<bool> failed{false};
     std::atomic<unsigned> skipped{0};
     static int64_t Now() noexcept {
@@ -41,7 +42,7 @@ struct SpectatorPacer {
         if(FAILED(g_device->QueryInterface(IID_PPV_ARGS(dx.GetAddressOf()))) ||
            FAILED(dx->GetAdapter(adapter.GetAddressOf()))) return false;
         ScopedSpectatorSwapchainCreate isolated;
-        if(FAILED(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,nullptr,0,
+        if(FAILED(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,
             D3D11_SDK_VERSION,device.GetAddressOf(),nullptr,context.GetAddressOf())) ||
             device.Get()==g_device) return false;
         D3D11_TEXTURE2D_DESC d{};
@@ -115,6 +116,7 @@ struct SpectatorPacer {
         const int64_t start=Now();
         int64_t stamp[2]{};
         int newest=0;
+        int64_t sourcePeriod=0;
         auto report=start;
         unsigned presented=0, busy=0;
         HANDLE waits[]{stop,timer};
@@ -138,6 +140,13 @@ struct SpectatorPacer {
                 if(hr==WAIT_TIMEOUT) break;
                 if(hr!=S_OK) return false;
                 if(at>stamp[newest]) {
+                    // Average normal input intervals so a late input cannot move the sample
+                    // time backwards. A long gap starts a fresh interpolation history.
+                    const int64_t interval = at - stamp[newest];
+                    if (!stamp[newest] || interval > f.QuadPart / 20)
+                        sourcePeriod = 0;
+                    else if (interval >= f.QuadPart / 240)
+                        sourcePeriod = sourcePeriod ? (7 * sourcePeriod + interval) / 8 : interval;
                     newest^=1;
                     context->CopyResource(history[newest].Get(),slot->shared.Get());
                     stamp[newest]=at;
@@ -149,7 +158,7 @@ struct SpectatorPacer {
             const int prior=newest^1;
             // Delay the spectator sample by one source period, independent
             // of the output rate. Clamp the estimate across pauses.
-            const auto period=std::clamp<int64_t>(stamp[newest]-stamp[prior],f.QuadPart/240,f.QuadPart/30);
+            const auto period=std::clamp<int64_t>(sourcePeriod,f.QuadPart/240,f.QuadPart/30);
             const auto amount=blend ? spectator_clock::Weight(stamp[prior],stamp[newest],next-period,f.QuadPart) : 1.f;
             if(amount==1.f || amount==0.f) {
                 context->CopyResource(back.Get(),history[amount==1.f ? newest : prior].Get());
@@ -171,7 +180,10 @@ struct SpectatorPacer {
             }
             const auto hr=chain->Present(0,flags|DXGI_PRESENT_DO_NOT_WAIT);
             if(FAILED(hr) && hr!=DXGI_ERROR_WAS_STILL_DRAWING) return false;
-            if(hr==S_OK) ++presented;
+            if(hr==S_OK) {
+                ++presented;
+                presentedOnce.store(true, std::memory_order_release);
+            }
             else ++busy;
             if(next-report>=10*f.QuadPart) {
                 LOG("Spectator clock: %.2f fps, target %d, skipped inputs %u, busy outputs %u",

@@ -1225,6 +1225,16 @@ void ConfigLoad(const wchar_t* path)
             g_config.spectator_fps = (fps == 30 || fps == 60 || fps == 72 || fps == 90) ? fps : 0;
             continue;
         }
+        if (!strcmp(key, "sword_swing_ms"))
+        {
+            g_config.sword_swing_ms = std::clamp(atoi(val), 100, 1000);
+            continue;
+        }
+        if (!strcmp(key, "halo3_chest_forward_cm"))
+        {
+            g_config.halo3_chest_forward_cm = std::clamp(atoi(val), -20, 35);
+            continue;
+        }
         if (!strcmp(key, "halo3_chest_region"))
         {
             g_config.halo3_chest_region = std::clamp(atoi(val), -2, 15);
@@ -4618,6 +4628,8 @@ void ConfigSave()
     fprintf(f,"native_melee_swing = %d\n",g_config.native_melee_swing);
     fprintf(f,"heavy_auto_support_hand = %d\n",g_config.heavy_auto_support_hand);
     fprintf(f,"hammer_wide_grip = %d\n",g_config.hammer_wide_grip);
+    fprintf(f, "sword_swing_ms = %d\nhalo3_chest_forward_cm = %d\n",
+            g_config.sword_swing_ms, g_config.halo3_chest_forward_cm);
     fprintf(f,"native_sword_swing = %d\nhead_aim_club_model = 0x%llX\n",
             g_config.native_sword_swing ? 1 : 0, static_cast<unsigned long long>(g_config.head_aim_club_model));
     fprintf(f, "# Aim native melee or equipment with the headset during that action. 1 = on, 0 = off.\n"

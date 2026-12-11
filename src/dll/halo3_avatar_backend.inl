@@ -16,6 +16,8 @@ struct Runtime {
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
+    std::atomic<uint64_t> chestUploads{0};
+    std::atomic<uint32_t> chestVisible{0}, chestSelected{0}, chestModel{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
@@ -56,6 +58,8 @@ struct Pair {
     uint64_t timeUs=0;
     float eyeOrigin[3]{}, carriedOffset[3]{};
     int chestRegion=-1;
+    uint32_t chestTag{};
+    bool chestModelValid=false;
     bool chestOnly=false, hideCarriedChest=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
@@ -136,7 +140,7 @@ struct CarriedMeshPose {
 };
 thread_local std::array<CarriedMeshPose,32> carriedMeshes{};
 bool CarriedUpload() noexcept {
-    return pair.carriedWeapon != UINT32_MAX && SeatBodyCurrent();
+    return (pair.chestOnly || pair.carriedWeapon != UINT32_MAX) && SeatBodyCurrent();
 }
 void SelectCarriedMesh(void* mesh) noexcept {
     __try {
@@ -148,11 +152,41 @@ void SelectCarriedMesh(void* mesh) noexcept {
         uint32_t owner{}, flags{};
         std::memcpy(&owner,row+0x48,4);
         std::memcpy(&flags,row+0x58,4);
-        if ((flags & 0x10) || (owner!=pair.seatUnit && owner!=pair.carriedWeapon)) return;
+        if ((flags & 0x10) || owner == UINT32_MAX || (owner!=pair.seatUnit && owner!=pair.carriedWeapon)) return;
+        if (pair.chestOnly && (owner != pair.seatUnit || !pair.chestModelValid ||
+            std::memcmp(row + 4, &pair.chestTag, sizeof(pair.chestTag)) != 0)) return;
         std::memcpy(&uploadScope.model,row+4,4);
         std::memcpy(&uploadScope.meshRegion,m+0x1A,4);
         uploadScope.object=owner;
     } __except(EXCEPTION_EXECUTE_HANDLER) { uploadScope.object=UINT32_MAX; }
+}
+// Chest-only draws need a translation of the current pose, with no carried-item history.
+void OffsetChestUpload() noexcept {
+    const auto& u = uploadScope;
+    if (!u.mapped || !u.bytes || u.bytes % sizeof(halo3_avatar::GpuMatrix) ||
+        u.bytes > sizeof(halo3_avatar::GpuPose)) return;
+    halo3_avatar::GpuPose original;
+    volatile bool saved = false;
+    __try {
+        std::memcpy(original.data(), u.mapped, u.bytes);
+        saved = true;
+        auto* output = static_cast<uint8_t*>(u.mapped);
+        for (size_t bone = 0; bone < u.bytes / sizeof(halo3_avatar::GpuMatrix); ++bone) {
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const size_t element = axis * 4 + 3;
+                const float value = original[bone][element] + pair.carriedOffset[axis];
+                std::memcpy(output + bone * sizeof(halo3_avatar::GpuMatrix) + element * sizeof(float),
+                            &value, sizeof(value));
+            }
+        }
+        runtime.chestUploads.fetch_add(1, std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        if (saved) {
+            __try { std::memcpy(u.mapped, original.data(), u.bytes); }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        Fault();
+    }
 }
 void FilterCarriedUpload() noexcept {
     const auto& u=uploadScope;
@@ -426,11 +460,17 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                         if(index>=0) visible|=uint16_t(1u<<i);
                     }
                     if (selected & visible) hidden |= uint16_t(~selected);
+                    runtime.chestSelected.store(selected, std::memory_order_relaxed);
+                    runtime.chestVisible.store(visible & ~hidden, std::memory_order_relaxed);
+                    runtime.chestModel.store(checksum, std::memory_order_relaxed);
                 } else hidden |= chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
-            else if (pair.chestOnly && hidden!=UINT16_MAX)
+            else if (pair.chestOnly && hidden!=UINT16_MAX) {
+                pair.chestTag = regionScope.tag;
+                pair.chestModelValid = true;
                 runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
+            }
         }
         const bool drawn=why==0;
 #if HALOMCCVR_DEV_DIAGNOSTICS
@@ -547,7 +587,8 @@ void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
     __try {
         if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
            slot==0&&baseRegister==12&&uploadScope.object!=UINT32_MAX&&CarriedUpload()) {
-            FilterCarriedUpload();
+            if (pair.chestOnly) OffsetChestUpload();
+            else FilterCarriedUpload();
             uploadScope.mapped=nullptr;
         } else if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
            slot==0&&baseRegister==12&&uploadScope.candidate&&PairCurrent()) {

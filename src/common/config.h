@@ -2032,6 +2032,8 @@ struct Config
     int spectator_fps = 0;
     bool spectator_blend = true;
     int halo3_chest_region = -1;
+    int halo3_chest_forward_cm = 10;
+    int sword_swing_ms = 350;
 
     // DIAGNOSTIC (off by default; set fsr_probe=1 in the cfg to investigate
     // MCC's built-in FSR). Log-only: on each distinct slot-0 render target MCC

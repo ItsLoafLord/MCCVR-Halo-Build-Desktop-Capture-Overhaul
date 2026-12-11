@@ -3576,6 +3576,7 @@ namespace
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Add the world model's chest to your regular first-person arms and legs. Full-body modes take priority.");
         if (g_config.halo3_onfoot_chest) {
+            changed |= vr_menu::SliderInt("Chest forward", &g_config.halo3_chest_forward_cm, -20, 35, "%d cm");
             int part=g_config.halo3_chest_region+2;
             if(Combo("On-foot torso selection",&part,"Headless body preview\0Automatic\0" "Region 0\0Region 1\0Region 2\0Region 3\0Region 4\0Region 5\0Region 6\0Region 7\0Region 8\0Region 9\0Region 10\0Region 11\0Region 12\0Region 13\0Region 14\0Region 15\0")) {
                 g_config.halo3_chest_region=part-2; changed=true;
@@ -3605,6 +3606,8 @@ namespace
             changed |= ImGui::Checkbox("Native sword swing", &g_config.native_sword_swing);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show the original first-person sword arm and blade motion on trigger attacks. Experimental left-hand anatomical alignment uses its tracked pose.");
+            if (g_config.native_sword_swing)
+                changed |= vr_menu::SliderInt("Sword animation duration", &g_config.sword_swing_ms, 100, 1000, "%d ms");
             changed |= ImGui::Checkbox("Native hammer and golf club swing", &g_config.native_heavy_swing);
             changed |= ImGui::Checkbox("Native arms on melee attack", &g_config.native_melee_swing);
             changed |= ImGui::Checkbox("Automatically seat support hand on hammer and golf club", &g_config.heavy_auto_support_hand);
@@ -4447,7 +4450,7 @@ namespace
                                   "exact resolution. During VR gameplay, the processed view goes to that window "
                                   "while it is available. Select it with OBS Window Capture. Live.");
         }
-        if (g_config.desktop_mirror_resolution!=0) {
+        {
             constexpr int rates[]{0,30,60,72,90};
             int rate=0;
             for(int i=1;i<5;++i) if(rates[i]==g_config.spectator_fps) rate=i;
@@ -4456,9 +4459,11 @@ namespace
             }
             if(rate) {
                 changed |= ImGui::Checkbox("Blend capture frames",&g_config.spectator_blend);
-                ImGui::TextWrapped("Spectator window only. Blending adds a short recording delay and can double fast edges.");
+                ImGui::TextWrapped("Blending adds a short recording delay and can double fast edges.");
             }
-        } else ImGui::TextDisabled("Choose a dedicated viewer resolution for fixed capture FPS.");
+            if (rate && !g_config.desktop_mirror_resolution)
+                ImGui::TextWrapped("Use OBS Window Capture with Windows Graphics Capture for the paced MCC window.");
+        }
         changed |= ImGui::Checkbox("Lightweight diagnostics",&g_config.lightweight_diagnostics);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Skip the HUD probe and eye GPU timers. Batch routine log writes.");
         const auto blurControl = [&](const char* name,bool& enabled,const char* slider,float& strength) {

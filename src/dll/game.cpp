@@ -11249,6 +11249,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         uint64_t lastMs = 0;
         bool hasBodyPose = false;
         Halo3Matrix4x3 bodyPose{};
+        halo3_death_camera::HeadFilter bodyPositionFilter{};
         float nativeYaw = 0.f, headYaw = 0.f;
         halo3_death_camera::Vec anchor{}, movement{};
     };
@@ -11354,12 +11355,16 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             float bodyPosition[3]{};
             Halo3Matrix4x3 body{};
             if (Halo3HeadlessMarker(view.lastUnit, generation, bodyPosition, &body, true)) {
-                if (view.hasBodyPose && !entering && g_config.halo3_death_full_rotation) {
+                if (entering || recenter) view.bodyPositionFilter = {};
+                const auto key = (uint64_t(generation) << 32) | view.lastUnit;
+                view.bodyPositionFilter.Step(key, Sight_NowUs(), vector(body.position), g_worldScale.load());
+                if (view.hasBodyPose && !entering && !recenter && g_config.halo3_death_full_rotation) {
                     // Smooth only the animated basis. HeadBasis applies live headset rotation afterwards.
                     auto forward=vector(body.forward), vertical=vector(body.up);
                     const auto lastForward=vector(view.bodyPose.forward), lastUp=vector(view.bodyPose.up);
                     if (death::Dot(forward,lastForward)>0.f && death::Dot(vertical,lastUp)>0.f) {
-                        const float amount=1.f-std::exp(-dt/.017f);
+                        const float rotationTime = std::clamp(view.bodyPositionFilter.samplePeriodUs * .0000008f, .012f, .032f);
+                        const float amount = 1.f - std::exp(-dt / rotationTime);
                         forward=lastForward+(forward-lastForward)*amount;
                         vertical=lastUp+(vertical-lastUp)*amount;
                         auto right=death::Cross(forward,vertical);
@@ -11376,7 +11381,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             }
             if (view.hasBodyPose) {
                 body = view.bodyPose;
-                position = vector(body.position);
+                position = view.bodyPositionFilter.position;
                 if (entering && std::hypot(body.forward[0], body.forward[1]) > .01f) {
                     view.nativeYaw = std::atan2(body.forward[1], body.forward[0]);
                     baseForward = {std::cos(view.nativeYaw),std::sin(view.nativeYaw),0.f};
@@ -55696,8 +55701,16 @@ bool Game_ReadViewerArms(GameTitle title,uint32_t generation,uint64_t serial,int
 
 void Game_SampleNativeSwing(uint64_t now, NativeSwingAction action, bool cancel, bool dual) noexcept
 {
-    if (cancel || action!=NativeSwingAction::None)
-        (void)g_swordTrigger.Publish({TitleAdapter_GetGeneration(GameTitle::Halo3),cancel ? 0 : now,action,dual});
+    // Input polls repeat while held. Only the leading edge starts the timed sword overlay.
+    static thread_local uint32_t swordGeneration = 0;
+    static thread_local bool swordHeld = false;
+    const auto generation = TitleAdapter_GetGeneration(GameTitle::Halo3);
+    const bool sword = !cancel && action == NativeSwingAction::Sword;
+    const bool repeat = sword && swordHeld && swordGeneration == generation;
+    swordHeld = sword;
+    swordGeneration = generation;
+    if (cancel || (action != NativeSwingAction::None && !repeat))
+        (void)g_swordTrigger.Publish({generation,cancel ? 0 : now,action,dual});
 }
 
 void Game_UpdateHeadActionAim(GameTitle title, uint64_t nowMs, bool melee, bool equipment,

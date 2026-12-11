@@ -58,6 +58,104 @@ struct ScopedSpectatorSwapchainCreate
 
 #include "spectator_pacer.inl"
 
+// The game retains its original swapchain and Present cadence. The compositor
+// can independently update the same HWND from the capture device.
+struct MainCaptureLayer {
+    Microsoft::WRL::ComPtr<IDCompositionDevice> composition;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> target;
+    Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> output;
+    SpectatorPacer clock;
+    HWND window{};
+    ID3D11Device* source{};
+    UINT width{}, height{};
+    bool visible = false;
+
+    bool Start(HWND hwnd, UINT w, UINT h, int fps, bool blend) noexcept {
+        window = hwnd;
+        width = w;
+        height = h;
+        source = g_device;
+        if (!clock.Init(w, h, fps, blend)) return false;
+        Microsoft::WRL::ComPtr<IDXGIDevice> dx;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
+        if (FAILED(clock.device.As(&dx)) || FAILED(dx->GetAdapter(&adapter)) ||
+            FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()))) ||
+            FAILED(DCompositionCreateDevice(dx.Get(), IID_PPV_ARGS(composition.GetAddressOf()))) ||
+            FAILED(composition->CreateTargetForHwnd(hwnd, TRUE, &target)) ||
+            FAILED(composition->CreateVisual(&visual))) return false;
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 3;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        ScopedSpectatorSwapchainCreate isolated;
+        if (FAILED(factory->CreateSwapChainForComposition(clock.device.Get(), &desc, nullptr, &output)) ||
+            FAILED(visual->SetContent(output.Get()))) return false;
+        clock.chain = output.Get();
+        D3D_SetSpectatorSwapchain(clock.chain);
+        clock.thread = CreateThread(nullptr, 0, SpectatorPacer::Run, &clock, 0, nullptr);
+        return clock.thread != nullptr;
+    }
+
+    void Show(bool enabled) noexcept {
+        if (enabled == visible) return;
+        if (FAILED(target->SetRoot(enabled ? visual.Get() : nullptr)) || FAILED(composition->Commit()))
+            clock.failed.store(true);
+        else visible = enabled;
+    }
+};
+MainCaptureLayer* g_mainLayer = nullptr;
+ULONGLONG g_layerRetryMs = 0;
+
+void ReleaseMainLayer() noexcept {
+    if (!g_mainLayer) return;
+    g_mainLayer->Show(false);
+    delete g_mainLayer; // join the consumer before unregistering its swapchain
+    g_mainLayer = nullptr;
+    D3D_SetSpectatorSwapchain(nullptr);
+}
+
+// Called after xrEndFrame. Keep the device alive across menus but detach the
+// visual immediately so the last gameplay frame cannot cover native UI.
+void UpdateMainLayer(bool active, long width, long height) noexcept {
+    const HWND window = D3D_GameWindow();
+    const int rate = g_config.spectator_fps;
+    const bool blend = g_config.spectator_blend;
+    const bool wanted = rate && g_config.desktop_mirror && !g_config.desktop_mirror_resolution;
+    if (g_mainLayer && g_mainLayer->clock.failed.load()) {
+        LOG("Main capture clock failed, returning to headset cadence");
+        ReleaseMainLayer();
+        g_layerRetryMs = GetTickCount64() + 30000;
+    }
+    if (g_mainLayer && (!wanted || g_mainLayer->source != g_device || g_mainLayer->window != window ||
+        g_mainLayer->clock.fps != rate || g_mainLayer->clock.blend != blend ||
+        (active && (g_mainLayer->width != UINT(width) || g_mainLayer->height != UINT(height)))))
+        ReleaseMainLayer();
+    if (!wanted || !window || !active || width <= 0 || height <= 0 || IsIconic(window)) {
+        if (g_mainLayer) g_mainLayer->Show(false);
+        return;
+    }
+    if (!g_mainLayer && g_device && GetTickCount64() >= g_layerRetryMs) {
+        g_mainLayer = new(std::nothrow) MainCaptureLayer{};
+        if (!g_mainLayer || !g_mainLayer->Start(window, UINT(width), UINT(height), rate, blend)) {
+            ReleaseMainLayer();
+            g_layerRetryMs = GetTickCount64() + 30000;
+            LOG("Main capture clock unavailable, returning to headset cadence");
+            return;
+        }
+        LOG("Main capture clock: %d fps, %ldx%ld, independent composition, blend=%d", rate, width, height, int(blend));
+    }
+    if (g_mainLayer && g_mainLayer->clock.presentedOnce.load(std::memory_order_acquire))
+        g_mainLayer->Show(true);
+}
+
 LRESULT CALLBACK SpectatorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg)
@@ -425,6 +523,8 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
 
 void PollSpectatorWindowLifecycle() noexcept
 {
+    if (g_mainLayer && (!g_config.desktop_mirror || g_config.desktop_mirror_resolution || !g_config.spectator_fps))
+        ReleaseMainLayer();
     if (g_spectatorUserClosed.exchange(false, std::memory_order_acq_rel))
     {
         ReleaseSpectatorWindow();
@@ -541,8 +641,11 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
     g_spectatorPresentedEye = false;
     PollSpectatorWindowLifecycle();
     const auto want = vr_desktop_mirror::ResolveOutputResolution(g_config.desktop_mirror_resolution);
-    if (!g_config.desktop_mirror || !want.dedicatedWindow)
+    if (!want.dedicatedWindow) {
+        UpdateMainLayer(tier1Ready, mainWinW, mainWinH);
         return;
+    }
+    if (!g_config.desktop_mirror) return;
     if (!EnsureSpectatorWindow(want.width, want.height))
         return;
     if (!g_spectatorHwnd || !g_spectatorSwapchain || IsIconic(g_spectatorHwnd))

@@ -19,7 +19,7 @@ struct FpInterpolationContext {
     uint64_t wristDescendants=12,lWristDescendants=32;
     FpHeldSources heldSources{};
 };
-struct {bool native_sword_swing=true,native_heavy_swing=true,native_melee_swing=true,heavy_auto_support_hand=true;} g_config;
+struct {int sword_swing_ms=350; bool native_sword_swing=true,native_heavy_swing=true,native_melee_swing=true,heavy_auto_support_hand=true;} g_config;
 struct VrContactTrackingSnapshot { bool handAlignment=false; uint64_t serial=1,referenceEpoch=9; };
 struct {bool armed=true; VrContactTrackingSnapshot anatomicalTracking;} g_fpStereoSolveScope;
 bool VR_GetContactTrackingSnapshot(VrContactTrackingSnapshot& out){out=g_fpStereoSolveScope.anatomicalTracking;return true;}
@@ -60,6 +60,20 @@ void Check(NativeSwingAction action)
     g_fpStereoSolveScope.armed=true;
     if (weapon.sword) assert(std::fabs(markers[6].translation[1]-visible[4].translation[1])<1e-5f);
     else assert(markers[6].translation[1]==0.f);
+    if (weapon.sword) {
+        for (int frame = 0; frame < 20; ++frame) {
+            ticks += 15;
+            ++g_fpStereoSolveScope.anatomicalTracking.serial;
+            BoneMatrix sample[8]{};
+            ApplyHalo3NativeSwing(ctx,authored,sample,false);
+        }
+        BoneMatrix fading[8]{}, recovered[8]{};
+        ApplyHalo3NativeSwing(ctx,authored,fading,false);
+        assert(fading[2].translation[1] > 0 && fading[2].translation[1] < .2f);
+        ticks += 50;
+        ApplyHalo3NativeSwing(ctx,authored,recovered,false);
+        assert(recovered[2].translation[1] == 0 && recovered[4].translation[1] == 0);
+    }
     ++ctx.gripWeapon;
     BoneMatrix swapped[8]{};
     ApplyHalo3NativeSwing(ctx,authored,swapped,false);

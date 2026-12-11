@@ -35,6 +35,8 @@
 #include <dxgi1_4.h>
 #include <dxgi1_5.h>
 #include <d3dcompiler.h>
+#include <dcomp.h>
+#pragma comment(lib, "dcomp.lib")
 #include "stereo_midpoint_shader.h"
 #include "../common/stereo_cadence.h"
 #include "../common/stereo_sources.h"
@@ -22023,11 +22025,34 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                         viewerParams, shaderConstants, frustum, g_desktopMirrorHistoryTimeNs);
                                 if (viewerReady) {
                                     setOverlays(shaderConstants);
-                                    desktopMirrorDrawn = DrawDesktopViewer(
-                                        g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
-                                        backbuffer, bd, shaderConstants, &mainD3dVp, mainVp.letterboxed,
-                                        g_desktopMirrorHistorySrv, desktopReticle, desktopHud, viewerDepth.Get(),
-                                        float(winW) / float(winH), desktopSecondaryReticle);
+                                    const auto drawMain = [&](ID3D11Texture2D* destination,
+                                            const D3D11_TEXTURE2D_DESC& desc, const D3D11_VIEWPORT& viewport) {
+                                        return DrawDesktopViewer(
+                                            g_desktopMirrorEyeCopy, g_desktopMirrorEyeSrv, g_desktopMirrorEyeSrvFormat,
+                                            destination, desc, shaderConstants, &viewport, mainVp.letterboxed,
+                                            g_desktopMirrorHistorySrv, desktopReticle, desktopHud, viewerDepth.Get(),
+                                            float(winW) / float(winH), desktopSecondaryReticle);
+                                    };
+                                    if (!wantSpec.dedicatedWindow && g_config.spectator_fps) {
+                                        spectatorTier1Ready = true;
+                                        auto* layer = g_mainLayer;
+                                        if (layer && layer->source == g_device && layer->width == UINT(winW) &&
+                                            layer->height == UINT(winH) && !layer->clock.failed.load()) {
+                                            if (auto* slot = layer->clock.TryWrite()) {
+                                                D3D11_TEXTURE2D_DESC desc{};
+                                                slot->source->GetDesc(&desc);
+                                                const float sx = float(winW) / bd.Width, sy = float(winH) / bd.Height;
+                                                const D3D11_VIEWPORT viewport{mainVp.left * sx, mainVp.top * sy,
+                                                    mainVp.width * sx, mainVp.height * sy, 0.f, 1.f};
+                                                const bool drawn = drawMain(slot->source.Get(), desc, viewport);
+                                                layer->clock.Publish(*slot, drawn);
+                                                if (!drawn) layer->clock.failed.store(true);
+                                                desktopMirrorDrawn = drawn && layer->visible;
+                                            } else desktopMirrorDrawn = layer->visible;
+                                        }
+                                    }
+                                    if (!desktopMirrorDrawn)
+                                        desktopMirrorDrawn = drawMain(backbuffer, bd, mainD3dVp);
                                 }
                             }
 
@@ -23971,6 +23996,7 @@ void VR_ReleaseSwapchainHolds()
     ReleaseCeDesktopMirror();
     ResetDesktopHudLayers();
     ReleaseDesktopViewerResources();
+    ReleaseMainLayer();
     ReleaseSpectatorWindow();
     ReleaseSourceViews();
     if (ID3D11Texture2D* retained =

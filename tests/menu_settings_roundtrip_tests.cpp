@@ -59,6 +59,8 @@ void Populate()
     g_config.draw_distance=.8f;
     g_config.reclaimer_talk_key='N';
     g_config.spectator_fps=60;
+    g_config.sword_swing_ms=420;
+    g_config.halo3_chest_forward_cm=15;
     g_config.desktop_capture_hud_scale=300;
     g_config.desktop_capture_visor_scale=275;
     g_config.desktop_capture_border_widgets[0]=4321;

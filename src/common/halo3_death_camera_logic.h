@@ -1,6 +1,7 @@
 #pragma once
 
 #include "weapon_interaction_logic.h"
+#include <algorithm>
 
 namespace halo3_death_camera
 {
@@ -58,17 +59,32 @@ inline bool HeadBasis(Vec cameraForward, Vec cameraUp, Quat head, float entryYaw
 // animation sample. Cap the lag in world space during fast ragdoll travel.
 struct HeadFilter {
     uint64_t owner=UINT64_MAX, atUs=0;
-    Vec position{};
+    Vec position{}, previousSample{};
+    uint64_t changedUs = 0;
+    float samplePeriodUs = 30000.f;
 
     Vec Step(uint64_t key, uint64_t nowUs, Vec target, float unitsPerMetre) noexcept {
         if (key==owner && nowUs>atUs && nowUs-atUs<80000 && unitsPerMetre>0.f) {
+            // Estimate the animation period from distinct poses, ignoring repeated render samples.
+            const Vec movement = target - previousSample;
+            if (Dot(movement, movement) > 1.e-10f) {
+                const auto elapsed = nowUs - changedUs;
+                if (elapsed >= 6000 && elapsed <= 60000)
+                    samplePeriodUs += .25f * (float(elapsed) - samplePeriodUs);
+                changedUs = nowUs;
+                previousSample = target;
+            }
             const Vec delta=target-position;
             const float distance=std::sqrt(Dot(delta,delta));
             if (distance>0.f && distance<unitsPerMetre) {
-                const float lag=std::min(distance*std::exp(-float(nowUs-atUs)/19000.f),
+                const float lag=std::min(distance*std::exp(-float(nowUs-atUs)/std::clamp(samplePeriodUs * .8f, 12000.f, 32000.f)),
                                          .045f*unitsPerMetre);
                 target=target-delta*(lag/distance);
             }
+        } else {
+            previousSample = target;
+            changedUs = nowUs;
+            samplePeriodUs = 30000.f;
         }
         owner=key;
         atUs=nowUs;
