@@ -973,6 +973,12 @@ namespace
     // pointer compares here (plus one bounded description per newly seen
     // depth view); allocation, NGX and logging happen at eye end or in the
     // Present-time publish.
+    struct ViewerRasterEye {
+        uint64_t serial{};
+        uint32_t generation{};
+        vr_desktop_mirror::Quat orientation{};
+    };
+    ViewerRasterEye g_halo3ViewerRasterEye[2]{};
     struct DlssEyeState
     {
         dlss::CameraSample current{};
@@ -21928,16 +21934,21 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                             };
                             const uint32_t titleGen = TitleAdapter_GetGeneration(mirrorTitle);
                             const uint64_t modeBits = static_cast<uint64_t>(TitleAdapter_GetRuntimeMode());
+                            const auto& raster = g_halo3ViewerRasterEye[monoFrame ? monoEye : desktopMirrorEye];
+                            const bool useRasterRotation = mirrorTitle == GameTitle::Halo3 &&
+                                viewerParams.smoothing > .005f && desktopMirrorSourceSerial &&
+                                raster.serial == desktopMirrorSourceSerial && raster.generation == titleGen;
                             const uint64_t contextEpoch =
                                 (static_cast<uint64_t>(mirrorTitle) << 56) |
                                 (static_cast<uint64_t>(titleGen) << 24) |
-                                (modeBits << 8) |
+                                (modeBits << 8) | (useRasterRotation ? 8ull : 0ull) |
                                 (viewerParams.submittedEye.aspect > 0.0f ? 4ull : 0ull) |
                                 (desktopMirrorAimFrame ? 2ull : 0ull) |
                                 (monoFrame ? 1ull : 0ull);
 
                             const XrQuaternionf& viewQ = desktopMirrorSourceOrientation;
-                            const vr_desktop_mirror::Quat actualQ{viewQ.x, viewQ.y, viewQ.z, viewQ.w};
+                            const auto actualQ = useRasterRotation ? raster.orientation :
+                                vr_desktop_mirror::Quat{viewQ.x, viewQ.y, viewQ.z, viewQ.w};
 
                             vr_desktop_mirror::TargetViewport mainVp{};
                             vr_desktop_mirror::ShaderConstants shaderConstants{};
@@ -24850,6 +24861,13 @@ void VR_PublishEyeCamera(int eye, const VrEyeCameraSample& sample)
 {
     if (eye < 0 || eye > 1)
         return;
+    if (g_config.desktop_mirror && g_config.desktop_mirror_smoothing > .005f &&
+        TitleAdapter_GetActiveTitle() == GameTitle::Halo3) {
+        auto& raster = g_halo3ViewerRasterEye[eye];
+        raster.generation = TitleAdapter_GetGeneration(GameTitle::Halo3);
+        raster.serial = vr_desktop_mirror::RasterEyeOrientation(sample.forward, sample.up, raster.orientation)
+            ? VR_CurrentPreparedSerial() : 0;
+    }
     DlssEyeState& state = g_dlssEye[eye];
     if (!NeedsEyeGeometry())
     {

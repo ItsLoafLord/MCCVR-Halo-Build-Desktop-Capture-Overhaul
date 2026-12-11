@@ -11245,13 +11245,15 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     {
         uint32_t generation = 0;
         uint32_t lastUnit = UINT32_MAX;
-        uint32_t headlessUnit = UINT32_MAX;
         int mode = halo3_death_camera::kStock;
         uint64_t lastMs = 0;
+        bool hasBodyPose = false;
+        Halo3Matrix4x3 bodyPose{};
         float nativeYaw = 0.f, headYaw = 0.f;
         halo3_death_camera::Vec anchor{}, movement{};
     };
     thread_local Halo3DeathView g_halo3DeathView;
+    std::atomic<uint64_t> g_halo3DeathBodyKey{UINT64_MAX};
     std::atomic<uint64_t> g_halo3DeathControlsMs{0};
 
     int32_t Halo3DeathLocalUnit() noexcept
@@ -11262,14 +11264,18 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     }
 
     bool Halo3HeadlessMarker(uint32_t unit, uint32_t generation, float position[3],
-                             Halo3Matrix4x3* matrix = nullptr) noexcept
+                             Halo3Matrix4x3* matrix = nullptr, bool corpse = false) noexcept
     {
         if (unit == UINT32_MAX || !Halo3HeadlessCameraReady(generation)) return false;
         __try {
             const auto* object = Halo3MeleeSelectionObject(unit, 0);
             if (!object) return false;
-            const auto result = Halo3ReadOccupantHead(static_cast<int32_t>(unit),
+            auto result = Halo3ReadOccupantHead(static_cast<int32_t>(unit),
                 const_cast<uint8_t*>(object), true, position, matrix);
+            // A culled corpse can lose its interpolated bank during countdown.
+            if (corpse && (result == Halo3HeadRead::NoMarker || result == Halo3HeadRead::Unproven))
+                result = Halo3ReadOccupantHead(static_cast<int32_t>(unit),
+                    const_cast<uint8_t*>(object), false, position, matrix);
             return result == Halo3HeadRead::Drawn || result == Halo3HeadRead::Simulated;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
@@ -11280,29 +11286,41 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         namespace death = halo3_death_camera;
         const int want = g_config.halo3_death_camera;
         auto& view = g_halo3DeathView;
-        view.headlessUnit = UINT32_MAX;
         g_halo3DeathControlsMs.store(0, std::memory_order_relaxed);
         if (view.generation != generation) {
+            g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
             view = {};
             view.generation = generation;
         }
-        if (want == death::kStock || !VR_IsStereoEnabled() || VR_IsPausePresentation() ||
-            VR_IsPausePresentationTarget() || control != CinematicControlState::PlayerControlled)
+        if (want == death::kStock || !generation || !VR_IsStereoEnabled() ||
+            control == CinematicControlState::AuthoredLocked)
         {
             view.mode = death::kStock;
+            g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
             view.lastUnit = UINT32_MAX;
+            view.hasBodyPose = false;
             return false;
         }
+        if (VR_IsPausePresentation() || VR_IsPausePresentationTarget()) return false;
 
         int32_t mode = -1, perspective = -1;
-        if (!ReadHalo3DirectorCamera(generation, mode, perspective)) return false;
-        if (mode != death::kDeadDirectorMode)
-        {
+        const bool directorKnown = ReadHalo3DirectorCamera(generation, mode, perspective);
+        const uint32_t local = want == death::kBody
+            ? static_cast<uint32_t>(Halo3DeathLocalUnit()) : UINT32_MAX;
+        const bool deadDirector = directorKnown && mode == death::kDeadDirectorMode;
+        // Halo can release the player handle before its director finishes the countdown.
+        const bool countdown = want == death::kBody && death::FollowCountdown(
+            view.mode == death::kBody, view.lastUnit, local, directorKnown, mode);
+        if (!deadDirector && !countdown) {
+            if (!directorKnown || control != CinematicControlState::PlayerControlled) return false;
+            if (view.mode == death::kBody) g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
+            if (local != UINT32_MAX) view.lastUnit = local;
+            view.hasBodyPose = false;
             view.mode = death::kStock;
-            if (want == death::kBody)
-                view.lastUnit = static_cast<uint32_t>(Halo3DeathLocalUnit());
             return false;
         }
+        if (want == death::kBody && view.lastUnit == UINT32_MAX && deadDirector)
+            view.lastUnit = local;
         if (want == death::kFree && !g_config.halo3_death_head_controls) {
             view.mode = death::kStock;
             return false;
@@ -11332,8 +11350,13 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if (want == death::kBody) {
             float bodyPosition[3]{};
             Halo3Matrix4x3 body{};
-            if (Halo3HeadlessMarker(view.lastUnit, generation, bodyPosition, &body)) {
-                position = vector(bodyPosition);
+            if (Halo3HeadlessMarker(view.lastUnit, generation, bodyPosition, &body, true)) {
+                view.bodyPose = body;
+                view.hasBodyPose = true;
+            }
+            if (view.hasBodyPose) {
+                body = view.bodyPose;
+                position = vector(body.position);
                 if (entering && std::hypot(body.forward[0], body.forward[1]) > .01f) {
                     view.nativeYaw = std::atan2(body.forward[1], body.forward[0]);
                     baseForward = {std::cos(view.nativeYaw),std::sin(view.nativeYaw),0.f};
@@ -11342,13 +11365,12 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     baseForward = vector(body.forward);
                     baseUp = vector(body.up);
                 }
-                view.headlessUnit = view.lastUnit;
+                g_halo3DeathBodyKey.store((uint64_t(generation) << 32) | view.lastUnit, std::memory_order_release);
             }
         }
         death::Vec forward{}, vertical{};
         if (!death::HeadBasis(baseForward, baseUp, {head[0],head[1],head[2],head[3]},
                               view.headYaw, forward, vertical)) {
-            view.headlessUnit = UINT32_MAX;
             return false;
         }
         if (want == death::kFree)

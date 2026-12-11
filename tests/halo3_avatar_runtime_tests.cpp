@@ -25,10 +25,17 @@ uint8_t __fastcall NativeProducer(uint32_t,float,uint32_t,uint32_t,void*){++stoc
 void __fastcall NativeRegions(void*,void*){++stockRegions;}
 void* __fastcall NativeMap(int32_t,uint32_t,uint32_t*){++stockMap;return mapped.data();}
 void __fastcall NativeCommit(int32_t,uint32_t){++stockCommit;submitted=mapped;}
+bool carriedFixture=false;
+float carriedX=0.f;
 void __fastcall NativeUpload(void*,uint8_t) {
     ++stockUpload;uint32_t output=0;
     const auto before=testReturnAddress;testReturnAddress=runtime.base+0x2B5512;
     auto* dst=MapHook(0,2*0x30,&output);std::memset(dst,0x17,2*0x30);
+    if (carriedFixture) {
+        const halo3_avatar::GpuMatrix bone{1,0,0,carriedX, 0,1,0,0, 0,0,1,0};
+        std::memcpy(dst,bone.data(),sizeof(bone));
+        std::memcpy(static_cast<uint8_t*>(dst)+sizeof(bone),bone.data(),sizeof(bone));
+    }
     testReturnAddress=runtime.base+0x2B5538;CommitHook(0,12);testReturnAddress=before;
 }
 void* submitModel=nullptr; // the render model the region routine is handed (a seat's body reads it)
@@ -180,6 +187,30 @@ int main() {
         Reset();pair.active=false;pair.unit=UINT32_MAX;
         pair.seatBody=true;pair.seatUnit=0xAA000005;pair.seatGeneration=7;seatGate=true;seatMemory={};
     };
+    SeatReset();
+    {
+        carriedFixture=true;
+        pair.headCamera=true;pair.carriedWeapon=0xF0000007;
+        std::array<uint8_t,0x60> mesh{}, weapon=body;
+        Put(weapon,0x48,pair.carriedWeapon);
+        for (auto* row : {&body,&weapon}) {
+            Put(mesh,8,row->data());
+            pair.nonce=50;pair.timeUs=100000;carriedX=0.f;
+            UploadHook(mesh.data(),0);
+            pair.nonce++;pair.timeUs+=14000;carriedX=.4f;
+            UploadHook(mesh.data(),0);
+            const float first=Get<float>(submitted.data(),12);
+            Check(first>0.f&&first<.4f,"frame between native aim steps for local body and gun");
+            UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==first,"both stereo eyes share the same carried pose");
+            pair.nonce++;pair.timeUs+=14000;
+            UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)>first,"next rendered frame advances with unchanged native aim");
+        }
+        Put(mesh,8,other.data());carriedX=.6f;UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.6f,"a remote player retains the native pose");
+        carriedFixture=false;
+    }
     SeatReset();
     Check(ExcludeHook(0,0xAA000005)==0,"a seat's body: the occupant's own world row is produced");
     Check(ExcludeHook(0,0xBB000005)==1&&ExcludeHook(1,0xAA000005)==1,"nobody else's, and for no other user");

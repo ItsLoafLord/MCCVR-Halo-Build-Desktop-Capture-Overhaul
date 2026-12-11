@@ -1,4 +1,4 @@
-#include "../src/common/halo3_avatar_logic.h"
+#include "../src/common/halo3_carried_pose.h"
 #include <cstdio>
 #include <limits>
 
@@ -58,6 +58,19 @@ halo3_avatar::Request RequestFor(const halo3_avatar::Profile& p,const halo3_avat
 int main()
 {
     using namespace halo3_avatar;
+    {
+        const GpuMatrix start{1,0,0,0, 0,1,0,0, 0,0,1,0};
+        auto target=start;
+        target[3]=.4f;
+        const float stationary[3]{}, walking[3]{.4f,0,0};
+        const auto first=SmoothCarriedBone(start,target,stationary,.5f);
+        const auto second=SmoothCarriedBone(first,target,stationary,.5f);
+        Check(first[3]>.19f && first[3]<.21f && second[3]>.29f && second[3]<.31f,
+              "carried pose advances on a frame with no new game animation sample");
+        Check(SmoothCarriedBone(start,target,walking,.5f)==target, "walking moves the held pose with the eye");
+        target[3]=10.f;
+        Check(SmoothCarriedBone(start,target,stationary,.5f)==target, "teleport resets to the new pose");
+    }
     Check(IsThirdPersonSupportWeapon((1u << 8) | (1u << 15) | (1u << 25)),
           "a Halo 3 MCC support weapon can request the third-person camera without a tag name");
     Check(!IsThirdPersonSupportWeapon(1u << 8) &&

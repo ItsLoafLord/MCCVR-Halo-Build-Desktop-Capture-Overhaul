@@ -1,7 +1,7 @@
 #include "game_tls.h"
 // Optional H3 full-world avatar. Native cached palettes are never modified.
 // The only skinning replacement is the exact mesh upload's private Map buffer.
-#include "../common/halo3_avatar_logic.h"
+#include "../common/halo3_carried_pose.h"
 namespace halo3_avatar_native {
 using ExcludeFn=uint64_t(__fastcall*)(int32_t,uint32_t);
 using ProducerFn=uint8_t(__fastcall*)(uint32_t,float,uint32_t,uint32_t,void*);
@@ -16,6 +16,7 @@ struct Runtime {
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
+    std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
     // A camera's "hideRegions" (VehicleHideRegions): rows of the seat's vehicle drawn without them, and rows of it that
     // did not match the model the cold worker read (another render model or region count), left as they were.
@@ -50,6 +51,9 @@ struct Pair {
     // A SEAT'S BODY (a vehicle camera's "showHeadlessBody"): in a seat, where the avatar is never active. The unit whose
     // own rows are drawn without the head, and the hook generation that decided it.
     bool seatBody=false;
+    uint32_t carriedWeapon=UINT32_MAX;
+    uint64_t timeUs=0;
+    float eyeOrigin[3]{};
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
     // A CAMERA'S "hideRegions" (halo3_vehicle_parts.inl): the seat's vehicle, its render model's tag index and region
@@ -74,7 +78,9 @@ void AdoptReceipt(const FpReceipt& receipt) {
     pair.fpChecksum=receipt.checksum;pair.fpCount=receipt.count;
     std::memcpy(pair.request.fpWristWorld,receipt.wrists,sizeof(receipt.wrists));pair.wristsValid=true;
 }
-struct UploadScope {Candidate* candidate{};unsigned first{},count{};void* mapped{};uint32_t bytes{};};
+struct UploadScope {Candidate* candidate{};unsigned first{},count{};void* mapped{};uint32_t bytes{};
+    uint32_t object=UINT32_MAX, model{}, meshRegion{};
+};
 thread_local UploadScope uploadScope;
 bool BeginPairState() noexcept {
     if(pair.leased){++pair.nestedDepth;return false;}
@@ -109,6 +115,83 @@ bool SeatBodyCurrent() noexcept {
     return pair.seatBody&&!pair.rejected&&!pair.nestedDepth&&
         (pair.headCamera ? HeadCameraGate() : SeatBodyGate())&&
         pair.seatGeneration==runtime.generation.load(std::memory_order_acquire);
+}
+// Each entry belongs to an exact native mesh and equipped item. The first
+// eye advances the filter. Subsequent passes use the same output for the pair.
+struct CarriedMeshPose {
+    uint32_t generation{}, unit{}, weapon{}, object{}, model{}, meshRegion{}, bytes{};
+    uint64_t nonce{}, timeUs{};
+    float origin[3]{};
+    halo3_avatar::GpuPose pose{};
+};
+thread_local std::array<CarriedMeshPose,32> carriedMeshes{};
+bool CarriedUpload() noexcept {
+    return pair.carriedWeapon != UINT32_MAX && SeatBodyCurrent();
+}
+void SelectCarriedMesh(void* mesh) noexcept {
+    __try {
+        if (!mesh) return;
+        const auto* m=static_cast<const uint8_t*>(mesh);
+        const uint8_t* row=nullptr;
+        std::memcpy(&row,m+8,sizeof(row));
+        if (!row) return;
+        uint32_t owner{}, flags{};
+        std::memcpy(&owner,row+0x48,4);
+        std::memcpy(&flags,row+0x58,4);
+        if ((flags & 0x10) || (owner!=pair.seatUnit && owner!=pair.carriedWeapon)) return;
+        std::memcpy(&uploadScope.model,row+4,4);
+        std::memcpy(&uploadScope.meshRegion,m+0x1A,4);
+        uploadScope.object=owner;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { uploadScope.object=UINT32_MAX; }
+}
+void FilterCarriedUpload() noexcept {
+    const auto& u=uploadScope;
+    if (!u.mapped || !u.bytes || u.bytes%sizeof(halo3_avatar::GpuMatrix) ||
+        u.bytes>sizeof(halo3_avatar::GpuPose)) return;
+    CarriedMeshPose* slot=nullptr;
+    for (auto& c : carriedMeshes) {
+        if (c.generation==pair.seatGeneration && c.unit==pair.seatUnit &&
+            c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
+            c.meshRegion==u.meshRegion && c.bytes==u.bytes) { slot=&c; break; }
+        if (!slot || c.nonce<slot->nonce) slot=&c;
+    }
+    auto& c=*slot;
+    const bool same=c.generation==pair.seatGeneration && c.unit==pair.seatUnit &&
+        c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
+        c.meshRegion==u.meshRegion && c.bytes==u.bytes;
+    halo3_avatar::GpuPose original;
+    volatile bool backedUp=false;
+    __try {
+        std::memcpy(original.data(),u.mapped,u.bytes);
+        backedUp=true;
+        if (!same || c.nonce!=pair.nonce) {
+            const bool continuous=same && c.nonce+1==pair.nonce && pair.timeUs>c.timeUs &&
+                pair.timeUs-c.timeUs<60000;
+            const float alpha=continuous ? 1.f-std::exp(-float(pair.timeUs-c.timeUs)/18000.f) : 1.f;
+            float delta[3]{};
+            for(int j=0;j<3;++j) delta[j]=pair.eyeOrigin[j]-c.origin[j];
+            const auto count=u.bytes/sizeof(halo3_avatar::GpuMatrix);
+            for(size_t i=0;i<count;++i) {
+                const auto& raw=original[i];
+                c.pose[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.pose[i],raw,delta,alpha) : raw;
+            }
+            if (continuous) {
+                auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
+                samples.fetch_add(1,std::memory_order_relaxed);
+            }
+            c.unit=pair.seatUnit; c.weapon=pair.carriedWeapon; c.generation=pair.seatGeneration;
+            c.object=u.object; c.model=u.model; c.meshRegion=u.meshRegion; c.bytes=u.bytes;
+            c.nonce=pair.nonce; c.timeUs=pair.timeUs;
+            std::memcpy(c.origin,pair.eyeOrigin,sizeof(c.origin));
+        }
+        std::memcpy(u.mapped,c.pose.data(),u.bytes);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        c.nonce=0;
+        if (backedUp) {
+            __try { std::memcpy(u.mapped,original.data(),u.bytes); }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
 }
 __declspec(noinline) bool SafeCapture(uint32_t unit,void* info,Candidate& out) {
     volatile bool fault=false;bool result=false;
@@ -349,7 +432,8 @@ void __fastcall UploadHook(void* mesh,uint8_t flags) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);
     const UploadScope previous=uploadScope;uploadScope={};
     __try {
-        if(PairCurrent())(void)SafeSelect(mesh,uploadScope);
+        if(CarriedUpload()) SelectCarriedMesh(mesh);
+        else if(PairCurrent())(void)SafeSelect(mesh,uploadScope);
         runtime.upload(mesh,flags);
     } __finally {uploadScope=previous;runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
 }
@@ -358,7 +442,8 @@ void* __fastcall MapHook(int32_t slot,uint32_t bytes,uint32_t* output) {
     __try {
         result=runtime.map(slot,bytes,output);
         if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5512&&
-           slot==0&&uploadScope.candidate&&PairCurrent()&&bytes==uploadScope.count*0x30) {
+           slot==0&&((uploadScope.candidate&&PairCurrent()&&bytes==uploadScope.count*0x30)||
+                     (uploadScope.object!=UINT32_MAX && CarriedUpload()))) {
             uploadScope.mapped=result;uploadScope.bytes=bytes;
         }
     } __finally {runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
@@ -388,6 +473,10 @@ void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);
     __try {
         if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
+           slot==0&&baseRegister==12&&uploadScope.object!=UINT32_MAX&&CarriedUpload()) {
+            FilterCarriedUpload();
+            uploadScope.mapped=nullptr;
+        } else if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
            slot==0&&baseRegister==12&&uploadScope.candidate&&PairCurrent()) {
             if(CopyPrivate())runtime.uploads.fetch_add(1,std::memory_order_relaxed);
             uploadScope.mapped=nullptr; // one private copy for this Map/Unmap

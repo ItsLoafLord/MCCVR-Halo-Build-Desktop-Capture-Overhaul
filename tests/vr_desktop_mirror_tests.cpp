@@ -860,6 +860,18 @@ int main()
 {
     {
         using namespace vr_desktop_mirror;
+        for (float pitch : {-.6f, .4f, 1.57f}) {
+            const auto wanted = FromYawPitchRoll(.8f, pitch, -.25f);
+            const auto f=Rotate(wanted,{0,0,-1}), u=Rotate(wanted,{0,1,0});
+            const float forward[]{-f.z,-f.x,f.y}, up[]{-u.z,-u.x,u.y};
+            Quat actual{};
+            Check(RasterEyeOrientation(forward,up,actual) &&
+                  Near(std::fabs(actual.x*wanted.x+actual.y*wanted.y+actual.z*wanted.z+actual.w*wanted.w),1.f),
+                  "viewer follows the yaw, pitch and roll of the rasterized eye");
+        }
+    }
+    {
+        using namespace vr_desktop_mirror;
         ViewerParams p{};
         p.haloStrength=1;
         p.submittedEye = SubmittedCrop(487, 435, 2009, 2253, 2496, 2688,

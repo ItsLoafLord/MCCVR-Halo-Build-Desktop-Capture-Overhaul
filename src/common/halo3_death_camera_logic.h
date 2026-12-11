@@ -14,6 +14,15 @@ inline constexpr int kFree = 1;
 inline constexpr int kBody = 2;
 inline constexpr int kDeadDirectorMode = 4;
 
+inline bool FollowCountdown(bool alreadyFollowing, uint32_t lastUnit, uint32_t local,
+                            bool directorKnown, int directorMode) noexcept
+{
+    if (lastUnit == UINT32_MAX || (local != UINT32_MAX && local != lastUnit)) return false;
+    const bool following = directorKnown && (directorMode == 0 || directorMode == 1);
+    return (local == UINT32_MAX && following) ||
+           (alreadyFollowing && (local == UINT32_MAX || following || !directorKnown));
+}
+
 inline Vec Cross(Vec a, Vec b) noexcept
 {
     return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};

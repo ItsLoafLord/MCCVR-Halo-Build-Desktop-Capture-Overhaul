@@ -398,6 +398,24 @@ inline Mat3 ToMat3(const Quat& q) noexcept
     }};
 }
 
+// Convert the rasterized Halo eye basis (X forward, Y left, Z up) into
+// viewer yaw, pitch and roll. Pitch comes from the forward axis; the up
+// vector preserves roll even when looking almost straight up or down.
+inline bool RasterEyeOrientation(const float f[3], const float u[3], Quat& result) noexcept
+{
+    const Vec3 forward{f[0],f[1],f[2]}, up{u[0],u[1],u[2]};
+    if (!(std::fabs(Dot(forward,forward)-1.f)<.02f &&
+          std::fabs(Dot(up,up)-1.f)<.02f && std::fabs(Dot(forward,up))<.02f)) return false;
+    const float horizontal=std::hypot(f[0],f[1]);
+    const float yaw=horizontal>1.e-6f ? std::atan2(f[1],f[0]) : 0.f;
+    const float pitch=std::atan2(f[2],horizontal);
+    const float c=std::cos(yaw), s=std::sin(yaw);
+    const float roll=std::atan2(c*u[1]-s*u[0],
+        horizontal*u[2]-f[2]*(c*u[0]+s*u[1]));
+    result=FromYawPitchRoll(yaw,pitch,roll);
+    return true;
+}
+
 // Cancels head roll while keeping the forward gaze direction identical; smoothly fades out near zenith/nadir.
 inline Quat StripRoll(const Quat& q) noexcept
 {

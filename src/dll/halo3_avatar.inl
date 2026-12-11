@@ -56,7 +56,12 @@ uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
         // Live support weapons are still identifiable on maps with no
         // validated names. Retain the known paths for custom heavy variants.
         if ((supportWeapon || Halo3IsCarriedHeavyTag(uint16_t(definition), generation)) &&
-            Halo3HeadlessMarker(unit, generation, origin)) return unit;
+            Halo3HeadlessMarker(unit, generation, origin)) {
+            pair.carriedWeapon = held[0];
+            pair.timeUs = Sight_NowUs();
+            std::memcpy(pair.eyeOrigin, origin, sizeof(pair.eyeOrigin));
+            return unit;
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return UINT32_MAX;
 }
@@ -158,17 +163,17 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
     if(!BeginPairState())return false;
     const uint32_t generation = g_halo3RuntimeGeneration.load(std::memory_order_acquire);
     if (HeadCameraGate() && Halo3HeadlessCameraReady(generation)) {
-        const auto& death = g_halo3DeathView;
-        const uint64_t now = GetTickCount64();
+        const uint64_t corpse = g_halo3DeathBodyKey.load(std::memory_order_acquire);
         const bool followBody = g_config.halo3_death_camera == halo3_death_camera::kBody &&
-            death.generation == generation && death.headlessUnit != UINT32_MAX &&
-            now >= death.lastMs && now - death.lastMs <= 150;
-        const uint32_t unit = followBody ? death.headlessUnit : CarriedHeavyCamera(generation, carriedOrigin);
+            uint32_t(corpse >> 32) == generation && uint32_t(corpse) != UINT32_MAX;
+        const uint32_t unit = followBody ? uint32_t(corpse) : CarriedHeavyCamera(generation, carriedOrigin);
         if (unit != UINT32_MAX) {
             pair.seatBody = pair.headCamera = true;
             pair.seatUnit = unit;
             pair.seatGeneration = generation;
-            return !followBody;
+            // Sample the animated head at stereo render time during the countdown.
+            // The camera-copy pass already supplies its last validated pose on a miss.
+            return !followBody || (carriedOrigin && Halo3HeadlessMarker(unit, generation, carriedOrigin, nullptr, true));
         }
     }
     volatile bool fault=false;
@@ -267,23 +272,24 @@ void ObserveHalo3AvatarFp(uint16_t tag,const BoneMatrix* destination){halo3_avat
 namespace halo3_avatar_native {
 // What is installed: nothing; the four hooks a seat's body needs (the exclusion, the regions and both submits that
 // call them); or all eight, for the full-body avatar.
-enum class Level : uint8_t {Off,SeatBody,Full};
+enum class Level : uint8_t {Off,SeatBody,Carried,Full};
 struct DesiredBinding {uintptr_t base{};size_t size{};uint32_t generation{};Level lastRequested=Level::Off;} desired;
 Level RequestedLevel() noexcept {
     if(g_config.experimental_body_ik)return Level::Full;
+    if(g_config.halo3_pickup_first_person)return Level::Carried;
     // A seat's body, or a camera hiding regions of its vehicle: the same four hooks.
     const bool body=g_config.vehicle_first_person&&g_config.vehicle_hide_body&&Halo3VehicleCameraHeadlessBodyWanted();
-    const bool headCamera = g_config.halo3_pickup_first_person ||
-        g_config.halo3_death_camera == halo3_death_camera::kBody;
+    const bool headCamera = g_config.halo3_death_camera == halo3_death_camera::kBody;
     return body||headCamera||Halo3VehicleCameraHideRegionsWanted()?Level::SeatBody:Level::Off;
 }
 // The hooks (in the order of the bindings below) each level installs.
 bool LevelHooks(Level level,unsigned index) noexcept {
-    return level==Level::Full||(level==Level::SeatBody&&(index==0||index==2||index==6||index==7));
+    return level==Level::Full||(level==Level::Carried && index!=1)||(level==Level::SeatBody&&(index==0||index==2||index==6||index==7));
 }
 }
 bool RemoveHalo3Avatar() {
     using namespace halo3_avatar_native;auto& r=runtime;
+    g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
     r.enabled.store(false,std::memory_order_release);desired={};
     for(auto target:r.targets)if(target) {
         const auto status=MCCVR_DisableHookForRetirement(target);
@@ -343,8 +349,8 @@ bool InstallHalo3Avatar(uintptr_t base,size_t size,uint32_t generation) {
             site+5+*reinterpret_cast<const int32_t*>(base+site+1)==target;};
     const bool full=level==Level::Full;
     if(!call(0x252C75,0x28CDC0)||!call(0x2B38D2,0x2B32C0)||!call(0x2B3D9C,0x2B32C0)||
-       (full&&(!call(0x252E1E,0x20B3BC)||!call(0x20B586,0x28B0C8)||
-               !call(0x2B550D,0x2AFB88)||!call(0x2B5533,0x2AFC14)))) {
+       (full&&(!call(0x252E1E,0x20B3BC)||!call(0x20B586,0x28B0C8)))||
+       ((full||level==Level::Carried)&&(!call(0x2B550D,0x2AFB88)||!call(0x2B5533,0x2AFC14)))) {
         LOG("Halo 3 avatar StockFallback: own native call-site identity mismatch");return false;}
     r.base=base;r.size=size;r.generation.store(generation);r.faulted.store(false);
     r.world=lifted::Callable(reinterpret_cast<WorldFn>(base+0x28B0C8));
@@ -446,6 +452,13 @@ void ReportHalo3Avatar() {
                 partsNow[0]-partsShown[0],partsNow[1]-partsShown[1]);
             std::memcpy(partsShown,partsNow,sizeof(partsNow));
         }
+    }
+    static ULONGLONG carriedLog=0;
+    if (clock-carriedLog>=5000) {
+        carriedLog=clock;
+        const auto body=r.carriedBodySamples.exchange(0,std::memory_order_relaxed);
+        const auto gun=r.carriedGunSamples.exchange(0,std::memory_order_relaxed);
+        if (body||gun) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu",body,gun);
     }
     // A seat's body, at most every 5 s while it is drawn.
     static uint64_t seatShown[3]{};

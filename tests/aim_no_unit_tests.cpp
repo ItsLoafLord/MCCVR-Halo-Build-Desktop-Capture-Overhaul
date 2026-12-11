@@ -210,6 +210,11 @@ int main()
     TestFailOpen();
     TestFrame();
     TestDeathCamera();
+    using halo3_death_camera::FollowCountdown;
+    Check(!FollowCountdown(false, 23, 23, true, 0), "live carried turret never starts corpse tracking");
+    Check(FollowCountdown(false, 23, UINT32_MAX, true, 1), "director detaches the player at death");
+    Check(FollowCountdown(true, 23, UINT32_MAX, false, -1), "countdown survives missing director and owner");
+    Check(!FollowCountdown(true, 23, 24, true, 1), "new salted unit ends tracking on respawn");
     std::printf("aim_no_unit_tests: %u checks, %u failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
