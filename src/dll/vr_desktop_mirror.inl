@@ -442,6 +442,10 @@ float4 SampleCurrentViewer(float2 uv, float2 uv0, float2 sceneUv)
     float radial = 0;
     if (movement || motionDepth.z>0)
         radial = (1-FirstPersonCoverage(uv0))*HaloPeripheralWeight(sceneUv);
+    // Only when no reliable arm packet exists. The near cut is measured
+    // along the eye axis, so the same distance holds across the image.
+    if (movement && priorBasis[1].w>0 && z>0)
+        radial *= smoothstep(1.15,1.55,z/priorBasis[1].w);
     bool sceneMotion = false;
     if (radial>0 && historyRow0.w>0 && historyRow1.w>0) {
         float3 ray=float3((uv.x*2-1)*frustum.x,(1-uv.y*2)*frustum.y,-1);

@@ -21905,7 +21905,15 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     if (masked) c.foreground=viewer_arms::Project(arms,geometry.current,dual ? &secondary : nullptr);
                                     if (TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay && (c.foreground.uvToTangent[0]<=0 ||
                                         !viewer_arms::HasWeapon(c.foreground,0) || (dual && !viewer_arms::HasWeapon(c.foreground,1)))) {
-                                        c.motionDepth[2]=0; c.translation[3]=0;
+                                        // The world-model turret has no FP arm packet. Use the current
+                                        // eye's depth for near-field protection when that packet is absent.
+                                        const float scale=Game_GetWorldScale();
+                                        if (title==GameTitle::Halo3 && viewerDepth && c.motionDepth[3]>.5f &&
+                                            geometry.poseSerial==desktopMirrorSourceSerial && scale>0.f) {
+                                            c.priorBasis[1][3]=scale;
+                                        } else {
+                                            c.motionDepth[2]=0; c.translation[3]=0;
+                                        }
                                     }
                                 }
                                 if (desktopMirrorAimFrame || !g_config.desktop_capture_crosshair) return;
@@ -22043,7 +22051,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                 ResetDesktopViewerReadout();
                             }
 
-                            static unsigned travelFrames = 0, objectFrames = 0, trackedArmFrames = 0;
+                            static unsigned travelFrames = 0, objectFrames = 0, trackedArmFrames = 0, depthGuardFrames = 0;
                             const auto& recorded = desktopMirrorRoutedToSpectator ? spectatorConstants : shaderConstants;
                             if (desktopMirrorDrawn || desktopMirrorRoutedToSpectator)
                             {
@@ -22051,6 +22059,7 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     (std::fabs(recorded.translation[0])+std::fabs(recorded.translation[1])+std::fabs(recorded.translation[2]) > .00001f);
                                 objectFrames += recorded.motionDepth[2] > 0.f && g_desktopMirrorHistorySrv;
                                 trackedArmFrames += recorded.foreground.uvToTangent[0] > 0.f;
+                                depthGuardFrames += recorded.priorBasis[1][3]>0.f;
                             }
                             static unsigned cameraBlurFrames = 0, haloFrames = 0, spectatorOnlyFrames = 0;
                             spectatorOnlyFrames += desktopMirrorRoutedToSpectator;
@@ -22077,8 +22086,9 @@ float4 ps_scope_linearize(VSOut i):SV_Target { return paint(i.uv,true); }
                                     cameraBlurFrames, haloFrames, spectatorOnlyFrames, g_config.desktop_mirror_motion_blur,
                                     g_config.desktop_mirror_motion_blur_strength);
                                 if (ViewerWantsDepth())
-                                    LOG("desktop viewer Halo-style blur: %u frames with travel and depth, %u with motion history, %u with foreground protection; strength %.2f",
-                                        travelFrames, objectFrames, trackedArmFrames, g_config.desktop_mirror_halo_blur_strength);
+                                    LOG("desktop viewer Halo-style blur: %u frames with travel and depth, %u with motion history, %u with foreground protection, %u with depth fallback; strength %.2f",
+                                        travelFrames, objectFrames, trackedArmFrames, depthGuardFrames, g_config.desktop_mirror_halo_blur_strength);
+                                depthGuardFrames = 0;
                                 travelFrames = objectFrames = trackedArmFrames = 0;
                                 cameraBlurFrames = haloFrames = spectatorOnlyFrames = 0;
                                 mirrorReportMs = mirrorNowMs;

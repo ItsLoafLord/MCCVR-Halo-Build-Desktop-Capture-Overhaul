@@ -1540,6 +1540,10 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_death_full_rotation);
             continue;
         }
+        if (!strcmp(key, "vehicle_handlebars")) {
+            ParseBoolSetting(key, val, g_config.vehicle_handlebars);
+            continue;
+        }
         if (!strcmp(key, "halo3_onfoot_chest")) {
             ParseBoolSetting(key, val, g_config.halo3_onfoot_chest);
             continue;
@@ -3904,6 +3908,7 @@ void ConfigSave()
     fprintf(f, "# (defaults %.0f / %.0f, ranges 30-180 and 0-30)\n",
             d.vehicle_wheel_max_deg, d.vehicle_wheel_deadzone_deg);
     fprintf(f, "vehicle_wheel_max_deg = %.0f\n", g_config.vehicle_wheel_max_deg);
+    fprintf(f, "vehicle_handlebars = %d\n", g_config.vehicle_handlebars);
     fprintf(f, "vehicle_wheel_deadzone_deg = %.0f\n\n",
             g_config.vehicle_wheel_deadzone_deg);
     fprintf(f, "# -------------------------------------------------------------------\n");

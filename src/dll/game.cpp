@@ -11286,8 +11286,8 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         namespace death = halo3_death_camera;
         const int want = g_config.halo3_death_camera;
         auto& view = g_halo3DeathView;
-        g_halo3DeathControlsMs.store(0, std::memory_order_relaxed);
         if (view.generation != generation) {
+            g_halo3DeathControlsMs.store(0,std::memory_order_release);
             g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
             view = {};
             view.generation = generation;
@@ -11295,6 +11295,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if (want == death::kStock || !generation || !VR_IsStereoEnabled() ||
             control == CinematicControlState::AuthoredLocked)
         {
+            g_halo3DeathControlsMs.store(0,std::memory_order_release);
             view.mode = death::kStock;
             g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
             view.lastUnit = UINT32_MAX;
@@ -11313,6 +11314,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             view.mode == death::kBody, view.lastUnit, local, directorKnown, mode);
         if (!deadDirector && !countdown) {
             if (!directorKnown || control != CinematicControlState::PlayerControlled) return false;
+            g_halo3DeathControlsMs.store(0,std::memory_order_release);
             if (view.mode == death::kBody) g_halo3DeathBodyKey.store(UINT64_MAX, std::memory_order_release);
             if (local != UINT32_MAX) view.lastUnit = local;
             view.hasBodyPose = false;
@@ -11322,6 +11324,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
         if (want == death::kBody && view.lastUnit == UINT32_MAX && deadDirector)
             view.lastUnit = local;
         if (want == death::kFree && !g_config.halo3_death_head_controls) {
+            g_halo3DeathControlsMs.store(0,std::memory_order_release);
             view.mode = death::kStock;
             return false;
         }
@@ -11351,6 +11354,23 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             float bodyPosition[3]{};
             Halo3Matrix4x3 body{};
             if (Halo3HeadlessMarker(view.lastUnit, generation, bodyPosition, &body, true)) {
+                if (view.hasBodyPose && !entering && g_config.halo3_death_full_rotation) {
+                    // Smooth only the animated basis. HeadBasis applies live headset rotation afterwards.
+                    auto forward=vector(body.forward), vertical=vector(body.up);
+                    const auto lastForward=vector(view.bodyPose.forward), lastUp=vector(view.bodyPose.up);
+                    if (death::Dot(forward,lastForward)>0.f && death::Dot(vertical,lastUp)>0.f) {
+                        const float amount=1.f-std::exp(-dt/.017f);
+                        forward=lastForward+(forward-lastForward)*amount;
+                        vertical=lastUp+(vertical-lastUp)*amount;
+                        auto right=death::Cross(forward,vertical);
+                        if (death::Normalize(forward) && death::Normalize(right)) {
+                            vertical=death::Cross(right,forward);
+                            body.forward[0]=forward.x; body.forward[1]=forward.y; body.forward[2]=forward.z;
+                            body.left[0]=-right.x; body.left[1]=-right.y; body.left[2]=-right.z;
+                            body.up[0]=vertical.x; body.up[1]=vertical.y; body.up[2]=vertical.z;
+                        }
+                    }
+                }
                 view.bodyPose = body;
                 view.hasBodyPose = true;
             }
@@ -12856,6 +12876,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
     // Steering the author is publishing this frame, + = right. Written by the
     // input thread's wheel update, read by the aim-stick author.
     std::atomic<float> g_halo3SteerAxis{0.0f};
+    std::atomic<float> g_halo3HandlebarYaw{0.f};
     std::atomic<uint32_t> g_halo3WheelDriving{0};
     // THE SEAT LIMIT RETICLE (all builds; seat_limit_reticle_logic.h). Published by Game_ComputeAimStick only while a
     // seat's reticle is clamped at a natural angular stop: the VR direction the reticle is drawn along and, when the
@@ -13251,6 +13272,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 const float* nose = tunedSeat ? rawSeat.rawFwd : rawSeat.hullFwd;
                 g_gameYawRef = atan2f(nose[1], nose[0]);
                 g_headYawRef = atan2f(fx, -fz);
+                g_halo3HandlebarYaw.store(g_headYawRef, std::memory_order_release);
                 alignSeat.Set(alignGeneration, rawSeat.parentHandle,
                               rawSeat.seatIndex, rawSeat.identity,
                               rawSeat.mounted);
@@ -58301,9 +58323,25 @@ void Game_Halo3UpdateVehicleWheel(const VrPadState& pad)
         const float fz = -(1.0f - 2.0f * (x * x + y * y));
         headYaw = atan2f(fx, -fz);
     }
-    const bool driving = posesOk && Halo3ComputeWheelSteer(
-        g_halo3Wheel, lp, rp, headYaw, g_config.vehicle_wheel_max_deg,
-        g_config.vehicle_wheel_deadzone_deg);
+    Halo3SeatSnapshot wheelSeat{};
+    const bool mongoose = posesOk && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+        Halo3ReadSeatSnapshot(wheelSeat) && wheelSeat.identity==uint32_t(Halo3VehicleId::Mongoose) &&
+        wheelSeat.seatIndex==0 && !wheelSeat.mounted;
+    const bool handlebars = wheelChosen && g_config.vehicle_handlebars;
+    const float steeringYaw = TitleAdapter_GetActiveTitle()==GameTitle::Halo3
+        ? g_halo3HandlebarYaw.load(std::memory_order_acquire) : headYaw;
+    bool driving = false;
+    if (posesOk) {
+        if (handlebars)
+            driving = vehicle_control::HandlebarSteer(g_halo3Wheel,lp,rp,steeringYaw,
+                g_config.vehicle_wheel_max_deg,g_config.vehicle_wheel_deadzone_deg);
+        else if (mongoose)
+            driving = vehicle_control::MongooseWheelSteer(g_halo3Wheel,lp,rp,
+                g_config.vehicle_wheel_max_deg,g_config.vehicle_wheel_deadzone_deg);
+        else
+            driving = Halo3ComputeWheelSteer(g_halo3Wheel,lp,rp,headYaw,
+                g_config.vehicle_wheel_max_deg,g_config.vehicle_wheel_deadzone_deg);
+    }
     // Publish the payload before the release flag. Readers acquire the flag,
     // then consume the matching steer value and can free the turn stick.
     g_halo3SteerAxis.store(driving ? g_halo3Wheel.steer : 0.0f,
@@ -61665,6 +61703,15 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     // camera round the vehicle with every hand move. The hook proves each axis on the seat's own record
     // before writing it and reports what it wrote; an axis it does not write stays on the servo below (or the
     // steering author), and the stick is zeroed only on the written ones (seatWritten).
+    // The Mongoose driver has no independent turret. Close the turn on
+    // the hull itself, without converging the steering hand onto terrain.
+    Halo3SeatSnapshot bike{};
+    const bool bikeDriver = !freeCamera && TitleAdapter_GetActiveTitle()==GameTitle::Halo3 &&
+        Halo3VehicleFpActive() && Halo3ReadSeatSnapshot(bike) &&
+        bike.identity==uint32_t(Halo3VehicleId::Mongoose) && bike.seatIndex==0 && !bike.mounted;
+    const auto bikeMode = bikeDriver ? VehicleControlModeNow() : vehicle_control::Mode::Automatic;
+    const bool bikeMotion = bikeDriver && (bikeMode==vehicle_control::Mode::Motion ||
+        (bikeMode==vehicle_control::Mode::Automatic && !Halo3SeatAuthorsSteeringNow()));
     seat_drive::Axes seatWritten{};
 #if HALOMCCVR_DEV_DIAGNOSTICS
     float traceHullFwd[3]{}, traceHullUp[3]{};   // the occupied vehicle's own forward and up (dev aim trace)
@@ -61868,6 +61915,8 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
             if (driveSeated && (driveTitle == GameTitle::Halo3 || driveTitle == GameTitle::Halo3ODST) &&
                 Halo3SeatStickAimsNow())
                 seatAxes = seat_drive::Axes{};
+            if (bikeMotion || (bikeDriver && bikeMode==vehicle_control::Mode::Wheel))
+                seatAxes = {};
             if (!driveSeated)
                 gunSlavedSeat = gunCameraSeat = false;
             // THE GUN CAMERA'S OWN OFFSET (GunOffsetStep): once learned for this Halo 3 gun-slaved seat, the record is
@@ -62369,6 +62418,16 @@ bool Game_ComputeAimStick(float& outRx, float& outRy)
     // A STICK-AIMED SEAT (vehicle_control = stick) goes further, in any seat: the right stick is the seat's
     // aim on both axes, as on a flat screen, and the hand aims nothing -- its aim is not written (above) and
     // not steered toward. The reticle goes where the game's own crosshair is (SeatStickReticleStep).
+    if (bikeMotion) {
+        float bikeYaw{};
+        outRx=outRy=0.f;
+        if (vehicle_aim_reject::ForwardYaw(bike.hullFwd,bikeYaw)) {
+            const float error = followedVehicleFrame
+                ? g_yawSign.load()*WrapPi(handYaw-headYawReference) : WrapPi(intentYaw-bikeYaw);
+            outRx = vehicle_control::MongooseTurn(error);
+        }
+        return true;
+    }
     const bool seatAuthored = Halo3SeatAuthorsSteeringNow();
     // Halo 3 and ODST (the same engine: the game's own camera is their observer's, read per title).
     const GameTitle stickTitle = TitleAdapter_GetActiveTitle();

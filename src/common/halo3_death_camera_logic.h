@@ -54,6 +54,29 @@ inline bool HeadBasis(Vec cameraForward, Vec cameraUp, Quat head, float entryYaw
     return true;
 }
 
+// Keep the local body's motion continuous across repeats of the same
+// animation sample. Cap the lag in world space during fast ragdoll travel.
+struct HeadFilter {
+    uint64_t owner=UINT64_MAX, atUs=0;
+    Vec position{};
+
+    Vec Step(uint64_t key, uint64_t nowUs, Vec target, float unitsPerMetre) noexcept {
+        if (key==owner && nowUs>atUs && nowUs-atUs<80000 && unitsPerMetre>0.f) {
+            const Vec delta=target-position;
+            const float distance=std::sqrt(Dot(delta,delta));
+            if (distance>0.f && distance<unitsPerMetre) {
+                const float lag=std::min(distance*std::exp(-float(nowUs-atUs)/19000.f),
+                                         .045f*unitsPerMetre);
+                target=target-delta*(lag/distance);
+            }
+        }
+        owner=key;
+        atUs=nowUs;
+        position=target;
+        return position;
+    }
+};
+
 inline Vec Dolly(Vec offset, Vec forward, float stick, float dt, float unitsPerMetre) noexcept
 {
     forward.z = 0.f;

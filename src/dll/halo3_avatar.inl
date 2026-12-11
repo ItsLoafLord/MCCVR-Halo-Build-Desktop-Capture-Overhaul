@@ -12,11 +12,19 @@ uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,u
     const auto* entries=Block(model,0x10);
     if (!entries || Read<uint32_t>(model,0x0C)!=regions || regions>halo3_avatar::RegionCapacity) return 0;
     const auto chest=g_halo3ChestSid.load(), torso=g_halo3TorsoSid.load();
-    uint16_t mask=0;
+    const auto arms=g_halo3ArmsSid.load(), legs=g_halo3LegsSid.load(), body=g_halo3BodySid.load();
+    uint16_t mask=0, bodyMask=0;
+    bool hasArms=false, hasLegs=false;
     for (unsigned i=0;i<regions;++i) {
         const uint32_t id=Read<uint32_t>(entries,16*i);
-        if (id!=UINT32_MAX && (id==chest || id==torso)) mask|=uint16_t(1u<<i);
+        if (id==UINT32_MAX) continue;
+        hasArms |= id==arms;
+        hasLegs |= id==legs;
+        if (id==body) bodyMask|=uint16_t(1u<<i);
+        if (id==chest || id==torso) mask|=uint16_t(1u<<i);
     }
+    // Some multiplayer rigs split the under-suit from the chest armour.
+    if (hasArms && hasLegs) mask|=bodyMask;
     return mask;
 }
 bool Current() noexcept {
@@ -196,18 +204,37 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
             pair.seatBody = pair.headCamera = true;
             pair.seatUnit = unit;
             pair.seatGeneration = generation;
-            // Sample the animated head at stereo render time during the countdown.
-            // The camera-copy pass already supplies its last validated pose on a miss.
-            return !followBody || (carriedOrigin && Halo3HeadlessMarker(unit, generation, carriedOrigin, nullptr, true));
+            if (!followBody) return true;
+            if (!carriedOrigin) return false;
+            static thread_local halo3_death_camera::HeadFilter filter;
+            if (Halo3HeadlessMarker(unit,generation,carriedOrigin,nullptr,true)) {
+                filter.Step(corpse,Sight_NowUs(),{carriedOrigin[0],carriedOrigin[1],carriedOrigin[2]},
+                            g_worldScale.load(std::memory_order_relaxed));
+            } else if (filter.owner!=corpse) return false;
+            // Hold the same filtered point for a missing marker instead of
+            // alternating between the render pose and the simulation pose.
+            carriedOrigin[0]=filter.position.x;
+            carriedOrigin[1]=filter.position.y;
+            carriedOrigin[2]=filter.position.z;
+            return true;
         }
     }
     volatile bool fault=false;
     __try {
-        if (g_config.halo3_onfoot_chest && !g_config.experimental_body_ik && !g_config.body_wip &&
+        if (g_config.halo3_onfoot_chest && !g_config.experimental_body_ik && !g_bodyApplied.load() &&
             carriedOrigin && HeadCameraGate() && Halo3HeadlessCameraReady(generation) &&
-            g_halo3PlayerUnitGetter && Game_TitleOnFootPlayerControlled(GameTitle::Halo3)) {
+            g_halo3PlayerUnitGetter && TitleAdapter_GetRuntimeMode()==RuntimeMode::Gameplay) {
             const uint32_t unit=uint32_t(g_halo3PlayerUnitGetter(0));
-            if (unit!=UINT32_MAX && (unit>>16) && Halo3MeleeSelectionObject(unit,0)) {
+            const auto* biped=Halo3MeleeSelectionObject(unit,0);
+            int32_t scene=-1, shot=-1;
+            shot_lag::FirstPersonEyeInput eye{};
+            eye.onFootControlled=biped && (unit>>16) &&
+                Read<int16_t>(biped,kHalo3UnitSeatWordOffset)==-1 &&
+                ReadCinematicControl(scene,shot)==CinematicControlState::PlayerControlled;
+            eye.directorRead=ReadHalo3DirectorCamera(generation,eye.mode,eye.perspective);
+            if (shot_lag::ClassifyFirstPersonEye(eye)==shot_lag::FirstPersonEye::Yes &&
+                Halo3TickEyeProofEligible()) {
+                runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
@@ -492,6 +519,12 @@ void ReportHalo3Avatar() {
     static ULONGLONG carriedLog=0;
     if (clock-carriedLog>=5000) {
         carriedLog=clock;
+        const auto chestPairs=r.chestPairs.exchange(0,std::memory_order_relaxed);
+        const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
+        const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);
+        if (g_config.halo3_onfoot_chest || chestPairs)
+            LOG("Halo 3 chest: on-foot pairs=%llu isolated draws=%llu missing region=%llu legacy applied=%d tracked IK=%d",
+                chestPairs,chestDraws,missing,int(g_bodyApplied.load()),int(g_config.experimental_body_ik));
         const auto body=r.carriedBodySamples.exchange(0,std::memory_order_relaxed);
         const auto gun=r.carriedGunSamples.exchange(0,std::memory_order_relaxed);
         if (body||gun) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu",body,gun);

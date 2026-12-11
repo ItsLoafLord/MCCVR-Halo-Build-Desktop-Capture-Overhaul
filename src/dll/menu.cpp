@@ -2449,6 +2449,9 @@ namespace
             "right stick steers. A single right grip still gets you out of the "
             "vehicle either way. Aircraft and the Scorpion/Wraith keep their "
             "own controls.");
+        changed |= ImGui::Checkbox("Handlebar steering in Wheel mode", &g_config.vehicle_handlebars);
+        if (g_config.vehicle_handlebars)
+            ImGui::TextWrapped("Keep your hands apart. Pull the right hand back to turn right, or the left hand back to turn left. Applies to ground vehicles that support Wheel mode. Full lock is capped at 89 degrees for handlebars.");
         changed |= vr_menu::SliderFloat("Full lock at (deg)",
             &g_config.vehicle_wheel_max_deg, 30.0f, 180.0f, "%.0f");
         changed |= vr_menu::SliderFloat("Wheel deadzone (deg)",

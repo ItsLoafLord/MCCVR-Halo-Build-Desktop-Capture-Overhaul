@@ -16,6 +16,7 @@ struct Runtime {
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
+    std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
     // A camera's "hideRegions" (VehicleHideRegions): rows of the seat's vehicle drawn without them, and rows of it that
@@ -124,7 +125,7 @@ struct CarriedMeshPose {
     uint32_t generation{}, unit{}, weapon{}, object{}, model{}, meshRegion{}, bytes{};
     uint64_t nonce{}, timeUs{};
     float origin[3]{};
-    halo3_avatar::GpuPose pose{};
+    halo3_avatar::GpuPose intermediate{}, pose{};
 };
 thread_local std::array<CarriedMeshPose,32> carriedMeshes{};
 bool CarriedUpload() noexcept {
@@ -167,15 +168,17 @@ void FilterCarriedUpload() noexcept {
         std::memcpy(original.data(),u.mapped,u.bytes);
         backedUp=true;
         if (!same || c.nonce!=pair.nonce) {
-            const bool continuous=same && c.nonce+1==pair.nonce && pair.timeUs>c.timeUs &&
-                pair.timeUs-c.timeUs<60000;
-            const float alpha=continuous ? 1.f-std::exp(-float(pair.timeUs-c.timeUs)/18000.f) : 1.f;
+            const bool continuous=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=2 &&
+                pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
+            const float alpha=continuous ? 1.f-std::exp(-float(pair.timeUs-c.timeUs)/15000.f) : 1.f;
             float delta[3]{};
             for(int j=0;j<3;++j) delta[j]=pair.eyeOrigin[j]-c.origin[j];
             const auto count=u.bytes/sizeof(halo3_avatar::GpuMatrix);
             for(size_t i=0;i<count;++i) {
                 const auto& raw=original[i];
-                c.pose[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.pose[i],raw,delta,alpha) : raw;
+                // Two short stages attenuate animation steps while preserving camera translation.
+                c.intermediate[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.intermediate[i],raw,delta,alpha) : raw;
+                c.pose[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.pose[i],c.intermediate[i],delta,alpha) : raw;
             }
             if (continuous) {
                 auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
@@ -375,9 +378,12 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
             uint16_t hidden=known->head;
             if (pair.chestOnly || pair.hideCarriedChest) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
+                if (pair.chestOnly && !chest) runtime.missingChest.fetch_add(1,std::memory_order_relaxed);
                 hidden |= pair.chestOnly ? uint16_t(~chest) : chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
+            else if (pair.chestOnly && hidden!=UINT16_MAX)
+                runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
         }
         const bool drawn=why==0;
 #if HALOMCCVR_DEV_DIAGNOSTICS

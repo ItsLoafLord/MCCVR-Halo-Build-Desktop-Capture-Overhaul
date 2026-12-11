@@ -20,6 +20,20 @@ static void Check(bool condition, const char* message)
 
 static void TestWhoSteers()
 {
+    Check(MongooseTurn(0.f)==0.f && MongooseTurn(.01f)==0.f,"pointing straight ahead centres the Mongoose");
+    Check(MongooseTurn(-.4f)>0 && MongooseTurn(-.4f)==-MongooseTurn(.4f),"driver has symmetric left and right motion");
+    Halo3Wheel wheel{};
+    wheel.engaged=true;
+    const float left[3]{-.2f,0,0}, right[3]{.2f,0,0};
+    const float up[3]{.2f,.15f,0}, down[3]{.2f,-.15f,0};
+    Check(MongooseWheelSteer(wheel,left,up,45,5) && wheel.steer<0,"tilt left");
+    Check(MongooseWheelSteer(wheel,left,down,45,5) && wheel.steer>0,"tilt right");
+    Check(MongooseWheelSteer(wheel,right,left,45,5) && wheel.steer==0,"level hands cannot latch a full turn");
+    const float pull[3]{.2f,0,.2f}, push[3]{.2f,0,-.2f};
+    Check(HandlebarSteer(wheel,left,pull,0,45,5) && wheel.steer>0,"pull right grip back to turn right");
+    Check(HandlebarSteer(wheel,left,push,0,45,5) && wheel.steer<0,"push right grip ahead to turn left");
+    Check(HandlebarSteer(wheel,left,right,0,45,5) && wheel.steer==0,"level handlebars return to centre");
+    Check(HandlebarSteer(wheel,left,left,0,45,5) && wheel.steer==0,"hands together release steering");
     // Automatic is the rule the mod had before the choice: it must agree with it seat for seat.
     for (const bool follows : {false, true})
     {

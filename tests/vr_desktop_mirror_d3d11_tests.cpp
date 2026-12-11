@@ -536,6 +536,11 @@ void TestTravelAndObjectBlur()
     if(sharp.empty() || moving.empty()) return;
     const auto nearPixel=40*w+79, farPixel=90*w+79;
     Check((moving[nearPixel]&255)>(sharp[nearPixel]&255)+8 && moving[farPixel]==sharp[farPixel], "near objects streak more than distant ones on translation");
+    c.priorBasis[1][3]=1.f;
+    Check(render(c,depthSrv.Get())[nearPixel]==sharp[nearPixel],"near field stays clear without the first-person packet");
+    c.priorBasis[1][3]=.4f;
+    Check(render(c,depthSrv.Get())[nearPixel]==moving[nearPixel],"farther scenery keeps motion blur without the first-person packet");
+    c.priorBasis[1][3]=0.f;
     // Same moving scene edge, first on the local arm, then outside its silhouette.
     c.foreground.uvToTangent[0]=2;c.foreground.uvToTangent[1]=-2;
     c.foreground.uvToTangent[2]=-1;c.foreground.uvToTangent[3]=1;

@@ -20,6 +20,7 @@
 // Pure: no engine.
 
 #include "halo3_vehicle_logic.h"
+#include <algorithm>
 
 namespace vehicle_control
 {
@@ -99,6 +100,52 @@ inline constexpr bool StickBusy(bool authored, bool stickAims, bool wheelSteerin
     if (authored && wheelSteering)
         return false;
     return authored || stickAims;
+}
+
+// A Mongoose driver commands a signed turn about the hull. A tethered
+// view has already consumed the hull turn, so only the hand offset remains.
+inline float MongooseTurn(float headingError) noexcept
+{
+    if (!std::isfinite(headingError)) return 0.f;
+    const float magnitude=std::fabs(headingError);
+    constexpr float dead=.05236f, full=.611f; // three and thirty-five degrees
+    if (magnitude<=dead) return 0.f;
+    return -std::copysign(std::min(1.f,(magnitude-dead)/(full-dead)),headingError);
+}
+
+inline bool MongooseWheelSteer(Halo3Wheel& wheel,const float left[3],const float right[3],
+                              float lockDegrees,float deadDegrees) noexcept
+{
+    // Tilting about the centre uses the horizontal span even during a
+    // shoulder check. Crossed hands at equal height must read as neutral.
+    const float span=std::hypot(right[0]-left[0],right[2]-left[2]);
+    const float a[3]{0.f,left[1],0.f}, b[3]{span,right[1],0.f};
+    return Halo3ComputeWheelSteer(wheel,a,b,0.f,lockDegrees,deadDegrees);
+}
+
+// Positive means pulling the right hand back relative to the left. In
+// tracking space +Z points back. Project onto room forward, independent
+// of where the driver happens to look.
+inline bool HandlebarSteer(Halo3Wheel& wheel,const float left[3],const float right[3],
+                           float yaw,float lockDegrees,float deadDegrees) noexcept
+{
+    const float dx=right[0]-left[0], dz=right[2]-left[2];
+    const float c=std::cos(yaw), s=std::sin(yaw);
+    const float lateral=c*dx+s*dz;
+    const float back=c*dz-s*dx;
+    if (!wheel.engaged || !std::isfinite(lateral) || !std::isfinite(back)) {
+        wheel.steer=0.f;
+        return false;
+    }
+    if (lateral<=0.f || std::hypot(dx,dz)<kHalo3WheelMinSpan) {
+        wheel.steer=0.f;
+        return true;
+    }
+    const float degrees=std::atan2(back,lateral)*57.2957795f;
+    const float full=std::clamp(lockDegrees,deadDegrees+1.f,89.f);
+    const float amount=std::clamp((std::fabs(degrees)-deadDegrees)/(full-deadDegrees),0.f,1.f);
+    wheel.steer=std::copysign(amount,degrees);
+    return true;
 }
 
 // WHEEL AS THE CHOSEN WAY TO STEER. The wheel is put in the player's hands when a seat first offers one, once

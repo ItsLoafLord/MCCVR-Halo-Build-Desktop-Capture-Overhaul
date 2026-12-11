@@ -962,6 +962,7 @@ struct Config
     float vehicle_boom_rate_deg_s = 60.0f;
     int vehicle_boom_invert = -1;
     float vehicle_wheel_max_deg = 75.0f;      // wheel angle at full lock
+    bool vehicle_handlebars = false;
     float vehicle_wheel_deadzone_deg = 6.0f;  // slack around centre
 
     // Halo 4 first-person hands (C-H4-11). Places the engine's own

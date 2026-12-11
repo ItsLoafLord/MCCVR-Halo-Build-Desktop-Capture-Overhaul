@@ -210,6 +210,13 @@ int main()
     TestFailOpen();
     TestFrame();
     TestDeathCamera();
+    halo3_death_camera::HeadFilter deathHead;
+    deathHead.Step(7,10000,{},1.f);
+    const float a=deathHead.Step(7,24000,{.06f,0,0},1.f).x;
+    const float b=deathHead.Step(7,38000,{.06f,0,0},1.f).x;
+    Check(a>0 && b>a && b<.06f,"head follows repeated animation samples without stepping");
+    Check(deathHead.Step(7,52000,{.6f,0,0},1.f).x>=.554f,"fast movement caps camera lag");
+    Check(deathHead.Step(8,66000,{0,0,0},1.f).x==0,"another body starts with fresh head motion");
     using halo3_death_camera::FollowCountdown;
     Check(!FollowCountdown(false, 23, 23, true, 0), "live carried turret never starts corpse tracking");
     Check(FollowCountdown(false, 23, UINT32_MAX, true, 1), "director detaches the player at death");
