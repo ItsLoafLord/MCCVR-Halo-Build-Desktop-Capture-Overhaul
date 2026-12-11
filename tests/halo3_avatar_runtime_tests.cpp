@@ -269,6 +269,20 @@ int main() {
     Check(drawRegionCount==8&&Get<int16_t>(body.data(),0xE+2*4)==4&&body==spartanRow,
         "the multiplayer Spartan's seated row is restored after its submit");
     SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
+    pair.chestOnly=pair.headCamera=true;
+    regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    Check(Get<int16_t>(body.data(),0xE+2*4)==-1 && Get<int16_t>(body.data(),0xE+2*1)==1,
+        "missing names leave a headless Spartan, not an empty body");
+    RestoreRegions();
+    pair.chestRegion=3;
+    regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    for(unsigned i=0;i<8;++i)
+        Check(Get<int16_t>(body.data(),0xE+2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
+    RestoreRegions();
+    Check(body==spartanRow,"preview restores native row");
+    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
     submitModel=spartan.data();runtime.regions=[](void*,void* info){
         ++stockRegions;Check(Get<int16_t>(info,0xE+2*4)==4,"the native routine writes the row first");};
     RegionsHook(spartan.data(),body.data());

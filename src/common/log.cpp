@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <cstdarg>
 #include <io.h>
 #include <fcntl.h>
@@ -128,6 +129,12 @@ void Logf(const char* fmt, ...)
     vfprintf(g_file, fmt, args);
     va_end(args);
     fputc('\n', g_file);
-    fflush(g_file);
+    static ULONGLONG lastFlush=0;
+    const auto now=GetTickCount64();
+    if (!g_batchVrLogs.load(std::memory_order_relaxed) || now-lastFlush>=250 ||
+        strstr(fmt,"error") || strstr(fmt,"fail") || strstr(fmt,"fault") || strstr(fmt,"FATAL")) {
+        fflush(g_file);
+        lastFlush=now;
+    }
     LeaveCriticalSection(&g_cs);
 }

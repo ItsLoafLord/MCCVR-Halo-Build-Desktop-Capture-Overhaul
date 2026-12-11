@@ -3033,6 +3033,9 @@ static HRESULT WINAPI HostDeviceHook(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driv
                                      ID3D11Device** deviceOut, D3D_FEATURE_LEVEL* levelOut,
                                      ID3D11DeviceContext** contextOut)
 {
+    if (g_creatingSpectatorSwapchain)
+        return g_origD3D11CreateDevice(adapter,driverType,software,flags,levels,levelCount,sdkVersion,
+                                      deviceOut,levelOut,contextOut);
     ID3D11Device* const session = VR_SessionDevice();
     const uint64_t now = GetTickCount64();
     const uint64_t last = g_lastGamePresentMs.load(std::memory_order_relaxed);

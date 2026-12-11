@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+inline std::atomic<bool> g_batchVrLogs{false};
 
 // Simple thread-safe file logger. Everything the mod does gets written to
 // halo3xr.log next to the DLL so users can send us the file when something

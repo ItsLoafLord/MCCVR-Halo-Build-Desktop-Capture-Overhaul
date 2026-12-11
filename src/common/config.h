@@ -2028,6 +2028,10 @@ struct Config
     // changes, to locate the reticle "on target" (enemy red) state and the
     // per-element visibility flags. Log-only; changes nothing.
     bool hud_probe = false;
+    bool lightweight_diagnostics = true;
+    int spectator_fps = 0;
+    bool spectator_blend = true;
+    int halo3_chest_region = -1;
 
     // DIAGNOSTIC (off by default; set fsr_probe=1 in the cfg to investigate
     // MCC's built-in FSR). Log-only: on each distinct slot-0 render target MCC

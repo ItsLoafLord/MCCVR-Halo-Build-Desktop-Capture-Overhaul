@@ -1200,7 +1200,12 @@ void Halo3VehicleAimMarkerStep(const float eye[3], bool followed, float hullYaw,
     // furthest when the trace stopped on the ground a few metres out. Nor from the game's third-person camera, which
     // swings round the vehicle to look along the aim. That camera gives the pitch only.
     float at[3], about[3], looks[3], dir[3];
-    if (!Halo3ReadObserverCamera(at, about, looks, title) || !vehicle_aim_marker::Direction(vehicleForward, looks, dir))
+    // A fixed base cannot supply yaw for a rotating gun. Use the native
+    // observer's achieved heading and pitch together, including during slew.
+    const bool turret = title==GameTitle::Halo3 &&
+        Halo3SeatIsTurret(static_cast<Halo3VehicleId>(seatKey.identity),seatKey.mounted);
+    if (!Halo3ReadObserverCamera(at, about, looks, title) ||
+        !vehicle_aim_marker::Direction(turret ? looks : vehicleForward, looks, dir))
     {
         Halo3VehicleAimMarkerClear();
         return;

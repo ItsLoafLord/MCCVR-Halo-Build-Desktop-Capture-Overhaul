@@ -232,8 +232,12 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 Read<int16_t>(biped,kHalo3UnitSeatWordOffset)==-1 &&
                 ReadCinematicControl(scene,shot)==CinematicControlState::PlayerControlled;
             eye.directorRead=ReadHalo3DirectorCamera(generation,eye.mode,eye.perspective);
-            if (shot_lag::ClassifyFirstPersonEye(eye)==shot_lag::FirstPersonEye::Yes &&
-                Halo3TickEyeProofEligible()) {
+            // On the render thread the director TLS may be unavailable.
+            // A positive camera read is sufficient. Never override a known third-person view.
+            if (eye.onFootControlled && unit!=UINT32_MAX &&
+                (eye.directorRead ? shot_lag::ClassifyFirstPersonEye(eye)==shot_lag::FirstPersonEye::Yes
+                                  : Halo3TickEyeProofEligible())) {
+                pair.chestRegion=g_config.halo3_chest_region;
                 runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.seatUnit=unit;

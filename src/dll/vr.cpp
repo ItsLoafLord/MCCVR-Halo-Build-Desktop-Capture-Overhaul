@@ -29,6 +29,8 @@
 #include "../common/virtual_stock_neutral_capture.h"
 #include <tlhelp32.h>
 #include <d3d11.h>
+#include <wrl/client.h>
+#include "../common/spectator_clock.h"
 #include <dxgi1_2.h>
 #include <dxgi1_4.h>
 #include <dxgi1_5.h>
@@ -3732,7 +3734,8 @@ float4 ps_dlss_resolve_rcas(VSOut i) : SV_Target
     {
         g_iqTimerArmed = false;
         g_iqTimerStampIndex = 0;
-        if (!EnsureIqTimer() || !g_context)
+        g_batchVrLogs.store(g_config.lightweight_diagnostics,std::memory_order_relaxed);
+        if (g_config.lightweight_diagnostics || !EnsureIqTimer() || !g_context)
             return;
         CollectIqTimings();
         // Never overwrite a slot the GPU has not finished reporting.

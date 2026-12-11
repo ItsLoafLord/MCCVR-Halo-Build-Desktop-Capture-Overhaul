@@ -56,6 +56,8 @@ struct ScopedSpectatorSwapchainCreate
     ~ScopedSpectatorSwapchainCreate() noexcept { D3D_SetCreatingSpectatorSwapchain(false); }
 };
 
+#include "spectator_pacer.inl"
+
 LRESULT CALLBACK SpectatorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg)
@@ -168,6 +170,8 @@ void ReleaseSpectatorFlatCopy() noexcept
 
 void ReleaseSpectatorWindow() noexcept
 {
+    delete g_pacer;
+    g_pacer=nullptr;
     D3D_SetSpectatorSwapchain(nullptr);
     if (g_spectatorSwapchain)
         g_spectatorSwapchain->Release();
@@ -235,6 +239,12 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
     if (!g_device || !targetW || !targetH)
         return false;
 
+    const int rate=g_config.spectator_fps;
+    const bool interpolate=rate && g_config.spectator_blend;
+    const bool workerFailed=g_pacer && g_pacer->failed.load();
+    if (g_spectatorSwapchain && (workerFailed || g_requestedRate!=rate ||
+        g_requestedBlend!=interpolate || (g_pacer && (targetW!=g_spectatorWidth || targetH!=g_spectatorHeight))))
+        ReleaseSpectatorWindow();
     if (g_spectatorSwapchain && g_spectatorDeviceOwner != g_device)
         ReleaseSpectatorWindow();
 
@@ -319,6 +329,15 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
         return false;
     }
 
+    g_requestedRate=rate;
+    g_requestedBlend=interpolate;
+    if(rate && !workerFailed) {
+        g_pacer=new(std::nothrow) SpectatorPacer{};
+        if(g_pacer && !g_pacer->Init(targetW,targetH,rate,interpolate)) {
+            delete g_pacer;
+            g_pacer=nullptr;
+        }
+    }
     const bool canTear = CheckSpectatorAllowTearing(factory2);
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = targetW;
@@ -348,7 +367,7 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
         {
             desc.SwapEffect = attempt.effect;
             desc.Flags = attempt.flags;
-            lastHr = factory2->CreateSwapChainForHwnd(g_device, hwnd, &desc, nullptr, nullptr, &sc);
+            lastHr = factory2->CreateSwapChainForHwnd(g_pacer ? g_pacer->device.Get() : g_device, hwnd, &desc, nullptr, nullptr, &sc);
             if (SUCCEEDED(lastHr) && sc)
             {
                 chosenFlags = attempt.flags;
@@ -364,6 +383,8 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
 
     if (!sc)
     {
+        delete g_pacer;
+        g_pacer=nullptr;
         PostMessageW(hwnd, kSpectatorDestroyMsg, 0, 0);
         WaitForSingleObject(thread, 1500);
         CloseHandle(thread);
@@ -387,6 +408,13 @@ bool EnsureSpectatorWindow(uint32_t targetW, uint32_t targetH) noexcept
     g_spectatorLastFailDevice = nullptr;
     g_spectatorUserClosed.store(false, std::memory_order_release);
     D3D_SetSpectatorSwapchain(static_cast<IDXGISwapChain*>(sc));
+    if(g_pacer) {
+        g_pacer->chain=sc;
+        g_pacer->flags=chosenTearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        g_pacer->thread=CreateThread(nullptr,0,SpectatorPacer::Run,g_pacer,0,nullptr);
+        if(!g_pacer->thread) g_pacer->failed.store(true);
+        LOG("Spectator clock: %d fps, independent device, blend=%d",rate,int(interpolate));
+    } else if(rate) LOG("Spectator clock unavailable, matching headset");
     g_desktopMirrorSpectatorW.store(targetW, std::memory_order_relaxed);
     g_desktopMirrorSpectatorH.store(targetH, std::memory_order_relaxed);
     g_spectatorWindowSmoother.Reset();
@@ -521,7 +549,16 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
         return;
 
     ID3D11Texture2D* specBackbuffer = nullptr;
-    if (FAILED(g_spectatorSwapchain->GetBuffer(
+    SpectatorPacer::Slot* slot=nullptr;
+    if(g_pacer) {
+        slot=g_pacer->TryWrite();
+        if(!slot) {
+            g_spectatorPresentedEye=tier1Ready;
+            return;
+        }
+        specBackbuffer=slot->source.Get();
+        specBackbuffer->AddRef();
+    } else if (FAILED(g_spectatorSwapchain->GetBuffer(
             0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&specBackbuffer))) ||
         !specBackbuffer)
     {
@@ -561,6 +598,11 @@ void PresentSpectatorWindowFrame(IDXGISwapChain* mainSc, bool tier1Ready,
         }
     }
     specBackbuffer->Release();
+    if(slot) {
+        g_pacer->Publish(*slot,drew);
+        g_spectatorPresentedEye=tier1Ready && drew;
+        return;
+    }
 
     if (!drew)
         return;

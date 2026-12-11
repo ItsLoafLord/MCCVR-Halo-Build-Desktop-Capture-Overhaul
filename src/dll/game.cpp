@@ -4112,7 +4112,7 @@ namespace
     // that also resolves to a live value slot (name -> resolvable = a real var).
     void DumpHudDebugVars(uintptr_t base, size_t size)
     {
-        if (!g_config.hud_probe) return;
+        if (!g_config.hud_probe || g_config.lightweight_diagnostics) return;
         static const char* kTokens[] = {
             "safe_area","safe_frame","hud_scale","hud_","chud","reticle",
             "crosshair","widescreen","aspect","overscan","fov_scale"};
@@ -14324,7 +14324,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             cameraRateStartMs = cameraNowMs;
         }
         }
-        ChudProbe();
+        if (!g_config.lightweight_diagnostics) ChudProbe();
         ApplyMotionBlurSetting();
         ProbeBulletOrigin();
         ApplyBodySetting();

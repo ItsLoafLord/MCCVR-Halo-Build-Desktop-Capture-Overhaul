@@ -856,8 +856,19 @@ void TestExhaustiveNoBlackBorders()
 }
 } // namespace
 
+#include "../src/common/spectator_clock.h"
 int main()
 {
+    for(int fps : {30,60,72,90}) {
+        constexpr int64_t hz=10000000;
+        int64_t at=0;
+        for(int n=0;n<fps*120;++n) at=spectator_clock::Next(at,hz,fps);
+        Check(at==120*hz,"capture deadlines never drift over two minutes");
+        Check(spectator_clock::Next(at+hz/2,hz,fps)>at+hz/2,"stall skips old deadlines");
+    }
+    Check(Near(spectator_clock::Weight(100,120,105,1000),.25f),"interpolate at capture time");
+    Check(spectator_clock::Weight(100,200,115,1000)==1.f,"ignore pre-pause image");
+    Check(spectator_clock::Weight(0,120,105,1000)==1.f,"first output has no stale history");
     {
         using namespace vr_desktop_mirror;
         for (float pitch : {-.6f, .4f, 1.57f}) {

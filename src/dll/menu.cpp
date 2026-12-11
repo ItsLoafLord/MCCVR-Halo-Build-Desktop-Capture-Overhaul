@@ -3575,6 +3575,13 @@ namespace
         changed |= ImGui::Checkbox("Show chest on foot (Halo 3)", &g_config.halo3_onfoot_chest);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Add the world model's chest to your regular first-person arms and legs. Full-body modes take priority.");
+        if (g_config.halo3_onfoot_chest) {
+            int part=g_config.halo3_chest_region+2;
+            if(Combo("On-foot torso selection",&part,"Headless body preview\0Automatic\0" "Region 0\0Region 1\0Region 2\0Region 3\0Region 4\0Region 5\0Region 6\0Region 7\0Region 8\0Region 9\0Region 10\0Region 11\0Region 12\0Region 13\0Region 14\0Region 15\0")) {
+                g_config.halo3_chest_region=part-2; changed=true;
+            }
+            ImGui::TextWrapped("Automatic uses the headless model if torso names are unavailable. Preview may show extra limbs. Full-body modes take priority.");
+        }
         changed |= ImGui::Checkbox("Show full body", &g_config.body_wip);
         ImGui::TextWrapped("Legacy body visibility can affect Halo 3's first-person hands. Tracked full-body IK takes priority over this option. Native body visibility in other games is still in development.");
         changed |= ImGui::Checkbox("Tracked full-body IK (experimental)", &g_config.experimental_body_ik);
@@ -4440,6 +4447,20 @@ namespace
                                   "exact resolution. During VR gameplay, the processed view goes to that window "
                                   "while it is available. Select it with OBS Window Capture. Live.");
         }
+        if (g_config.desktop_mirror_resolution!=0) {
+            constexpr int rates[]{0,30,60,72,90};
+            int rate=0;
+            for(int i=1;i<5;++i) if(rates[i]==g_config.spectator_fps) rate=i;
+            if(Combo("Capture frame rate",&rate,"Match headset\0" "30 FPS\0" "60 FPS\0" "72 FPS\0" "90 FPS\0")) {
+                g_config.spectator_fps=rates[rate]; changed=true;
+            }
+            if(rate) {
+                changed |= ImGui::Checkbox("Blend capture frames",&g_config.spectator_blend);
+                ImGui::TextWrapped("Spectator window only. Blending adds a short recording delay and can double fast edges.");
+            }
+        } else ImGui::TextDisabled("Choose a dedicated viewer resolution for fixed capture FPS.");
+        changed |= ImGui::Checkbox("Lightweight diagnostics",&g_config.lightweight_diagnostics);
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Skip the HUD probe and eye GPU timers. Batch routine log writes.");
         const auto blurControl = [&](const char* name,bool& enabled,const char* slider,float& strength) {
             changed |= ImGui::Checkbox(name,&enabled);
             ImGui::BeginDisabled(!enabled);

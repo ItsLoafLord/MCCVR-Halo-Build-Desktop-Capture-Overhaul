@@ -2501,6 +2501,13 @@ void ConfigLoad(const wchar_t* path)
             g_config.left_hand_scale = (float)atof(val);
         else if (!strcmp(key, "bullet_snap"))
             continue; // retired: the composed-wrist snap was reverted (hand spin); accept old cfgs quietly
+        else if (!strcmp(key,"lightweight_diagnostics")) g_config.lightweight_diagnostics=atoi(val)!=0;
+        else if (!strcmp(key,"spectator_blend")) g_config.spectator_blend=atoi(val)!=0;
+        else if (!strcmp(key,"spectator_fps")) {
+            const int fps=atoi(val);
+            g_config.spectator_fps=(fps==30||fps==60||fps==72||fps==90)?fps:0;
+        }
+        else if (!strcmp(key,"halo3_chest_region")) g_config.halo3_chest_region=std::clamp(atoi(val),-2,15);
         else if (!strcmp(key, "hud_probe"))
             g_config.hud_probe = atoi(val) != 0;
         else if (!strcmp(key, "fsr_probe"))
@@ -4683,6 +4690,8 @@ void ConfigSave()
     fprintf(f, "# Diagnostic: 1 logs the CHUD state-byte window on change (finds the\n");
     fprintf(f, "# enemy-red reticle state and per-element HUD flags). Log-only.\n");
     fprintf(f, "# Not in the F1 menu; this file only. (default %d)\n", d.hud_probe ? 1 : 0);
+    fprintf(f, "lightweight_diagnostics = %d\nspectator_fps = %d\nspectator_blend = %d\nhalo3_chest_region = %d\n",
+            int(g_config.lightweight_diagnostics),g_config.spectator_fps,int(g_config.spectator_blend),g_config.halo3_chest_region);
     fprintf(f, "hud_probe = %d\n\n", g_config.hud_probe ? 1 : 0);
     fprintf(f, "# Diagnostic: 1 logs each distinct scene render target MCC binds\n");
     fprintf(f, "# (size/format/flags + viewport) so toggling MCC's built-in FSR shows\n");

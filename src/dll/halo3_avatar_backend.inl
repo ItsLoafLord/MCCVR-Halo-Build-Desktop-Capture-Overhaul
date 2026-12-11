@@ -55,6 +55,7 @@ struct Pair {
     uint32_t carriedWeapon=UINT32_MAX;
     uint64_t timeUs=0;
     float eyeOrigin[3]{}, carriedOffset[3]{};
+    int chestRegion=-1;
     bool chestOnly=false, hideCarriedChest=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
@@ -125,7 +126,13 @@ struct CarriedMeshPose {
     uint32_t generation{}, unit{}, weapon{}, object{}, model{}, meshRegion{}, bytes{};
     uint64_t nonce{}, timeUs{};
     float origin[3]{};
-    halo3_avatar::GpuPose intermediate{}, pose{};
+    struct Sample {
+        uint64_t us{};
+        float eye[3]{};
+        halo3_avatar::GpuPose raw{};
+    } samples[6]{};
+    unsigned cursor{},used{};
+    halo3_avatar::GpuPose pose{};
 };
 thread_local std::array<CarriedMeshPose,32> carriedMeshes{};
 bool CarriedUpload() noexcept {
@@ -170,15 +177,41 @@ void FilterCarriedUpload() noexcept {
         if (!same || c.nonce!=pair.nonce) {
             const bool continuous=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=2 &&
                 pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
-            const float alpha=continuous ? 1.f-std::exp(-float(pair.timeUs-c.timeUs)/15000.f) : 1.f;
-            float delta[3]{};
-            for(int j=0;j<3;++j) delta[j]=pair.eyeOrigin[j]-c.origin[j];
-            const auto count=u.bytes/sizeof(halo3_avatar::GpuMatrix);
-            for(size_t i=0;i<count;++i) {
-                const auto& raw=original[i];
-                // Two short stages attenuate animation steps while preserving camera translation.
-                c.intermediate[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.intermediate[i],raw,delta,alpha) : raw;
-                c.pose[i]=continuous ? halo3_avatar::SmoothCarriedBone(c.pose[i],c.intermediate[i],delta,alpha) : raw;
+            if (!continuous) c.used=0;
+            c.cursor=(c.cursor+1)%6;
+            if(c.used<6) ++c.used;
+            auto& latest=c.samples[c.cursor];
+            latest.us=pair.timeUs;
+            std::memcpy(latest.eye,pair.eyeOrigin,sizeof(latest.eye));
+            std::memcpy(latest.raw.data(),original.data(),u.bytes);
+            // All local meshes integrate the same 1/30 s interval in camera
+            // space. Midpoints between samples divide the interval. A held
+            // animation step advances every render even if the next key repeats.
+            unsigned frames=0;
+            float weights[6]{}, shifts[6][3]{};
+            uint64_t end=pair.timeUs;
+            const uint64_t begin=end>33333 ? end-33333 : 0;
+            for(unsigned i=0;i<c.used && end>begin;++i) {
+                const auto& sample=c.samples[(c.cursor+6-i)%6];
+                const auto mid=i+1<c.used ? (sample.us+c.samples[(c.cursor+5-i)%6].us)/2 : begin;
+                const auto start=mid>begin ? mid : begin;
+                weights[i]=float(end-start);
+                for(int j=0;j<3;++j) shifts[i][j]=pair.eyeOrigin[j]-sample.eye[j];
+                end=start;
+                ++frames;
+            }
+            for(size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone) {
+                auto result=original[bone];
+                float total=0;
+                const float zero[3]{};
+                for(unsigned i=frames;i>0;--i) {
+                    const unsigned k=i-1;
+                    auto value=c.samples[(c.cursor+6-k)%6].raw[bone];
+                    for(int j=0;j<3;++j) value[j*4+3]+=shifts[k][j];
+                    total+=weights[k];
+                    result=i==frames ? value : halo3_avatar::SmoothCarriedBone(result,value,zero,weights[k]/total);
+                }
+                c.pose[bone]=result;
             }
             if (continuous) {
                 auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
@@ -379,7 +412,21 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
             if (pair.chestOnly || pair.hideCarriedChest) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
                 if (pair.chestOnly && !chest) runtime.missingChest.fetch_add(1,std::memory_order_relaxed);
-                hidden |= pair.chestOnly ? uint16_t(~chest) : chest;
+                if (pair.chestOnly) {
+                    // Never invert a missing torso into an all-hidden body.
+                    // A recognised headless rig can still be inspected without string IDs.
+                    uint16_t selected=chest;
+                    if (pair.chestRegion==-2) selected=0;
+                    if (pair.chestRegion>=0 && unsigned(pair.chestRegion)<regions)
+                        selected=uint16_t(1u<<pair.chestRegion) & ~known->head;
+                    uint16_t visible=0;
+                    for(unsigned i=0;i<regions;++i) {
+                        int16_t index=-1;
+                        std::memcpy(&index,bytes+0xE+2*i,2);
+                        if(index>=0) visible|=uint16_t(1u<<i);
+                    }
+                    if (selected & visible) hidden |= uint16_t(~selected);
+                } else hidden |= chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
             else if (pair.chestOnly && hidden!=UINT16_MAX)
