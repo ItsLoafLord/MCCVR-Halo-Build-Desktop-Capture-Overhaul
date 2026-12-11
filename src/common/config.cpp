@@ -1208,6 +1208,28 @@ void ConfigLoad(const wchar_t* path)
         if (!strcmp(key,"two_hand_zone_right_m")) loadedTwoHandZoneRight=true;
         if (ParseWeaponAlignmentKey(key,val)||ParseTitleProfileKey(key, val))
             continue;
+        // Handle these before the legacy chain to stay below MSVC's nesting limit.
+        if (!strcmp(key, "lightweight_diagnostics"))
+        {
+            g_config.lightweight_diagnostics = atoi(val) != 0;
+            continue;
+        }
+        if (!strcmp(key, "spectator_blend"))
+        {
+            g_config.spectator_blend = atoi(val) != 0;
+            continue;
+        }
+        if (!strcmp(key, "spectator_fps"))
+        {
+            const int fps = atoi(val);
+            g_config.spectator_fps = (fps == 30 || fps == 60 || fps == 72 || fps == 90) ? fps : 0;
+            continue;
+        }
+        if (!strcmp(key, "halo3_chest_region"))
+        {
+            g_config.halo3_chest_region = std::clamp(atoi(val), -2, 15);
+            continue;
+        }
         if(!strcmp(key,"vr_inputs_version"))
         {
             inputsVersion=atoi(val);
@@ -2501,13 +2523,6 @@ void ConfigLoad(const wchar_t* path)
             g_config.left_hand_scale = (float)atof(val);
         else if (!strcmp(key, "bullet_snap"))
             continue; // retired: the composed-wrist snap was reverted (hand spin); accept old cfgs quietly
-        else if (!strcmp(key,"lightweight_diagnostics")) g_config.lightweight_diagnostics=atoi(val)!=0;
-        else if (!strcmp(key,"spectator_blend")) g_config.spectator_blend=atoi(val)!=0;
-        else if (!strcmp(key,"spectator_fps")) {
-            const int fps=atoi(val);
-            g_config.spectator_fps=(fps==30||fps==60||fps==72||fps==90)?fps:0;
-        }
-        else if (!strcmp(key,"halo3_chest_region")) g_config.halo3_chest_region=std::clamp(atoi(val),-2,15);
         else if (!strcmp(key, "hud_probe"))
             g_config.hud_probe = atoi(val) != 0;
         else if (!strcmp(key, "fsr_probe"))
