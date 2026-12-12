@@ -6,6 +6,7 @@ const uint8_t* Block(const void* p,size_t offset) {
     const auto* base=g_halo3TagDataBase?static_cast<const uint8_t*>(*g_halo3TagDataBase):nullptr;
     return base&&encoded?base+size_t(encoded)*4:nullptr;
 }
+#include "halo3_linked_arms.inl"
 uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions) {
     // Campaign Chief has a separately authored body region at index 1.
     const bool chief=checksum==0x17121B0Du && nodes==51 && regions==6;
@@ -244,12 +245,15 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
             if (eye.onFootControlled && unit!=UINT32_MAX &&
                 (eye.directorRead ? shot_lag::ClassifyFirstPersonEye(eye)==shot_lag::FirstPersonEye::Yes
                                   : Halo3TickEyeProofEligible())) {
-                pair.chestRegion=g_config.halo3_chest_region;
+                // Linked mode ignores old manual selections and translations without
+                // overwriting them. The menu can return to the original solver.
+                const bool linked=g_config.halo3_linked_arms;
+                pair.chestRegion=linked ? -1 : g_config.halo3_chest_region;
                 const float x = Read<float>(biped, kHalo3ObjectForwardOffset);
                 const float y = Read<float>(biped, kHalo3ObjectForwardOffset + sizeof(float));
                 const float length = std::hypot(x, y);
                 const float scale = g_worldScale.load(std::memory_order_relaxed);
-                if (std::isfinite(length) && length > .001f && std::isfinite(scale) && scale > 0.f) {
+                if (!linked && std::isfinite(length) && length > .001f && std::isfinite(scale) && scale > 0.f) {
                     const float offset = .01f * g_config.halo3_chest_forward_cm * scale / length;
                     pair.carriedOffset[0] = x * offset;
                     pair.carriedOffset[1] = y * offset;
@@ -259,6 +263,17 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
+#if HALOMCCVR_RUST_IK
+                if(linked && g_config.arm_ik && !g_config.floating_hands) {
+                    const auto start=Sight_NowUs();
+                    pair.linkRequested=true;
+                    const unsigned why=BeginUpperBody(biped,centerCamera,x,y,scale);
+                    runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
+                    runtime.linkedRequested.fetch_add(1,std::memory_order_relaxed);
+                    if(!why) runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
+                    else runtime.linkedReason.store(why,std::memory_order_relaxed);
+                }
+#endif
                 return false; // add the chest to the pair; keep the game camera
             }
         }
@@ -338,6 +353,32 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
     return false;
 }
 void End() noexcept {EndPairState();}
+}
+bool SolveHalo3LinkedArm(float side,const float* target,float upper,float lower,
+                         float* shoulder,float* elbow) noexcept {
+#if HALOMCCVR_RUST_IK
+    using namespace halo3_avatar_native;
+    if(!pair.upperBody.valid || !pair.chestOnly || !SeatBodyCurrent() || !LocalHeadEye() ||
+       (pair.chestModelValid && pair.linkedTag!=pair.chestTag)) return false;
+    const unsigned index=side>0.f ? 0 : 1;
+    const auto& body=pair.upperBody;
+    const h3_upper::ArmInput input{index==0 ? body.left : body.right,h3_upper::Read3(target),
+        body.forward,pair.previousBend[index],side,upper,lower,pair.upperScale,pair.upperDt};
+    const auto start=Sight_NowUs();
+    const auto result=h3_upper::mccvr_h3_arm(input);
+    runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
+    if(result.valid) {
+        h3_upper::Write3(shoulder,result.shoulder);
+        h3_upper::Write3(elbow,result.elbow);
+        // Both eyes read the same previousBend. Only the next pair sees this result.
+        upperHistory.bend[index]=result.bend;
+        upperHistory.solved[index]=true;
+        runtime.linkedArms.fetch_add(1,std::memory_order_relaxed);
+        return true;
+    }
+    runtime.linkedFallbacks.fetch_add(1,std::memory_order_relaxed);
+#endif
+    return false;
 }
 bool Halo3HeadlessCameraReady(uint32_t generation) noexcept
 {
@@ -553,7 +594,21 @@ void ReportHalo3Avatar() {
                 chestPairs,chestDraws,r.chestLeft.exchange(0),r.chestRight.exchange(0),missing,
                 int(g_bodyApplied.load()),int(g_config.experimental_body_ik),r.chestUploads.exchange(0),
                 r.chestWrites.exchange(0),model,r.chestSelected.load(),r.chestVisible.load(),
-                g_config.halo3_chest_forward_cm,g_config.halo3_chest_region);
+                g_config.halo3_linked_arms ? 0 : g_config.halo3_chest_forward_cm,
+                g_config.halo3_linked_arms ? -1 : g_config.halo3_chest_region);
+#if HALOMCCVR_RUST_IK
+            const auto requests=r.linkedRequested.exchange(0);
+            if(requests) {
+                const auto reason=r.linkedReason.exchange(0);
+                LOG("Halo 3 linked arms: Rust pairs=%llu/%llu simulated=%llu arm solves=%llu C++ fallbacks=%llu "
+                    "rotated palettes=%llu pose and arm us/pair=%.2f last body fallback=%s",
+                    r.linkedPoses.exchange(0),requests,r.linkedRaw.exchange(0),r.linkedArms.exchange(0),
+                    r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
+                    double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
+            }
+#else
+            if(chestPairs && g_config.halo3_linked_arms) LOG("Halo 3 linked arms: Rust unavailable, using C++ arms");
+#endif
             if (chestPairs || chestDraws) {
                 LOG("Halo 3 chest exclusion: already allowed=%llu exact overrides=%llu zero-caller overrides=%llu "
                     "rejected=%llu last rejected=0x%llX",

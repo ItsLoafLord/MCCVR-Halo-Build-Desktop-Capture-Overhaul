@@ -3577,6 +3577,15 @@ namespace
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Add the world model's chest to your regular first-person arms and legs. Full-body modes take priority.");
         if (g_config.halo3_onfoot_chest) {
+            changed |= ImGui::Checkbox("Link arms to chest (Halo 3)", &g_config.halo3_linked_arms);
+            if (g_config.halo3_linked_arms) {
+                ImGui::TextWrapped("Uses the multiplayer Spartan's shoulders with Arm IK and visible arms. "
+                    "Uses automatic torso selection at 0 cm. Disable to use the original arm solver and manual chest settings.");
+                if (!g_config.arm_ik || g_config.floating_hands)
+                    ImGui::TextDisabled("Enable Arm IK and Show arms with hands to link the shoulders.");
+            }
+        }
+        if (g_config.halo3_onfoot_chest && !g_config.halo3_linked_arms) {
             changed |= vr_menu::SliderInt("Chest forward", &g_config.halo3_chest_forward_cm, -20, 35, "%d cm");
             const uint16_t regions=halo3_chest::selectable.load(std::memory_order_relaxed);
             const char* options[18]{"Headless body preview","Automatic"};
@@ -3594,7 +3603,7 @@ namespace
                 g_config.halo3_chest_region=values[part]; changed=true;
             }
             if (!regions) ImGui::TextDisabled("Manual regions appear after the on-foot model loads.");
-            ImGui::TextWrapped("Automatic uses the headless model if torso names are unavailable. Preview may show extra limbs. Full-body modes take priority.");
+            ImGui::TextWrapped("Automatic shows only identified torso regions. Headless preview may show extra limbs. Full-body modes take priority.");
         }
         changed |= ImGui::Checkbox("Show full body", &g_config.body_wip);
         ImGui::TextWrapped("Legacy body visibility can affect Halo 3's first-person hands. Tracked full-body IK takes priority over this option. Native body visibility in other games is still in development.");

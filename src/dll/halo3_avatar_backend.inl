@@ -1,5 +1,6 @@
 #include "game_tls.h"
 #include "halo3_chest.h"
+#include "../common/halo3_upper_body.h"
 // Optional H3 full-world avatar. Native cached palettes are never modified.
 // The only skinning replacement is the exact mesh upload's private Map buffer.
 #include "../common/halo3_carried_pose.h"
@@ -26,6 +27,9 @@ struct Runtime {
     std::atomic<uint32_t> chestIds[halo3_avatar::RegionCapacity]{};
     std::atomic<uint32_t> chestRegionCount{0};
     std::atomic<uint32_t> chestVisible{0}, chestSelected{0}, chestModel{0};
+    std::atomic<uint64_t> linkedRequested{0}, linkedPoses{0}, linkedArms{0}, linkedFallbacks{0};
+    std::atomic<uint64_t> linkedTimeUs{0}, linkedRaw{0}, linkedWrites{0};
+    std::atomic<uint32_t> linkedReason{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
@@ -68,6 +72,11 @@ struct Pair {
     int chestRegion=-1;
     uint32_t chestTag{};
     uint16_t chestMask{};
+    bool linkRequested=false;
+    h3_upper::Body upperBody{};
+    uint32_t linkedTag=UINT32_MAX;
+    float upperScale{},upperDt{};
+    h3_upper::V previousBend[2]{};
     bool chestModelValid=false;
     bool chestOnly=false, hideCarriedChest=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
@@ -81,6 +90,13 @@ struct Pair {
 struct SeatBodyMemory {uint32_t unit=UINT32_MAX,generation=0;bool drawn=false;};
 thread_local SeatBodyMemory seatMemory;
 thread_local Pair pair;
+struct ShoulderRig {
+    uint32_t unit{},generation{},tag{};
+    uint64_t nonce{};
+    int left=-1,right=-1;
+};
+thread_local ShoulderRig shoulderRig;
+thread_local h3_upper::History upperHistory;
 thread_local uint64_t pairSequence=0;
 struct FpReceipt {
     uint32_t unit=UINT32_MAX,generation{},checksum{};unsigned count{};
@@ -123,6 +139,9 @@ bool Current() noexcept;
 bool SeatBodyGate() noexcept;
 bool HeadCameraGate() noexcept;
 uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions);
+#if HALOMCCVR_RUST_IK
+void RememberShoulderRig(const uint8_t* model,uint32_t tag);
+#endif
 bool Capture(uint32_t unit,void* info,Candidate& out);
 bool IsOwnFpRow(void* model,void* info);
 bool SelectUpload(void* mesh,UploadScope& scope);
@@ -191,12 +210,23 @@ void OffsetChestUpload() noexcept {
         halo3_chest::target==Target::DepthOnly ? runtime.chestDepth : runtime.chestUnclassified;
     targetCount.fetch_add(1, std::memory_order_relaxed);
     // Do not read mapped write-combined memory for an unshifted chest.
-    if (pair.carriedOffset[0]==0.f && pair.carriedOffset[1]==0.f) return;
+    const bool rotate=pair.upperBody.valid && pair.linkedTag==u.model &&
+        u.object==pair.seatUnit && std::fabs(pair.upperBody.sine)>0.0001f;
+    if (!rotate && pair.carriedOffset[0]==0.f && pair.carriedOffset[1]==0.f) return;
     halo3_avatar::GpuPose original;
     volatile bool saved = false;
     __try {
         std::memcpy(original.data(), u.mapped, u.bytes);
         saved = true;
+        if (rotate) {
+            halo3_avatar::GpuPose corrected;
+            std::memcpy(corrected.data(),original.data(),u.bytes);
+            for (size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone)
+                if(!h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) return;
+            std::memcpy(u.mapped,corrected.data(),u.bytes);
+            runtime.linkedWrites.fetch_add(1,std::memory_order_relaxed);
+            return;
+        }
         auto* output = static_cast<uint8_t*>(u.mapped);
         for (size_t bone = 0; bone < u.bytes / sizeof(halo3_avatar::GpuMatrix); ++bone) {
             for (unsigned axis = 0; axis < 2; ++axis) {
@@ -487,11 +517,14 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
                 if (pair.chestOnly && !chest) runtime.missingChest.fetch_add(1,std::memory_order_relaxed);
                 if (pair.chestOnly) {
-                    // Never invert a missing torso into an all-hidden body.
-                    // A recognised headless rig can still be inspected without string IDs.
+                    // On the verified MP rig, regions 1/2/3 are body/chest/chest_shared.
+                    // Never substitute untracked limbs for a missing torso or a stale selection.
+                    const bool spartan=checksum==0x1708080Eu && regions==8;
                     uint16_t selected=chest;
                     if (pair.chestRegion==-2) selected=0;
-                    const uint16_t selectable=uint16_t(((1u<<regions)-1u) & ~known->head);
+                    const uint16_t selectable=spartan ? uint16_t(0x000E) :
+                        uint16_t(((1u<<regions)-1u) & ~known->head);
+                    if(spartan && pair.chestRegion!=-2) selected=selectable;
                     halo3_chest::selectable.store(selectable,std::memory_order_relaxed);
                     if (pair.chestRegion>=0 && unsigned(pair.chestRegion)<regions &&
                         (selectable & (1u<<pair.chestRegion))) selected=uint16_t(1u<<pair.chestRegion);
@@ -501,7 +534,10 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                         std::memcpy(&index,bytes+0xE+2*i,2);
                         if(index>=0) visible|=uint16_t(1u<<i);
                     }
-                    if (selected & visible) hidden |= uint16_t(~selected);
+                    if (pair.chestRegion!=-2) {
+                        if (!(selected & visible)) selected=spartan ? selectable : chest;
+                        hidden |= uint16_t(~selected);
+                    }
                     runtime.chestSelected.store(selected, std::memory_order_relaxed);
                     retained=uint16_t(visible & ~hidden);
                     runtime.chestVisible.store(retained, std::memory_order_relaxed);
@@ -509,12 +545,16 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                 } else hidden |= chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
-            else if (pair.chestOnly && hidden!=UINT16_MAX) {
+            else if (pair.chestOnly && retained) {
                 const int eye=g_stereoEye.load(std::memory_order_relaxed);
                 if(eye==0) runtime.chestLeft.fetch_add(1,std::memory_order_relaxed);
                 if(eye==1) runtime.chestRight.fetch_add(1,std::memory_order_relaxed);
                 pair.chestMask = retained;
                 pair.chestTag = regionScope.tag;
+#if HALOMCCVR_RUST_IK
+                if (pair.linkRequested && checksum==0x1708080Eu && regions==8 && shoulderRig.nonce!=pair.nonce)
+                    RememberShoulderRig(tag,regionScope.tag);
+#endif
                 pair.chestModelValid = true;
                 runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
             }

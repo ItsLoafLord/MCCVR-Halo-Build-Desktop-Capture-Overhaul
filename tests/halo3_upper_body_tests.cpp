@@ -1,0 +1,68 @@
+#include "../src/common/halo3_upper_body.h"
+#include <cstdio>
+#include <limits>
+#include <initializer_list>
+
+using namespace h3_upper;
+static int failures=0;
+static void Check(bool ok,const char* what) {
+    if(!ok) { std::printf("FAIL: %s\n",what); ++failures; }
+}
+static float Dist(V a,V b) {
+    const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
+    return std::sqrt(x*x+y*y+z*z);
+}
+int main() {
+    BodyInput input{{10,20.25f,3},{10,19.75f,3},{10,20,3.25f},{1,0,0},{},1,0};
+    auto level=mccvr_h3_body(input);
+    Check(level.valid && level.cosine==1 && level.sine==0,"straight native torso");
+    input.forward={0,1,0};
+    const auto turn=mccvr_h3_body(input);
+    Check(turn.valid && turn.sine>0.4f && turn.sine<0.43f,"bounded counter-twist");
+    float bone[]{1,0,0,10, 0,1,0,20.25f, 0,0,1,3};
+    Check(RotatePalette(bone,turn) && Dist({bone[3],bone[7],bone[11]},turn.left)<1e-5f &&
+          bone[0]==turn.cosine && bone[4]==turn.sine,"chest and left shoulder rotate together");
+    input.forward={1,.4f,0};input.lastForward={1,0,0};input.dt=.014f;
+    const auto smooth=mccvr_h3_body(input);
+    Check(smooth.valid && smooth.sine>0 && smooth.sine<.2f,"continuous heading smoothing");
+    input.dt=.1f;
+    Check(mccvr_h3_body(input).sine>.3f,"stale history ignored");
+    input.eye.z=100;
+    Check(!mccvr_h3_body(input).valid,"remote pose refused");
+    input.eye.z=3.25f;input.right=input.left;
+    Check(!mccvr_h3_body(input).valid,"degenerate joints refused");
+    input.right={10,19.75f,3};input.forward.x=std::numeric_limits<float>::quiet_NaN();
+    Check(!mccvr_h3_body(input).valid,"nonfinite heading refused");
+    for(float side : {1.f,-1.f}) {
+        ArmInput a{{0,.25f*side,0},{.5f,.25f*side,0},{1,0,0},{},side,.35f,.35f,1,0};
+        const auto r=mccvr_h3_arm(a);
+        Check(r.valid && r.elbow.y*side>.25f && r.elbow.z<0,"mirrored outward elbow");
+        Check(std::fabs(Dist(r.elbow,r.shoulder)-.35f)<1e-5f &&
+              std::fabs(Dist(r.elbow,a.wrist)-.35f)<1e-5f,"segment lengths");
+        a.lastBend=r.bend;a.dt=.014f;
+        a.wrist.x=.9f;
+        const auto extended=mccvr_h3_arm(a);
+        Check(extended.valid && extended.shoulder.x>.03f && extended.shoulder.x<.036f &&
+              extended.elbow.x>extended.shoulder.x && extended.elbow.x<a.wrist.x,"bounded shoulder reach");
+        // Cross the pole direction at headset cadence without changing the target.
+        V prev=r.elbow;
+        for(int n=0;n<=100;++n) {
+            a.wrist={.5f-.0065f*n,.25f*side+.36f*side,-.4f};
+            const auto one=mccvr_h3_arm(a),two=mccvr_h3_arm(a);
+            Check(one.valid && two.valid && Dist(one.elbow,two.elbow)==0,"same sample in both eyes");
+            if(n) Check(Dist(prev,one.elbow)<.08f,"continuous bend through pole");
+            prev=one.elbow;a.lastBend=one.bend;
+        }
+        a.wrist=a.anchor;
+        Check(!mccvr_h3_arm(a).valid,"coincident wrist returns to C++");
+        a.wrist.x=std::numeric_limits<float>::infinity();
+        Check(!mccvr_h3_arm(a).valid,"invalid wrist refused");
+    }
+    History h{4,5,6,7,8,10000000,{},{},{}};
+    Check(h.Interval(4,5,6,8,8,24000000)>0,"consecutive frame");
+    Check(!h.Interval(9,5,6,8,8,24000000) && !h.Interval(4,7,6,8,8,24000000) &&
+          !h.Interval(4,5,3,8,8,24000000) && !h.Interval(4,5,6,9,8,24000000) &&
+          !h.Interval(4,5,6,8,9,24000000) && !h.Interval(4,5,6,8,8,94000000),"history reset");
+    std::printf("Rust H3 upper body: %d failures\n",failures);
+    return failures ? 1 : 0;
+}

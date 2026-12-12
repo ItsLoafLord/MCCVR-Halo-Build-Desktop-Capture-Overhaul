@@ -408,6 +408,40 @@ target_compile_definitions(halo3xr PRIVATE
 target_link_libraries(halo3xr PRIVATE
     openxr_loader minhook imgui_lib
     d3d11 dxgi d3dcompiler gdi32 advapi32 shell32 ole32)
+# One dependency-free Rust translation unit. Link its native object into the
+# existing DLL and the ABI tests. The injector and launchers are unchanged.
+option(HALOMCCVR_RUST_IK "Build the Halo 3 upper-body solver with rustc" ON)
+if(HALOMCCVR_RUST_IK)
+    find_program(H3_RUSTC rustc HINTS "$ENV{USERPROFILE}/.cargo/bin")
+    if(NOT H3_RUSTC)
+        if(DEFINED ENV{GITHUB_ACTIONS})
+            message(FATAL_ERROR "The Windows candidate needs rustc for Halo 3 upper-body IK")
+        endif()
+        message(WARNING "No rustc found. Building with the original C++ arm solver only.")
+        set(HALOMCCVR_RUST_IK OFF)
+    endif()
+endif()
+if(HALOMCCVR_RUST_IK)
+    set(H3_IK_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/common/halo3_upper_body.rs")
+    set(H3_IK_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/halo3_upper_body.obj")
+    add_custom_command(OUTPUT "${H3_IK_OBJECT}"
+        COMMAND "${H3_RUSTC}" --version
+        COMMAND "${H3_RUSTC}" --edition=2021 --target=x86_64-pc-windows-msvc
+            --crate-type=lib --emit=obj -C opt-level=3 -C panic=abort
+            -C codegen-units=1 -C target-feature=+crt-static
+            "${H3_IK_SOURCE}" -o "${H3_IK_OBJECT}"
+        DEPENDS "${H3_IK_SOURCE}" VERBATIM)
+    set_source_files_properties("${H3_IK_OBJECT}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    add_library(halo3_upper_body STATIC "${H3_IK_OBJECT}")
+    set_target_properties(halo3_upper_body PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(halo3_upper_body PUBLIC HALOMCCVR_RUST_IK=1)
+    target_link_libraries(halo3xr PRIVATE halo3_upper_body)
+    if(BUILD_TESTING)
+        add_executable(halo3_upper_body_tests tests/halo3_upper_body_tests.cpp)
+        target_link_libraries(halo3_upper_body_tests PRIVATE halo3_upper_body)
+        add_test(NAME halo3_upper_body COMMAND halo3_upper_body_tests)
+    endif()
+endif()
 target_sources(halo3xr PRIVATE src/dll/native_subtitles.cpp)
 target_sources(halo3xr PRIVATE src/dll/physical_crouch_camera.cpp)
 target_sources(halo3xr PRIVATE src/dll/native_vr_actions.cpp)

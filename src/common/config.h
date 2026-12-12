@@ -813,6 +813,7 @@ struct Config
     bool halo3_death_full_rotation = false;
     bool halo3_pickup_first_person = false;
     bool halo3_onfoot_chest = false;
+    bool halo3_linked_arms = true; // only while showing the on-foot chest
     bool halo3_carried_chest = true;
     float halo3_carried_forward_cm = 0.f;
     float halo3_carried_right_cm = 0.f;

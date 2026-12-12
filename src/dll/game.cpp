@@ -2872,6 +2872,8 @@ namespace
     void ReportHalo3PartDraw();
     bool BeginHalo3AvatarPair(const void* centerCamera, float* carriedOrigin);
     void EndHalo3AvatarPair();
+    bool SolveHalo3LinkedArm(float side,const float* target,float upper,float lower,
+                             float* shoulder,float* elbow) noexcept;
     void ObserveHalo3AvatarFp(uint16_t tag,const BoneMatrix* destination);
     bool InstallHalo3DualAim(uintptr_t base, size_t size, uint32_t generation);
     bool InstallHalo3ZoomReader(uintptr_t base, size_t size, uint32_t generation);
@@ -8570,7 +8572,13 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     }
                     float E[3];
                     g_armFailWhy="two-bone-solve";
-                    if (!IK_SolveTwoBone(S,T,solveUpper,solveLower,pole,E)) return false;
+                    // Preserve authored segment directions for skinning and the exact
+                    // controller wrist for all descendants, including the held object.
+                    float restShoulder[3]{};
+                    memcpy(restShoulder,S,sizeof(restShoulder));
+                    const bool linked=!explicitTargets && SolveHalo3LinkedArm(outSign,T,
+                        upperLen,lowerLen,shW.translation,E);
+                    if (!linked && !IK_SolveTwoBone(S,T,solveUpper,solveLower,pole,E)) return false;
                     if (probeOut)
                     {
                         for(int j=0;j<3;++j){ probeOut->S[j]=S[j]; probeOut->E[j]=E[j];
@@ -8582,7 +8590,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                         const float l=sqrtf(o[0]*o[0]+o[1]*o[1]+o[2]*o[2]);
                         if (l>1e-6f){o[0]/=l;o[1]/=l;o[2]/=l;} };
                     float restU[3],restF[3],newU[3],newF[3];
-                    unit(Er,S,restU); unit(Wr,Er,restF);
+                    unit(Er,restShoulder,restU); unit(Wr,Er,restF);
                     unit(E,S,newU);   unit(T,E,newF);
                     float Ru[9],Rf[9];
                     ShortestArcRotation(restU,newU,Ru);

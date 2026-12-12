@@ -319,8 +319,9 @@ int main() {
     pair.chestOnly=pair.headCamera=true;
     regionScope.info=body.data();
     RegionsHook(spartan.data(),body.data());
-    Check(Get<int16_t>(body.data(),0xE+2*4)==-1 && Get<int16_t>(body.data(),0xE+2*1)==1,
-        "missing names leave a headless Spartan, not an empty body");
+    for(unsigned i=0;i<8;++i)
+        Check(Get<int16_t>(body.data(),0xE+2*i)==(i>=1 && i<=3 ? int(i) : -1),
+              "identified Spartan retains only its torso, even while names load");
     RestoreRegions();
     pair.chestRegion=3;
     regionScope={}; // A new native submit starts with a fresh region scope.
@@ -330,7 +331,7 @@ int main() {
         Check(Get<int16_t>(body.data(),0xE+2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
     RestoreRegions();
     Check(body==spartanRow,"preview restores native row");
-    Check(halo3_chest::selectable.load()==0xEF,"only eight Spartan regions minus the helmet are offered");
+    Check(halo3_chest::selectable.load()==0x0E,"Spartan menu offers only torso regions");
     {
         std::array<uint8_t,0x60> mesh{};
         carriedFixture = true;
@@ -378,6 +379,19 @@ int main() {
         Check(!uploadScope.mapped && runtime.chestWrites.load()==writes,"standalone map and commit ignored");
         carriedFixture = false;
     }
+    pair.chestRegion=0;regionScope={};regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    Check(pair.chestMask==0x0E && Get<int16_t>(body.data(),0xE)==-1,"saved arms choice becomes torso only");
+    RestoreRegions();
+    pair.chestRegion=3;Put(body,0x14,int16_t(-1));
+    regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
+    Check(pair.chestMask==6 && Get<int16_t>(body.data(),0x18)==-1,"missing shared mesh never shows shoulders");
+    RestoreRegions();
+    Put(body,0x10,int16_t(-1));Put(body,0x12,int16_t(-1));
+    regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
+    Check(Get<int16_t>(body.data(),0xE)==-1 && Get<int16_t>(body.data(),0x1C)==-1,
+        "no torso mesh leaves the optional row invisible");
+    RestoreRegions();
     SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
     submitModel=spartan.data();runtime.regions=[](void*,void* info){
         ++stockRegions;Check(Get<int16_t>(info,0xE+2*4)==4,"the native routine writes the row first");};
