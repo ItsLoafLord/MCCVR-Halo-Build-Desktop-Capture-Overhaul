@@ -164,7 +164,8 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(shot_impact::TrackingDirToWorld(dir,g_gameYawRef,g_headYawRef,g_yawSign.load(),g_pitchSign.load(),world))
             hand=h3_upper::Read3(world);
     }
-    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,input.forward,lower,decoupled);
+    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,input.forward,lower,decoupled,
+        g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg);
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
         if(lower && suitHeading.valid && anchorValid) {
@@ -184,12 +185,14 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     runtime.handYaw.store(yaw(hand),std::memory_order_relaxed);
     runtime.nativeYaw.store(yaw(input.forward),std::memory_order_relaxed);
     runtime.hipsYaw.store(yaw(suitHeading.hips),std::memory_order_relaxed);
+    runtime.armorYaw.store(yaw(facing),std::memory_order_relaxed);
     static thread_local bool blocked=false;
     const h3_upper::Armor armor{g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,
         g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,uint32_t(g_config.halo3_armor_calibration)};
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
                                       g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor);
     if(!pair.alignment.active) {pair.legs={};return 6;}
+    runtime.armorShiftMm.store(int(pair.alignment.shift.z*1000.f/scale),std::memory_order_relaxed);
     blocked=pair.alignment.frontBlocked!=0;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
     runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);

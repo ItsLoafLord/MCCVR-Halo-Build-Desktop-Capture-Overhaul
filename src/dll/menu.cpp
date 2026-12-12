@@ -3593,13 +3593,21 @@ namespace
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Level the chest and shoulders under your headset. Works without camera follow.");
                 }
+                if (g_config.halo3_vr_legs || g_config.halo3_upright_torso) {
+                    changed |= vr_menu::SliderInt("Armor catch-up speed", &g_config.halo3_armor_speed, 0, 100, "%d%%");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("How quickly the chest and shoulders turn with your headset. 0 is slowest, 100 is immediate. Legs and camera stay independent.");
+                    changed |= vr_menu::SliderInt("Armor turn dead zone", &g_config.halo3_armor_deadzone_deg, 0, 20, "%d deg");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Ignore small glances. Set to 0 to let the armor fully catch up.");
+                }
                 changed |= ImGui::Checkbox("Armor calibration", &g_config.halo3_armor_calibration);
                 if (g_config.halo3_armor_calibration) {
                     changed |= vr_menu::SliderInt("Armor forward / back", &g_config.halo3_armor_forward_cm, -10, 15, "%d cm");
-                    changed |= vr_menu::SliderInt("Armor up / down", &g_config.halo3_armor_up_cm, -10, 10, "%d cm");
+                    changed |= vr_menu::SliderInt("Armor up / down", &g_config.halo3_armor_up_cm, -10, 20, "%d cm");
                     changed |= vr_menu::SliderInt("Armor tilt", &g_config.halo3_armor_tilt_deg, -20, 20, "%d deg");
                     changed |= vr_menu::SliderInt("Armor forward when looking down", &g_config.halo3_armor_down_cm, 0, 15, "%d cm");
-                    ImGui::TextWrapped("Moves the chest and shoulder sockets together. Eye clearance limits the travel.");
+                    ImGui::TextWrapped("Moves the chest and shoulders together. Above +10 cm, extra lift depends on space in front of your eyes.");
                 }
                 changed |= ImGui::Checkbox("Adaptive chest clearance (armor)", &g_config.halo3_adaptive_chest);
                 if (ImGui::IsItemHovered())

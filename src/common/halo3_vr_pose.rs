@@ -192,9 +192,11 @@ pub struct Facing {
     cosine: f32,
     sine: f32,
     valid: u32,
+    armor: V,
+    goal: V,
 }
 
-// Hold the same yaw at the vertical pole. A fresh downward view gets its
+// Hold the last yaw target at the vertical pole. A fresh downward view gets its
 // horizontal direction from the visor, never the simulated character.
 #[no_mangle]
 pub extern "C" fn mccvr_h3_facing(
@@ -206,6 +208,8 @@ pub extern "C" fn mccvr_h3_facing(
     dt: f32,
     legs: u32,
     independent: u32,
+    speed: i32,
+    deadzone: i32,
 ) -> Facing {
     let usable = gaze.flat().len() > 0.30;
     let fresh = !valid_dt(dt) || f.hips.unit().is_none();
@@ -236,11 +240,34 @@ pub extern "C" fn mccvr_h3_facing(
             .unit()
             .unwrap_or(target);
     }
+    // Track the last reliable gaze separately from the slow hip turn. Finish
+    // catching up even if we enter the vertical pole partway through a turn.
+    if fresh || usable {
+        f.goal = target;
+    }
+    if fresh {
+        f.armor = target;
+    } else {
+        let error = angle(f.armor, f.goal);
+        let zone = (deadzone.clamp(0, 20) as f32).to_radians();
+        let travel = error - error.max(-zone).min(zone);
+        if travel.abs() > 0.00001 {
+            // Exact exponential response in elapsed seconds. At 75% the
+            // time constant is 50 ms. At 100% consume the whole arc now.
+            let tau = (100 - speed.clamp(0, 100)) as f32 * 0.002;
+            let step = if tau > 0.0 {
+                travel * (1.0 - (-dt / tau).exp())
+            } else {
+                travel
+            };
+            f.armor = turn(f.armor, step).unit().unwrap_or(f.goal);
+        }
+    }
     // Only a small upper torso twist can follow the hand. The legs always
     // track the visor. Fade out by 70 degrees, re-arm inside 55 degrees.
     let mut wanted = 0.0;
     if legs != 0 && independent == 0 && controller.flat().len() > 0.2 {
-        let a = angle(if usable { target } else { f.hips }, controller.flat());
+        let a = angle(f.goal, controller.flat());
         let d = a.abs().to_degrees();
         if d >= 70.0 {
             f.rear = 1;
@@ -256,7 +283,7 @@ pub extern "C" fn mccvr_h3_facing(
     } else {
         approach(f.twist, wanted, dt / (0.10 + dt), 1.8 * dt)
     };
-    f.last = turn(f.hips, f.twist);
+    f.last = turn(f.armor, f.twist);
     f.valid = 0;
     if let Some(n) = native.flat().unit() {
         f.cosine = n.dot(f.hips);
@@ -461,6 +488,15 @@ pub extern "C" fn mccvr_h3_fit(
     let required = 0.16 * down - 0.06 * relief + if was_blocked != 0 { 0.02 } else { 0.0 };
     a.blocked = (down > if was_blocked != 0 { 0.10 } else { 0.20 } && a.front < required) as u32;
     a.hide = (a.clearance <= 0.145 || a.blocked != 0) as u32;
+    // Preserve the calibrated fit through +10 cm, including its emergency
+    // cutoff. Above that, trade horizontal room for extra vertical travel.
+    // Retract smoothly near the eye plane and retain 6 cm after IPD and tilt.
+    if a.hide == 0 && armor.enabled != 0 && armor.height > 10 {
+        let requested = (armor.height.min(20) - 10) as f32 * 0.01;
+        let lift = (requested * smooth(a.front / 0.10)).min((a.clearance - 0.06).max(0.0));
+        a.shift.z += lift * scale;
+        a.clearance -= lift;
+    }
     a.active = 1;
     a
 }
@@ -470,7 +506,7 @@ const _: () = {
     use std::mem::size_of;
     assert!(size_of::<Follow>() == 40);
     assert!(size_of::<View>() == 52);
-    assert!(size_of::<Facing>() == 44);
+    assert!(size_of::<Facing>() == 68);
     assert!(size_of::<Armor>() == 20);
     assert!(size_of::<Suit>() == 76);
     assert!(size_of::<Alignment>() == 88);

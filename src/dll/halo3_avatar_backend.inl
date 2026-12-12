@@ -20,6 +20,7 @@ struct Runtime {
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
     std::atomic<uint64_t> legPairs{0}, legRows{0}, legWrites{0}, legRefused{0}, rearPairs{0};
     std::atomic<int> visorYaw{0}, handYaw{0}, nativeYaw{0}, hipsYaw{0}, viewYaw{0};
+    std::atomic<int> armorYaw{0}, armorShiftMm{0};
     std::atomic<uint64_t> chestUploads{0}, chestWrites{0}, chestMeshes{0};
     std::atomic<uint64_t> chestAllowed{0}, chestExact{0}, chestDirect{0}, chestRejected{0};
     std::atomic<uintptr_t> chestRejectedCaller{0}, lastMapCaller{0}, lastCommitCaller{0};

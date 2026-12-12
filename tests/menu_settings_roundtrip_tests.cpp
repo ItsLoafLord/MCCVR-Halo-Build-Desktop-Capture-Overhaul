@@ -56,6 +56,9 @@ void Populate()
     // Stay inside slider limits and use whole units for whole-degree settings.
     strcpy_s(g_config.input_preset,"Round trip");
     g_config.crosshair_distance_m=34;
+    g_config.halo3_armor_up_cm=20;
+    g_config.halo3_armor_speed=88;
+    g_config.halo3_armor_deadzone_deg=0;
     g_config.draw_distance=.8f;
     g_config.reclaimer_talk_key='N';
     g_config.spectator_fps=60;

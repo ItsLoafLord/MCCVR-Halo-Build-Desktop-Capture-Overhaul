@@ -632,11 +632,13 @@ void ReportHalo3Avatar() {
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
                 LOG("Halo 3 VR body: legs=%d pairs=%llu FP rows=%llu leg palettes=%llu refused=%llu rear pairs=%llu "
-                    "yaw visor/view/hand/native/hips=%d/%d/%d/%d/%d armor=%d forward/up/tilt/down=%d/%d/%d/%d",
+                    "yaw visor/view/hand/native/hips=%d/%d/%d/%d/%d armor=%d forward/up/tilt/down=%d/%d/%d/%d "
+                    "armor yaw=%d speed=%d dead zone=%d vertical shift=%d mm",
                     int(g_config.halo3_vr_legs),r.legPairs.exchange(0),r.legRows.exchange(0),r.legWrites.exchange(0),
                     r.legRefused.exchange(0),r.rearPairs.exchange(0),r.visorYaw.load(),r.viewYaw.load(),
                     r.handYaw.load(),r.nativeYaw.load(),r.hipsYaw.load(),int(g_config.halo3_armor_calibration),
-                    g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm);
+                    g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,
+                    r.armorYaw.load(),g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,r.armorShiftMm.load());
                 LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
                     "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu adaptive=%d follow=%d smoothing=%d bob=%d trim=%d/%d cm upright=%d upright pairs=%llu "
                     "decoupled=%d look-down=%d cm ragdoll=%d cm",

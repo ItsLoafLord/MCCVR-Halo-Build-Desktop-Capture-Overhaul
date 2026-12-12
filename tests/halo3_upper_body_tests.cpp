@@ -186,7 +186,7 @@ int main() {
     SuitHeading facing{};
     const V north{0,1,0};
     Check(!Dist(facing.Step({0,0,-1},heading,0),heading),"vertical startup uses existing heading");
-    Check(!Dist(facing.Step({.99f,.1f,0},north,.014f),heading),"small glance does not turn torso");
+    Check(!Dist(facing.Step({.99f,.1f,0},north,.014f,{},{},false,false,75,10),heading),"small glance does not turn torso");
     for(int i=0;i<100;++i) facing.Step(north,heading,.014f);
     const V held=facing.last;
     Check(held.y>.98f && !Dist(facing.Step({-.01f,.02f,-1},heading,.014f),held),
@@ -222,6 +222,29 @@ int main() {
     };
     for(float hz : {60.f,72.f,90.f,120.f}) for(float sign : {-1.f,1.f}) {
         const float dt=1.f/hz;
+        SuitHeading fast{},slow{};
+        const auto goal=direction(90.f*sign);
+        for(auto* state : {&fast,&slow}) state->Step(heading,heading,0,{},heading,true,true);
+        for(int frame=0;frame<int(hz/6);++frame) {
+            // Turn and look down before the armor has caught up.
+            const V gaze=frame==0 ? goal : V{0,0,-1};
+            fast.Step(gaze,heading,dt,{},heading,true,true,75,0);
+            slow.Step(gaze,heading,dt,{},heading,true,true,0,0);
+        }
+        Check(Dist(fast.last,direction(sign*90.f*(1.f-std::exp(-1.f/.30f))))<.0001f &&
+              Dist(slow.last,goal)>.6f && !Dist(fast.hips,slow.hips),
+              "armor speed follows elapsed time through a look-down without steering legs");
+        fast.Step(goal,heading,dt,{},heading,true,true,100,0);
+        Check(Dist(fast.last,goal)<.0001f,"maximum speed catches up immediately");
+        fast.Step(direction(sign*179.f),heading,0);
+        fast.Step(direction(-sign*179.f),heading,dt,{},{},false,true,75,0);
+        Check(fast.last.x<-.999f && sign*fast.last.y>0 && sign*fast.last.y<.01745f,
+              "armor uses the short arc across the yaw seam");
+        fast.Step(heading,heading,0);
+        fast.Step(direction(sign*2.f),heading,dt,{},{},false,true,100,3);
+        Check(!Dist(fast.last,heading),"ignore small glances at maximum follow speed");
+        fast.Step(direction(sign*12.f),heading,dt,{},{},false,true,100,3);
+        Check(Dist(fast.last,direction(sign*9.f))<.0001f,"adjustable armor dead zone");
         SuitHeading face{};
         face.Step(heading,heading,0,heading,heading,true,false);
         for(int deg=1;deg<=200;++deg) {
@@ -263,6 +286,28 @@ int main() {
         const V eye{.12f*scale,0,.23f*scale};
         const Body source{{0,.24f*scale,0},{0,-.24f*scale,0},heading,{},1,0,1};
         auto b=source;
+        const V trim{.06f*scale,0,.05f*scale};
+        const auto original=FitTorso(b,eye,{},scale,.035f,-1,false,true,true,trim,Armor{1,10,-14,7,1});
+        Check(!original.hide && std::fabs(original.clearance-.16f-.05f*(7.f/27.f))<.0001f,
+              "preserve previous ten cm fit including adaptive relief");
+        for(int height : {11,15,20,25}) {
+            b=source;
+            const auto raised=FitTorso(b,eye,{},scale,.035f,-1,false,true,true,trim,Armor{1,height,-14,7,1});
+            const float lift=(height>20 ? 10 : height-10)*.01f;
+            float m[]{1,0,0,0, 0,1,0,source.left.y, 0,0,1,0};
+            Check(!raised.hide && raised.clearance>=.05999f &&
+                  std::fabs(raised.shift.z-original.shift.z-lift*scale)<.0001f &&
+                  !Dist(raised.eyeDelta,original.eyeDelta) && raised.Apply(m) &&
+                  Dist({m[3],m[7],m[11]},b.left)<1e-5f,
+                  "extended armor lift preserves sockets and eye position at the playtest tilt");
+        }
+        b=source;
+        const auto tight=FitTorso(b,eye,{},scale,.035f,0,false,true,true,trim,Armor{15,20,-14,7,1});
+        Check(!tight.hide && tight.clearance>.12f,"retract extra lift near the eye plane");
+        b=source;
+        const auto low=FitTorso(b,{0,0,-.1f*scale},{},scale,.04f,0,false,true,true,{},Armor{1,20,-14,7,1});
+        Check(low.hide,"maximum lift preserves emergency crouch cutoff");
+        b=source;
         const auto fitArmor=FitTorso(b,eye,{},scale,.035f,0,false,true,true,{},Armor{4,2,0,5,1});
         Check(!fitArmor.hide && Dist(fitArmor.shift,{.04f*scale,0,.02f*scale})<1e-5f &&
               !Dist(fitArmor.eyeDelta,{}),"independent chest trim does not move the eye");
