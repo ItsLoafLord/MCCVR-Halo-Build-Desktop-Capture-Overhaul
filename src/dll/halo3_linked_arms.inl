@@ -98,12 +98,14 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     }
     auto pose=h3_upper::mccvr_h3_body(input);
     if(!pose.valid) return 6;
-    static thread_local h3_upper::EyeFit fit{};
+    static thread_local h3_upper::HeadFollow fit{};
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
     float marker[3]{};
     const bool measured=g_baseCamValid.load(std::memory_order_acquire) &&
         Halo3HeadlessMarker(rig.unit,rig.generation,marker);
-    const auto delta=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt);
+    const auto delta=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
+        {g_config.halo3_follow_head,g_config.halo3_head_smoothing,g_config.halo3_head_bob,
+         g_config.halo3_head_forward_cm,g_config.halo3_head_up_cm});
     float radius=.035f;
     for(int eye=0;eye<2;++eye) {
         float offset[3]{},orientation[4]{};
@@ -111,7 +113,8 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             radius=(std::max)(radius,std::hypot(offset[0],offset[1],offset[2]));
     }
     static thread_local bool blocked=false;
-    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,input.dt>0.f && blocked);
+    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,input.dt>0.f && blocked,
+                                          g_config.halo3_adaptive_chest);
     blocked=pair.alignment.frontBlocked;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
     runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);

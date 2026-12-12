@@ -65,6 +65,59 @@ struct EyeFit {
     }
 };
 
+// Filter only animation relative to the game eye. Tracking and locomotion
+// already move the center camera. Do not filter either or add them twice.
+struct FollowOptions {
+    bool enabled{};
+    int smoothing=75, bob=15, forwardCm=0, upCm=0;
+};
+struct HeadFollow {
+    EyeFit calibration{};
+    float forward{},side{},up{};
+    bool live{};
+    V Step(V base,V marker,bool measured,V heading,float scale,float dt,FollowOptions opt) noexcept {
+        if(!(dt>0.f && dt<=.075f) || !(scale>=.01f && scale<=10.f)) {
+            *this={};
+            return {};
+        }
+        const V fixed=calibration.Step(base,marker,measured,heading,scale,dt);
+        if(!opt.enabled && !live) {
+            forward=calibration.forward; side=0; up=calibration.up;
+            return fixed;
+        }
+        float f=calibration.forward,s=0.f,z=calibration.up;
+        if(opt.enabled) {
+            live=true;
+            const float x=(marker.x-base.x)/scale,y=(marker.y-base.y)/scale;
+            const float dz=(marker.z-base.z)/scale;
+            if(!measured || !(x*x+y*y+dz*dz<.45f*.45f))
+                return Offset(heading,scale);
+            // Limit animated travel around the original fit. Preserve the
+            // original vertical fit at zero bob, including during crouches.
+            f+=std::clamp(x*heading.x+y*heading.y+.04f-f,-.06f,.06f);
+            s=std::clamp(y*heading.x-x*heading.y,-.035f,.035f);
+            z+=std::clamp(dz-z,-.08f,.08f)*(.01f*std::clamp(opt.bob,0,100));
+            f=std::clamp(f+.01f*opt.forwardCm,-.05f,.16f);
+            z=std::clamp(z+.01f*opt.upCm,-.10f,.10f);
+        }
+        const float tau=.003f*std::clamp(opt.smoothing,0,100);
+        const float gain=dt/(tau+dt);
+        auto advance=[&](float value,float target) {
+            const float diff=target-value;
+            if(std::fabs(diff)<.00001f) return target;
+            return value+std::clamp(diff*gain,-.24f*dt,.24f*dt);
+        };
+        forward=advance(forward,f);
+        side=advance(side,s);
+        up=advance(up,z);
+        if(!opt.enabled && forward==f && side==s && up==z) live=false;
+        return Offset(heading,scale);
+    }
+    V Offset(V h,float scale) const noexcept {
+        return {(h.x*forward-h.y*side)*scale,(h.y*forward+h.x*side)*scale,up*scale};
+    }
+};
+
 // One affine bend shared by the armor vertices and both arm anchors. The
 // waist plane stays fixed. Never move the camera to handle a physical lean.
 struct Alignment {
@@ -87,7 +140,7 @@ struct Alignment {
     }
 };
 inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
-                          float viewZ,bool wasBlocked) noexcept {
+                          float viewZ,bool wasBlocked,bool adaptive=false) noexcept {
     Alignment a{};
     if(!b.valid || !(scale>=.01f && scale<=10.f)) return a;
     a.eyeDelta=delta;
@@ -125,7 +178,21 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
     // Check the plate slightly below the sockets too. The waist-anchored
     // bend moves that point only 84% as far as the shoulder plane.
     a.frontClearance=along-(std::max)(longitudinal,.84f*longitudinal)-radius;
-    const float required=.16f*down+(wasBlocked ? .02f : 0.f);
+    // Lower the collar and draw it back progressively before hiding it.
+    // Both sockets and the skin use this same bend. The eye never moves.
+    float relief=0.f;
+    if(adaptive) {
+        const float need=std::clamp((.21f*down-a.frontClearance)/.12f,0.f,1.f);
+        relief=down*need*need*(3.f-2.f*need);
+        const float extra=.05f*relief;
+        a.shift.x-=extra*b.forward.x*scale;
+        a.shift.y-=extra*b.forward.y*scale;
+        const float drop=(std::min)(.05f*relief,(std::max)(0.f,.20f+a.shift.z/scale));
+        a.shift.z-=drop*scale;
+        a.clearance+=drop;
+        a.frontClearance=along-(std::max)(longitudinal-extra,.84f*(longitudinal-extra))-radius;
+    }
+    const float required=.16f*down-.06f*relief+(wasBlocked ? .02f : 0.f);
     a.frontBlocked=down>(wasBlocked ? .10f : .20f) && a.frontClearance<required;
     a.hide=!(a.clearance>.145f) || a.frontBlocked;
     a.active=true;

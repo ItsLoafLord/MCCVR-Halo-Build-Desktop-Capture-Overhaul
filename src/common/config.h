@@ -813,6 +813,12 @@ struct Config
     bool halo3_death_full_rotation = false;
     bool halo3_pickup_first_person = false;
     bool halo3_onfoot_chest = false;
+    bool halo3_adaptive_chest = true;
+    bool halo3_follow_head = false;
+    int halo3_head_smoothing = 75;
+    int halo3_head_bob = 15;
+    int halo3_head_forward_cm = 0;
+    int halo3_head_up_cm = 0;
     bool halo3_linked_armor_only = true;
     bool halo3_linked_arms = true; // only while showing the on-foot chest
     bool halo3_carried_chest = true;

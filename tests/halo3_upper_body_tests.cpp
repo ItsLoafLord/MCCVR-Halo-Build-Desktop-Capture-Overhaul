@@ -74,6 +74,39 @@ int main() {
     Check(!Dist(delta,fit.Step(base,{},false,heading,1,.014f)),"missing marker holds fit");
     Check(!Dist(base,fit.Step(base,marker,true,heading,1,0)),"discontinuity resets calibration");
     Check(!Dist(base,fit.Step(base,{4,2,7},true,heading,1,.014f)),"reject distant marker");
+    HeadFollow follow{};
+    FollowOptions opt{};
+    EyeFit old{};
+    for(int i=0;i<100;++i) {
+        delta=follow.Step(base,marker,true,heading,1,.014f,opt);
+        Check(Dist(delta,old.Step(base,marker,true,heading,1,.014f))==0,"off preserves fixed fit");
+    }
+    const auto fixed=delta;
+    opt.enabled=true;
+    const V moved{.15f,.03f,-.08f};
+    for(int i=0;i<200;++i) {
+        auto prev=delta;
+        delta=follow.Step(base,moved,true,heading,1,.014f,opt);
+        Check(std::fabs(delta.x-prev.x)<=.00337f && std::fabs(delta.z-prev.z)<=.00337f,
+              "live adjustment rate bounded");
+    }
+    Check(delta.x>.15f && delta.y>.029f && std::fabs(delta.z-fixed.z+.012f)<.0001f,
+          "live marker follows after calibration with reduced vertical travel");
+    Check(!Dist(delta,follow.Step(base,{},false,heading,1,.014f,opt)) &&
+          !Dist(delta,follow.Step(base,{0,0,9},true,heading,1,.014f,opt)),"invalid samples hold position");
+    opt.bob=0;
+    opt.smoothing=0;
+    opt.forwardCm=-3;
+    opt.upCm=-1;
+    for(int i=0;i<50;++i) delta=follow.Step(base,moved,true,heading,1,.014f,opt);
+    Check(std::fabs(delta.x-(fixed.x+.03f))<.0001f && std::fabs(delta.z-(fixed.z-.01f))<.0001f,
+          "zero bob and manual trim");
+    opt.enabled=false;
+    for(int i=0;i<60;++i) delta=follow.Step(base,moved,true,heading,1,.014f,opt);
+    Check(!follow.live && !Dist(delta,fixed),"switch off smoothly restores fixed calibration");
+    opt.enabled=true;
+    Check(!Dist(base,follow.Step(base,moved,true,heading,1,0,opt)) && !follow.live,
+          "new owner clears all camera history");
     for(float scale : {.33f,1.f,2.f}) {
         Body b{{0,.25f*scale,0},{0,-.25f*scale,0},heading,{},1,0,1};
         const auto rest=b;
@@ -98,6 +131,16 @@ int main() {
         Check(!downFit(0,false).hide && downFit(0,true).hide && !downFit(.03f,true).hide,
               "front guard has a stable recovery margin");
         Check(downFit(0,false,.05f).hide,"either eye can require more clearance");
+        auto adapt=[&](float along,bool previous) {
+            looking=rest;
+            return FitTorso(looking,{along*scale,0,.23f*scale},{},scale,.035f,-1.f,previous,true);
+        };
+        const auto eased=adapt(-.03f,false);
+        Check(!eased.hide && eased.shift.x<inside.shift.x && eased.shift.z<inside.shift.z &&
+              !Dist(eased.eyeDelta,{}) && Dist(looking.left,eased.Bend(rest.left))<1e-6f,
+              "adaptive collar clears the old cutoff without moving eyes or detaching arms");
+        Check(adapt(-.15f,false).hide && !adapt(-.10f,false).hide && adapt(-.10f,true).hide &&
+              !adapt(-.08f,true).hide,"retain emergency cutoff and recovery band");
         auto crouch=rest;
         const auto blocked=FitTorso(crouch,{0,0,-.1f*scale},{},scale,.04f,0,false);
         Check(blocked.hide && blocked.shift.z>=-.201f*scale,"deep crouch hides both eyes together");

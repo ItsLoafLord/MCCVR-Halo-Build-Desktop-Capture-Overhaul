@@ -1580,6 +1580,30 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_linked_arms);
             continue;
         }
+        if (!strcmp(key, "halo3_adaptive_chest")) {
+            ParseBoolSetting(key, val, g_config.halo3_adaptive_chest);
+            continue;
+        }
+        if (!strcmp(key, "halo3_follow_head")) {
+            ParseBoolSetting(key, val, g_config.halo3_follow_head);
+            continue;
+        }
+        if (!strcmp(key, "halo3_head_smoothing")) {
+            g_config.halo3_head_smoothing = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
+        if (!strcmp(key, "halo3_head_bob")) {
+            g_config.halo3_head_bob = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
+        if (!strcmp(key, "halo3_head_forward_cm")) {
+            g_config.halo3_head_forward_cm = std::clamp(atoi(val), -5, 5);
+            continue;
+        }
+        if (!strcmp(key, "halo3_head_up_cm")) {
+            g_config.halo3_head_up_cm = std::clamp(atoi(val), -5, 5);
+            continue;
+        }
         if (!strcmp(key, "halo3_linked_armor_only")) {
             ParseBoolSetting(key, val, g_config.halo3_linked_armor_only);
             continue;
@@ -3650,6 +3674,12 @@ void ConfigSave()
             g_config.halo3_death_camera, g_config.halo3_death_head_controls ? 1 : 0,
             g_config.halo3_death_full_rotation ? 1 : 0, g_config.halo3_pickup_first_person ? 1 : 0);
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
+    fprintf(f, "halo3_adaptive_chest = %d\n", int(g_config.halo3_adaptive_chest));
+    fprintf(f, "halo3_follow_head = %d\n", int(g_config.halo3_follow_head));
+    fprintf(f, "halo3_head_smoothing = %d\n", int(g_config.halo3_head_smoothing));
+    fprintf(f, "halo3_head_bob = %d\n", int(g_config.halo3_head_bob));
+    fprintf(f, "halo3_head_forward_cm = %d\n", int(g_config.halo3_head_forward_cm));
+    fprintf(f, "halo3_head_up_cm = %d\n", int(g_config.halo3_head_up_cm));
     fprintf(f, "halo3_linked_armor_only = %d\n", int(g_config.halo3_linked_armor_only));
     fprintf(f, "halo3_onfoot_chest = %d\nhalo3_carried_chest = %d\n", g_config.halo3_onfoot_chest, g_config.halo3_carried_chest);
     fprintf(f, "halo3_carried_forward_cm = %.2f\n", g_config.halo3_carried_forward_cm);
