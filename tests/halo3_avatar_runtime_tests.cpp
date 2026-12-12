@@ -290,6 +290,32 @@ int main() {
     RestoreRegions();Check(body==seatRow,"on-foot chest draw restores the player's native selections");
     submitModel=legs.data();SubmitBHook(0,fp.data(),0,0);
     Check(drawRegionCount==6,"chest preview keeps native first-person legs");
+    for(bool lifted : {false,true}) {
+        SeatReset();
+        pair.chestOnly=pair.headCamera=pair.leased=true;
+        pair.nonce=900;pair.legs.valid=1;pair.legs.pivot={1,0,0};
+        pair.legs.cosine=-1;pair.legs.sine=0;
+        carriedFixture=true;carriedX=1.25f;
+        testLifted=lifted;uploadCase=lifted ? UploadCase::Direct : UploadCase::Exact;
+        submitModel=unknown.data();SubmitBHook(0,fp.data(),0,0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"unrecognized FP stays native");
+        submitModel=legs.data();
+        for(int eye : {0,1}) {
+            g_stereoEye.store(eye);
+            SubmitBHook(0,fp.data(),0,0);
+            Check(Get<float>(submitted.data(),12)==.75f && Get<float>(submitted.data(),0)==-1.f,
+                  "identified local leg mesh uses same rotation for each eye");
+        }
+        std::array<uint8_t,0x60> legMesh{};
+        Put(legMesh,8,fp.data());
+        Put(fp,0x48,uint32_t(0xBB000005));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"different salted owner cannot rotate");
+        Put(fp,0x48,pair.seatUnit);Put(fp,4,uint32_t(0xA500000A));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"other first-person tag cannot rotate");
+        Put(fp,4,pair.legTag);g_stereoEye.store(-1);UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"never adjust legs outside an eye");
+        carriedFixture=false;
+    }
     SeatReset();pair.hideCarriedChest=pair.headCamera=true;regionScope.info=body.data();
     RegionsHook(chief.data(),body.data());
     Check(Get<int16_t>(body.data(),0x10)==-1 && Get<int16_t>(body.data(),0x12)==-1 &&

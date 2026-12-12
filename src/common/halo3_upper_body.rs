@@ -126,3 +126,5 @@ fn arm(i:ArmInput) -> Option<Arm> {
 pub extern "C" fn mccvr_h3_body(i:BodyInput) -> Body { body(i).unwrap_or_default() }
 #[no_mangle]
 pub extern "C" fn mccvr_h3_arm(i:ArmInput) -> Arm { arm(i).unwrap_or_default() }
+
+mod halo3_vr_pose;

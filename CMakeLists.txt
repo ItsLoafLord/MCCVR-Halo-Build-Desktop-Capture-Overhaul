@@ -430,7 +430,7 @@ if(HALOMCCVR_RUST_IK)
             --crate-type=lib --emit=obj -C opt-level=3 -C panic=abort
             -C codegen-units=1 -C target-feature=+crt-static
             "${H3_IK_SOURCE}" -o "${H3_IK_OBJECT}"
-        DEPENDS "${H3_IK_SOURCE}" VERBATIM)
+        DEPENDS "${H3_IK_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/common/halo3_vr_pose.rs" VERBATIM)
     set_source_files_properties("${H3_IK_OBJECT}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     add_library(halo3_upper_body STATIC "${H3_IK_OBJECT}")
     set_target_properties(halo3_upper_body PROPERTIES LINKER_LANGUAGE CXX)

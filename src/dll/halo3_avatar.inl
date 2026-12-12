@@ -631,6 +631,12 @@ void ReportHalo3Avatar() {
                     r.linkedPoses.exchange(0),requests,r.linkedRaw.exchange(0),r.linkedArms.exchange(0),
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
+                LOG("Halo 3 VR body: legs=%d pairs=%llu FP rows=%llu leg palettes=%llu refused=%llu rear pairs=%llu "
+                    "yaw visor/view/hand/native/hips=%d/%d/%d/%d/%d armor=%d forward/up/tilt/down=%d/%d/%d/%d",
+                    int(g_config.halo3_vr_legs),r.legPairs.exchange(0),r.legRows.exchange(0),r.legWrites.exchange(0),
+                    r.legRefused.exchange(0),r.rearPairs.exchange(0),r.visorYaw.load(),r.viewYaw.load(),
+                    r.handYaw.load(),r.nativeYaw.load(),r.hipsYaw.load(),int(g_config.halo3_armor_calibration),
+                    g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm);
                 LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
                     "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu adaptive=%d follow=%d smoothing=%d bob=%d trim=%d/%d cm upright=%d upright pairs=%llu "
                     "decoupled=%d look-down=%d cm ragdoll=%d cm",
@@ -640,7 +646,7 @@ void ReportHalo3Avatar() {
                     r.frontMm.load(),r.frontHidden.exchange(0),int(g_config.halo3_adaptive_chest),
                     int(g_config.halo3_follow_head && !g_config.halo3_decoupled_hmd),g_config.halo3_head_smoothing,g_config.halo3_head_bob,
                     g_config.halo3_head_forward_cm,g_config.halo3_head_up_cm,
-                    int(g_config.halo3_upright_torso),r.suitPairs.exchange(0),
+                    int(g_config.halo3_upright_torso || g_config.halo3_vr_legs),r.suitPairs.exchange(0),
                     int(g_config.halo3_decoupled_hmd),g_config.halo3_look_down_cm,g_config.halo3_ragdoll_forward_cm);
             }
 #else

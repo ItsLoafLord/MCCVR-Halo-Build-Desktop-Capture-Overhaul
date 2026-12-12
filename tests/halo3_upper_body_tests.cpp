@@ -61,7 +61,7 @@ int main() {
         a.wrist.x=std::numeric_limits<float>::infinity();
         Check(!mccvr_h3_arm(a).valid,"invalid wrist refused");
     }
-    EyeFit fit{};
+    HeadFollow fit{};
     const V base{0,0,0},marker{.06f,0,.05f},heading{1,0,0};
     V delta{};
     for(int n=0;n<90;++n) {
@@ -76,7 +76,7 @@ int main() {
     Check(!Dist(base,fit.Step(base,{4,2,7},true,heading,1,.014f)),"reject distant marker");
     HeadFollow follow{};
     FollowOptions opt{};
-    EyeFit old{};
+    HeadFollow old{};
     for(int i=0;i<100;++i) {
         delta=follow.Step(base,marker,true,heading,1,.014f,opt);
         Check(Dist(delta,old.Step(base,marker,true,heading,1,.014f))==0,"off preserves fixed fit");
@@ -213,6 +213,69 @@ int main() {
         Check(suit.Build(b,i,{},north,nullptr),"missing root permits shoulder leveling");
         i.left=i.right;
         Check(!suit.Build(b,i,{},heading,nullptr) && !suit.active,"degenerate rig leaves upright mode");
+    }
+    // Crossing either rear hemisphere can never change the hips. Test the
+    // actual correction on a world-space point, including the +/-pi seam.
+    const auto direction=[](float degrees) {
+        float radians=degrees*.01745329252f;
+        return V{std::cos(radians),std::sin(radians),0};
+    };
+    for(float hz : {60.f,72.f,90.f,120.f}) for(float sign : {-1.f,1.f}) {
+        const float dt=1.f/hz;
+        SuitHeading face{};
+        face.Step(heading,heading,0,heading,heading,true,false);
+        for(int deg=1;deg<=200;++deg) {
+            const V dir=direction(float(deg)*sign);
+            face.Step(heading,heading,dt,dir,dir,true,false);
+            Check(face.valid && !Dist(face.hips,heading),"hand sweep leaves hips facing forward");
+            Body hips{};
+            hips.pivot={10,20,0};hips.sine=face.sine;hips.cosine=face.cosine;
+            float m[]{1,0,0,10+dir.x, 0,1,0,20+dir.y, 0,0,1,.15f};
+            Check(RotatePalette(m,hips) && Dist({m[3],m[7],m[11]},{11,20,.15f})<.00001f,
+                  "leg correction cancels native turn around character origin");
+            if(deg>70) Check(face.rear==1,"rear gate stays latched past pi");
+        }
+        face.Step(heading,heading,dt,direction(60*sign),heading,true,false);
+        Check(face.rear && std::fabs(face.twist)<.001f,"no re-engagement near cutoff");
+        face.Step(heading,heading,dt,direction(45*sign),heading,true,false);
+        Check(!face.rear && face.twist*sign>0,"re-engage inside forward cone");
+        face.Step(heading,heading,dt,direction(45*sign),heading,true,true);
+        Check(!face.twist && !Dist(face.last,heading),"decoupled torso ignores hand");
+        face.Step(direction(19),heading,dt,{},heading,true,true);
+        Check(!Dist(face.hips,heading),"brief glance inside dead zone");
+        face.Step(north,heading,dt,{},heading,true,true);
+        Check(face.hips.y>0 && face.hips.y<.11f,"bounded turn response");
+        auto before=face.hips;
+        face.Step({0,0,-1},heading,dt,{},north,true,true);
+        Check(!Dist(before,face.hips),"vertical gaze does not take native heading");
+        face.Step({0,0,-1},north,0,{},heading,true,true);
+        Check(!Dist(north,face.hips),"fresh vertical gaze uses visor direction");
+        face.Step(north,north,dt,{},V{},true,true);
+        Check(!face.valid,"missing native direction cannot reuse a leg correction");
+    }
+    for(float scale : {.33f,1.f,2.f}) {
+        ViewTrim tracked{};
+        const V relative{0,.07f*scale,1.6f*scale};
+        auto first=tracked.Base(heading,true,0,relative,scale);
+        Check(Dist(first,{0,.07f*scale,0})<1e-6f,"anchor preserves height and ignores fit");
+        Check(Dist(first,tracked.Base(north,true,.014f,relative,scale))<1e-6f,"native heading cannot steer anchor");
+        Check(!Dist(tracked.Base(heading,true,0,{5,0,0},scale),{}),"reject distant anchor on reset");
+        const V eye{.12f*scale,0,.23f*scale};
+        const Body source{{0,.24f*scale,0},{0,-.24f*scale,0},heading,{},1,0,1};
+        auto b=source;
+        const auto fitArmor=FitTorso(b,eye,{},scale,.035f,0,false,true,true,{},Armor{4,2,0,5,1});
+        Check(!fitArmor.hide && Dist(fitArmor.shift,{.04f*scale,0,.02f*scale})<1e-5f &&
+              !Dist(fitArmor.eyeDelta,{}),"independent chest trim does not move the eye");
+        for(int tilt : {-20,0,20}) for(int pitch=0;pitch<=90;++pitch) {
+            b=source;
+            const auto cal=FitTorso(b,eye,{},scale,.035f,-std::sin(.01745329252f*pitch),false,
+                                    true,true,{},Armor{15,10,tilt,15,1});
+            float m[]{1,0,0,0, 0,1,0,source.left.y, 0,0,1,0};
+            Check(cal.active && !cal.hide && cal.clearance>.145f && cal.frontClearance>0 &&
+                  cal.Apply(m) && Dist({m[3],m[7],m[11]},b.left)<1e-5f &&
+                  std::fabs(Dist({m[0],m[4],m[8]},{} )-1.f)<1e-5f,
+                  "bounded armor travel and shoulder alignment through downward pitch");
+        }
     }
     History h{4,5,6,7,8,10000000,{},{},{}};
     Check(h.Interval(4,5,6,8,8,24000000)>0,"consecutive frame");

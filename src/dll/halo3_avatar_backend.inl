@@ -18,6 +18,8 @@ struct Runtime {
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
+    std::atomic<uint64_t> legPairs{0}, legRows{0}, legWrites{0}, legRefused{0}, rearPairs{0};
+    std::atomic<int> visorYaw{0}, handYaw{0}, nativeYaw{0}, hipsYaw{0}, viewYaw{0};
     std::atomic<uint64_t> chestUploads{0}, chestWrites{0}, chestMeshes{0};
     std::atomic<uint64_t> chestAllowed{0}, chestExact{0}, chestDirect{0}, chestRejected{0};
     std::atomic<uintptr_t> chestRejectedCaller{0}, lastMapCaller{0}, lastCommitCaller{0};
@@ -78,7 +80,10 @@ struct Pair {
     uint32_t chestTag{};
     uint16_t chestMask{};
     bool linkRequested=false;
-    h3_upper::Body upperBody{};
+    h3_upper::Body upperBody{},legs{};
+    uint32_t legTag=UINT32_MAX;
+    unsigned legRegions{};
+    bool legConflict=false;
     h3_upper::Alignment alignment{};
     h3_upper::SuitPose suit{};
     bool armorOnly=false;
@@ -121,7 +126,7 @@ void AdoptReceipt(const FpReceipt& receipt) {
 struct UploadScope {Candidate* candidate{};unsigned first{},count{};void* mapped{};uint32_t bytes{};
     uint32_t object=UINT32_MAX, model{}, meshRegion{};
     uint64_t nonce{};
-    bool ambiguous=false;
+    bool ambiguous=false,legs=false;
 };
 thread_local UploadScope uploadScope;
 bool BeginPairState() noexcept {
@@ -199,13 +204,63 @@ void SelectCarriedMesh(void* mesh) noexcept {
         uint32_t owner{}, flags{};
         std::memcpy(&owner,row+0x48,4);
         std::memcpy(&flags,row+0x58,4);
-        if ((flags & 0x10) || owner == UINT32_MAX || (owner!=pair.seatUnit && owner!=pair.carriedWeapon)) return;
+        // The exact first-person model must have been identified in this pair.
+        // Other FP rows (including those sharing the owner) stay native.
+        if (flags & 0x10) {
+            if(!pair.chestOnly || !pair.legs.valid || !LocalHeadEye() || owner!=pair.seatUnit ||
+               pair.legConflict || pair.legTag==UINT32_MAX) return;
+            uint32_t tag{},regions{},meshRegion{};
+            std::memcpy(&tag,row+4,4);
+            std::memcpy(&regions,row,4);
+            std::memcpy(&meshRegion,m+0x1A,4);
+            const unsigned region=meshRegion>>16;
+            if(tag!=pair.legTag || regions!=pair.legRegions || region>=regions ||
+               uint16_t(meshRegion)==UINT16_MAX) return;
+            int16_t permutation=-1;
+            std::memcpy(&permutation,row+0xE+2*region,2);
+            if(permutation<0) return;
+            uploadScope.model=tag;
+            uploadScope.meshRegion=meshRegion;
+            uploadScope.object=owner;
+            uploadScope.legs=true;
+            return;
+        }
+        if (owner == UINT32_MAX || (owner!=pair.seatUnit && owner!=pair.carriedWeapon)) return;
         if (pair.chestOnly && (owner != pair.seatUnit || !pair.chestModelValid ||
             std::memcmp(row + 4, &pair.chestTag, sizeof(pair.chestTag)) != 0)) return;
         std::memcpy(&uploadScope.model,row+4,4);
         std::memcpy(&uploadScope.meshRegion,m+0x1A,4);
         uploadScope.object=owner;
     } __except(EXCEPTION_EXECUTE_HANDLER) { uploadScope.object=UINT32_MAX; }
+}
+// Only the private, mapped FP skin for this eye. Never write the source
+// skeleton, shared skin cache, controller pose, or simulation orientation.
+void RotateLegUpload() noexcept {
+    const auto& u=uploadScope;
+    if(!LocalHeadEye() || pair.legConflict || u.model!=pair.legTag || !pair.legs.valid ||
+       u.object!=pair.seatUnit || !u.mapped || !u.bytes || u.bytes%sizeof(halo3_avatar::GpuMatrix) ||
+       u.bytes>51*sizeof(halo3_avatar::GpuMatrix)) return;
+    halo3_avatar::GpuPose original,corrected;
+    volatile bool writing=false;
+    __try {
+        std::memcpy(original.data(),u.mapped,u.bytes);
+        std::memcpy(corrected.data(),original.data(),u.bytes);
+        for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i) {
+            if(!h3_upper::RotatePalette(corrected[i].data(),pair.legs)) {
+                runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
+                return;
+            }
+        }
+        writing=true;
+        std::memcpy(u.mapped,corrected.data(),u.bytes);
+        runtime.legWrites.fetch_add(1,std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        if(writing) {
+            __try {std::memcpy(u.mapped,original.data(),u.bytes);}
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
+    }
 }
 // Chest-only draws need a translation of the current pose, with no carried-item history.
 void OffsetChestUpload() noexcept {
@@ -507,7 +562,22 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         if(object!=pair.seatUnit)return;
         std::memcpy(&checksum,tag+8,4);std::memcpy(&count,tag+0x30,4);std::memcpy(&extra,tag+0xB0,4);
         if(flags&0x10) {
-            if(pair.chestOnly) return; // keep native FP arms, weapon and legs
+            if(pair.chestOnly) {
+                // H3EK Chief fp_body carries only the lower body. Never infer
+                // identity from node count or from the world model alone.
+                if(pair.legs.valid && !extra && checksum==353376263u && count==51 && LocalHeadEye()) {
+                    uint32_t id{},regions{};
+                    std::memcpy(&id,bytes+4,4);
+                    std::memcpy(&regions,bytes,4);
+                    if(id==UINT32_MAX || !regions || regions>halo3_avatar::RegionCapacity) return;
+                    if(pair.legTag!=UINT32_MAX && (id!=pair.legTag || regions!=pair.legRegions))
+                        pair.legConflict=true;
+                    pair.legTag=id;
+                    pair.legRegions=regions;
+                    runtime.legRows.fetch_add(1,std::memory_order_relaxed);
+                }
+                return;
+            }
             if(seatMemory.drawn&&seatMemory.unit==pair.seatUnit&&seatMemory.generation==pair.seatGeneration&&
                halo3_avatar::IsFpBodyPalette(checksum,count)&&Hide(info))
                 runtime.seatLegs.fetch_add(1,std::memory_order_relaxed);
@@ -660,7 +730,7 @@ void __fastcall UploadHook(void* mesh,uint8_t flags) {
         else if(PairCurrent())(void)SafeSelect(mesh,uploadScope);
         if (uploadScope.object!=UINT32_MAX || uploadScope.candidate) {
             uploadScope.nonce=pair.nonce;
-            if (pair.chestOnly) runtime.chestMeshes.fetch_add(1,std::memory_order_relaxed);
+            if (pair.chestOnly && !uploadScope.legs) runtime.chestMeshes.fetch_add(1,std::memory_order_relaxed);
         }
         runtime.upload(mesh,flags);
     } __finally {uploadScope=previous;runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
@@ -677,6 +747,8 @@ bool DirectPalette() noexcept {
     if (!LocalHeadEye() || u.model==UINT32_MAX || uint16_t(u.meshRegion)==UINT16_MAX) return false;
     if (!pair.chestOnly)
         return pair.carriedWeapon!=UINT32_MAX && (u.object==pair.seatUnit || u.object==pair.carriedWeapon);
+    if(u.legs) return pair.legs.valid && !pair.legConflict && u.object==pair.seatUnit &&
+        u.model==pair.legTag && (u.meshRegion>>16)<pair.legRegions;
     const unsigned region=u.meshRegion>>16;
     return u.object==pair.seatUnit && pair.chestModelValid && u.model==pair.chestTag &&
         region<halo3_avatar::RegionCapacity && (pair.chestMask & (1u<<region));
@@ -689,7 +761,7 @@ void* __fastcall MapHook(int32_t slot,uint32_t bytes,uint32_t* output) {
         if(slot==0 && (u.candidate || u.object!=UINT32_MAX)) {
             const uintptr_t caller=HALOMCCVR_GAME_RETURN_ADDRESS();
             const bool direct=HALOMCCVR_GAME_CALLER_UNKNOWN(caller) && DirectPalette();
-            if(pair.chestOnly) runtime.lastMapCaller.store(caller,std::memory_order_relaxed);
+            if(pair.chestOnly && !u.legs) runtime.lastMapCaller.store(caller,std::memory_order_relaxed);
             // A second map before a commit makes ownership ambiguous.
             if(u.mapped) u.ambiguous=true;
             u.mapped=nullptr;
@@ -697,7 +769,7 @@ void* __fastcall MapHook(int32_t slot,uint32_t bytes,uint32_t* output) {
                bytes%sizeof(halo3_avatar::GpuMatrix)==0 && (caller==runtime.base+0x2B5512 || direct) &&
                (u.candidate ? PairCurrent() && bytes==u.count*0x30 : CarriedUpload())) {
                 u.mapped=result;u.bytes=bytes;
-                if(pair.chestOnly) {
+                if(pair.chestOnly && !u.legs) {
                     runtime.chestMaps.fetch_add(1,std::memory_order_relaxed);
                     if(direct) runtime.chestDirectMaps.fetch_add(1,std::memory_order_relaxed);
                 }
@@ -733,10 +805,11 @@ void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
         if(slot==0 && u.mapped) {
             const uintptr_t caller=HALOMCCVR_GAME_RETURN_ADDRESS();
             const bool direct=HALOMCCVR_GAME_CALLER_UNKNOWN(caller) && DirectPalette();
-            if(pair.chestOnly) runtime.lastCommitCaller.store(caller,std::memory_order_relaxed);
+            if(pair.chestOnly && !u.legs) runtime.lastCommitCaller.store(caller,std::memory_order_relaxed);
             if(baseRegister==12 && u.nonce==pair.nonce && (caller==runtime.base+0x2B5538 || direct)) {
                 if(u.object!=UINT32_MAX && CarriedUpload()) {
-                    if(pair.chestOnly) {
+                    if(u.legs) RotateLegUpload();
+                    else if(pair.chestOnly) {
                         if(direct) runtime.chestDirectCommits.fetch_add(1,std::memory_order_relaxed);
                         OffsetChestUpload();
                     } else FilterCarriedUpload();

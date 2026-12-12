@@ -93,7 +93,9 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     if(!camera || !g_fpStereoSolveScope.armed || !t.headValid || !t.serial ||
        !t.referenceEpoch || t.timeNs<=0 || t.locomotionBlocked) return 3;
     h3_upper::BodyInput input{};
-    const bool upright=g_config.halo3_upright_torso;
+    const bool lower=g_config.halo3_vr_legs;
+    const bool upright=g_config.halo3_upright_torso || lower;
+    h3_upper::V origin{};
     h3_upper::V root{},gaze{},cameraUp{};
     bool haveRoot=false;
     float viewZ=0.f;
@@ -102,6 +104,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
         if(!ReadShoulderPair(rig,biped,input,upright ? &root : nullptr,haveRoot)) return 5;
+        std::memcpy(&origin,biped+kHalo3ObjectPositionOffset,sizeof(origin));
         std::memcpy(&input.eye,camera,sizeof(input.eye));
         // Same center forward vector as the stereo render loop, before IPD.
         std::memcpy(&gaze,static_cast<const uint8_t*>(camera)+0x0C,sizeof(gaze));
@@ -120,15 +123,18 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     auto pose=h3_upper::mccvr_h3_body(input);
     if(!pose.valid) return 6;
     static thread_local h3_upper::HeadFollow fit{};
+    const bool baseValid=g_baseCamValid.load(std::memory_order_acquire);
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
     float marker[3]{};
-    const bool measured=g_baseCamValid.load(std::memory_order_acquire) &&
+    const bool measured=baseValid &&
         Halo3HeadlessMarker(rig.unit,rig.generation,marker);
     const bool decoupled=g_config.halo3_decoupled_hmd;
     const auto fitted=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
         {g_config.halo3_follow_head && !decoupled,g_config.halo3_head_smoothing,g_config.halo3_head_bob});
     static thread_local h3_upper::ViewTrim viewTrim{};
-    const auto delta=viewTrim.Base(fitted,decoupled,input.dt);
+    const auto relative=h3_upper::SuitPose::Sub(origin,base);
+    const bool anchorValid=baseValid && std::isfinite(relative.z) && std::hypot(relative.x,relative.y)<.40f*scale;
+    const auto delta=viewTrim.Base(fitted,decoupled,input.dt,anchorValid ? relative : h3_upper::V{},scale);
     const auto trim=viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
                                   g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     float radius=.035f;
@@ -141,20 +147,50 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     // Only the local render palette and arm anchors consume suit heading.
     const auto nativeHeading=pose.forward;
     static thread_local h3_upper::SuitHeading suitHeading{};
-    static thread_local bool wasUpright=false;
-    const bool continuous=input.dt>0.f && upright==wasUpright;
+    static thread_local bool wasUpright=false,wasLower=false;
+    const bool continuous=input.dt>0.f && upright==wasUpright && lower==wasLower;
     if(!continuous) {
         suitHeading={};
         pair.previousBend[0]=pair.previousBend[1]={};
     }
     wasUpright=upright;
-    if(upright && pair.suit.Build(pose,input,delta,suitHeading.Step(gaze,nativeHeading,input.dt),
-                                  haveRoot ? &root : nullptr))
+    wasLower=lower;
+    h3_upper::V hand{};
+    if(lower && t.primaryAimValid) {
+        const auto* q=t.primaryAimOrientation;
+        const float dir[]{-2.f*(q[3]*q[1]+q[0]*q[2]), 2.f*(q[3]*q[0]-q[1]*q[2]),
+                          2.f*(q[0]*q[0]+q[1]*q[1])-1.f};
+        float world[3]{};
+        if(shot_impact::TrackingDirToWorld(dir,g_gameYawRef,g_headYawRef,g_yawSign.load(),g_pitchSign.load(),world))
+            hand=h3_upper::Read3(world);
+    }
+    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,input.forward,lower,decoupled);
+    if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
+        if(lower && suitHeading.valid && anchorValid) {
+            pair.legs.pivot=origin;
+            pair.legs.cosine=suitHeading.cosine;
+            pair.legs.sine=suitHeading.sine;
+            pair.legs.valid=1;
+            runtime.legPairs.fetch_add(1,std::memory_order_relaxed);
+        } else if(lower) runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
+    } else if(lower) runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
+    if(suitHeading.rear) runtime.rearPairs.fetch_add(1,std::memory_order_relaxed);
+    const auto yaw=[](h3_upper::V dir) {
+        return std::hypot(dir.x,dir.y)>.2f ? int(std::atan2(dir.y,dir.x)*57.29578f) : 999;
+    };
+    runtime.visorYaw.store(yaw(viewTrim.heading),std::memory_order_relaxed);
+    runtime.viewYaw.store(yaw(gaze),std::memory_order_relaxed);
+    runtime.handYaw.store(yaw(hand),std::memory_order_relaxed);
+    runtime.nativeYaw.store(yaw(input.forward),std::memory_order_relaxed);
+    runtime.hipsYaw.store(yaw(suitHeading.hips),std::memory_order_relaxed);
     static thread_local bool blocked=false;
+    const h3_upper::Armor armor{g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,
+        g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,uint32_t(g_config.halo3_armor_calibration)};
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
-                                      g_config.halo3_adaptive_chest,pair.suit.active,trim);
-    blocked=pair.alignment.frontBlocked;
+                                      g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor);
+    if(!pair.alignment.active) {pair.legs={};return 6;}
+    blocked=pair.alignment.frontBlocked!=0;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
     runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);
     if(pair.alignment.hide) runtime.linkedHidden.fetch_add(1,std::memory_order_relaxed);

@@ -3582,11 +3582,25 @@ namespace
         if (g_config.halo3_onfoot_chest) {
             changed |= ImGui::Checkbox("Link arms to chest (Halo 3)", &g_config.halo3_linked_arms);
             if (g_config.halo3_linked_arms) {
-                ImGui::TextWrapped("Aligns your view to the multiplayer Spartan's head and fits the chest to your tracked arms. "
-                    "Disable to restore manual chest settings.");
-                changed |= ImGui::Checkbox("Upright VR torso (local only)", &g_config.halo3_upright_torso);
+                ImGui::TextWrapped("Local multiplayer Spartan pose. Turn off linking to use the original chest controls.");
+                changed |= ImGui::Checkbox("VR body orientation (experimental)", &g_config.halo3_vr_legs);
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Level the chest and shoulders under your headset. Keeps normal game aim and animations. Works without camera follow.");
+                    ImGui::SetTooltip("Turn the legs with your headset. Reaching behind you releases torso twist until your hand returns.");
+                if (g_config.halo3_vr_legs)
+                    ImGui::TextDisabled("Includes upright torso. Decoupled HMD also removes hand twist.");
+                else {
+                    changed |= ImGui::Checkbox("Upright VR torso (local only)", &g_config.halo3_upright_torso);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Level the chest and shoulders under your headset. Works without camera follow.");
+                }
+                changed |= ImGui::Checkbox("Armor calibration", &g_config.halo3_armor_calibration);
+                if (g_config.halo3_armor_calibration) {
+                    changed |= vr_menu::SliderInt("Armor forward / back", &g_config.halo3_armor_forward_cm, -10, 15, "%d cm");
+                    changed |= vr_menu::SliderInt("Armor up / down", &g_config.halo3_armor_up_cm, -10, 10, "%d cm");
+                    changed |= vr_menu::SliderInt("Armor tilt", &g_config.halo3_armor_tilt_deg, -20, 20, "%d deg");
+                    changed |= vr_menu::SliderInt("Armor forward when looking down", &g_config.halo3_armor_down_cm, 0, 15, "%d cm");
+                    ImGui::TextWrapped("Moves the chest and shoulder sockets together. Eye clearance limits the travel.");
+                }
                 changed |= ImGui::Checkbox("Adaptive chest clearance (armor)", &g_config.halo3_adaptive_chest);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Ease the armor down and back when looking down. Disable to restore the earlier cutoff.");
