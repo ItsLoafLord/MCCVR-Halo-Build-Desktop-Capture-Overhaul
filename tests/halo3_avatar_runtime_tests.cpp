@@ -387,6 +387,29 @@ int main() {
     regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
     Check(pair.chestMask==6 && Get<int16_t>(body.data(),0x18)==-1,"missing shared mesh never shows shoulders");
     RestoreRegions();
+    pair.linkRequested=pair.armorOnly=true;
+    pair.chestRegion=-1;
+    pair.upperBody.valid=1;
+    Put(body,4,uint32_t(0x12340008));
+    regionScope={};regionScope.info=body.data();pair.linkedTag=0x12340008;
+    RegionsHook(spartan.data(),body.data());
+    Check(pair.chestMask==4 && Get<int16_t>(body.data(),0x10)==-1 && Get<int16_t>(body.data(),0x12)==2,
+          "linked armor removes shared body and keeps chest");
+    RestoreRegions();
+    pair.linkedTag++;
+    regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
+    Check(Get<int16_t>(body.data(),0x12)==-1,"a different live model suppresses stale armor");
+    RestoreRegions();
+    pair.linkedTag--;
+    pair.alignment.hide=true;
+    regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
+    for(unsigned i=0;i<8;++i)
+        Check(Get<int16_t>(body.data(),0xE+i*2)==-1,"collar guard suppresses all local world regions");
+    RestoreRegions();
+    Check(Get<int16_t>(body.data(),0x12)==2,"collar guard restores the native row");
+    Put(body,4,Get<uint32_t>(spartanRow.data(),4));
+    pair.linkRequested=pair.armorOnly=pair.alignment.hide=false;
+    pair.upperBody={};
     Put(body,0x10,int16_t(-1));Put(body,0x12,int16_t(-1));
     regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
     Check(Get<int16_t>(body.data(),0xE)==-1 && Get<int16_t>(body.data(),0x1C)==-1,

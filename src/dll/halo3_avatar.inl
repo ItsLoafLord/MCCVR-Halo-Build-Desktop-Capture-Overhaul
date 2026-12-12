@@ -267,10 +267,18 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 if(linked && g_config.arm_ik && !g_config.floating_hands) {
                     const auto start=Sight_NowUs();
                     pair.linkRequested=true;
+                    pair.armorOnly=g_config.halo3_linked_armor_only;
                     const unsigned why=BeginUpperBody(biped,centerCamera,x,y,scale);
                     runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
                     runtime.linkedRequested.fetch_add(1,std::memory_order_relaxed);
-                    if(!why) runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
+                    if(!why) {
+                        runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
+                        float delta[3]{};
+                        h3_upper::Write3(delta,pair.alignment.eyeDelta);
+                        std::memcpy(carriedOrigin,centerCamera,3*sizeof(float));
+                        for(int i=0;i<3;++i) carriedOrigin[i]+=delta[i];
+                        return true;
+                    }
                     else runtime.linkedReason.store(why,std::memory_order_relaxed);
                 }
 #endif
@@ -354,6 +362,14 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
 }
 void End() noexcept {EndPairState();}
 }
+bool Halo3LinkedOrigin(float* delta,bool support) noexcept {
+    using namespace halo3_avatar_native;
+    if(!pair.upperBody.valid || !pair.chestOnly || !SeatBodyCurrent() || !LocalHeadEye() ||
+       (pair.chestModelValid && pair.linkedTag!=pair.chestTag)) return false;
+    h3_upper::Write3(delta,pair.alignment.eyeDelta);
+    if(support) runtime.linkedSupport.fetch_add(1,std::memory_order_relaxed);
+    return true;
+}
 bool SolveHalo3LinkedArm(float side,const float* target,float upper,float lower,
                          float* shoulder,float* elbow) noexcept {
 #if HALOMCCVR_RUST_IK
@@ -368,6 +384,11 @@ bool SolveHalo3LinkedArm(float side,const float* target,float upper,float lower,
     const auto result=h3_upper::mccvr_h3_arm(input);
     runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
     if(result.valid) {
+        const auto& s=result.shoulder;
+        const auto& a=input.anchor;
+        const auto gap=uint32_t(std::round(std::hypot(s.x-a.x,s.y-a.y,s.z-a.z)*1000.f/pair.upperScale));
+        auto peak=runtime.shoulderMaxMm.load(std::memory_order_relaxed);
+        if(gap>peak) runtime.shoulderMaxMm.store(gap,std::memory_order_relaxed);
         h3_upper::Write3(shoulder,result.shoulder);
         h3_upper::Write3(elbow,result.elbow);
         // Both eyes read the same previousBend. Only the next pair sees this result.
@@ -605,6 +626,11 @@ void ReportHalo3Avatar() {
                     r.linkedPoses.exchange(0),requests,r.linkedRaw.exchange(0),r.linkedArms.exchange(0),
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
+                LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
+                    "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d",
+                    r.linkedMarkers.exchange(0),r.headForwardMm.load(),r.headUpMm.load(),
+                    r.eyeForwardMm.load(),r.eyeUpMm.load(),r.clearanceMm.load(),r.linkedHidden.exchange(0),
+                    r.shoulderMaxMm.exchange(0),r.linkedSupport.exchange(0),int(g_config.halo3_linked_armor_only));
             }
 #else
             if(chestPairs && g_config.halo3_linked_arms) LOG("Halo 3 linked arms: Rust unavailable, using C++ arms");

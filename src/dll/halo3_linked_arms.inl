@@ -92,8 +92,34 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         for(unsigned side=0;side<2;++side)
             if(upperHistory.solved[side]) pair.previousBend[side]=upperHistory.bend[side];
     }
-    const auto pose=h3_upper::mccvr_h3_body(input);
+    auto pose=h3_upper::mccvr_h3_body(input);
     if(!pose.valid) return 6;
+    static thread_local h3_upper::EyeFit fit{};
+    const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
+    float marker[3]{};
+    const bool measured=g_baseCamValid.load(std::memory_order_acquire) &&
+        Halo3HeadlessMarker(rig.unit,rig.generation,marker);
+    const auto delta=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt);
+    float radius=.035f;
+    for(int eye=0;eye<2;++eye) {
+        float offset[3]{},orientation[4]{};
+        if(VR_GetEyeViewOffset(eye,offset,orientation))
+            radius=(std::max)(radius,std::hypot(offset[0],offset[1],offset[2]));
+    }
+    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius);
+    if(pair.alignment.hide) runtime.linkedHidden.fetch_add(1,std::memory_order_relaxed);
+    if(measured) {
+        const float along=((marker[0]-base.x)*pose.forward.x+(marker[1]-base.y)*pose.forward.y)/scale;
+        const float height=(marker[2]-base.z)/scale;
+        if(std::fabs(along)<1.f && std::fabs(height)<1.f) {
+            runtime.headForwardMm.store(int(along*1000.f),std::memory_order_relaxed);
+            runtime.headUpMm.store(int(height*1000.f),std::memory_order_relaxed);
+            runtime.linkedMarkers.fetch_add(1,std::memory_order_relaxed);
+        }
+    }
+    runtime.eyeForwardMm.store(int(fit.forward*1000.f),std::memory_order_relaxed);
+    runtime.eyeUpMm.store(int(fit.up*1000.f),std::memory_order_relaxed);
+    runtime.clearanceMm.store(int(pair.alignment.clearance*1000.f),std::memory_order_relaxed);
     pair.upperBody=pose;
     pair.upperDt=input.dt;
     pair.upperScale=scale;

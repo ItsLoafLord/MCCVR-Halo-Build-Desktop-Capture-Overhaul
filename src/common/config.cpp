@@ -1580,6 +1580,10 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_linked_arms);
             continue;
         }
+        if (!strcmp(key, "halo3_linked_armor_only")) {
+            ParseBoolSetting(key, val, g_config.halo3_linked_armor_only);
+            continue;
+        }
         if (!strcmp(key, "halo3_onfoot_chest")) {
             ParseBoolSetting(key, val, g_config.halo3_onfoot_chest);
             continue;
@@ -3646,6 +3650,7 @@ void ConfigSave()
             g_config.halo3_death_camera, g_config.halo3_death_head_controls ? 1 : 0,
             g_config.halo3_death_full_rotation ? 1 : 0, g_config.halo3_pickup_first_person ? 1 : 0);
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
+    fprintf(f, "halo3_linked_armor_only = %d\n", int(g_config.halo3_linked_armor_only));
     fprintf(f, "halo3_onfoot_chest = %d\nhalo3_carried_chest = %d\n", g_config.halo3_onfoot_chest, g_config.halo3_carried_chest);
     fprintf(f, "halo3_carried_forward_cm = %.2f\n", g_config.halo3_carried_forward_cm);
     fprintf(f, "halo3_carried_right_cm = %.2f\n", g_config.halo3_carried_right_cm);

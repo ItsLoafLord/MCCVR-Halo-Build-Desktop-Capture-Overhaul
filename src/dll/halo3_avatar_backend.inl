@@ -30,6 +30,9 @@ struct Runtime {
     std::atomic<uint64_t> linkedRequested{0}, linkedPoses{0}, linkedArms{0}, linkedFallbacks{0};
     std::atomic<uint64_t> linkedTimeUs{0}, linkedRaw{0}, linkedWrites{0};
     std::atomic<uint32_t> linkedReason{0};
+    std::atomic<uint64_t> linkedHidden{0},linkedMarkers{0},linkedSupport{0};
+    std::atomic<int> headForwardMm{0},headUpMm{0},eyeForwardMm{0},eyeUpMm{0},clearanceMm{0};
+    std::atomic<uint32_t> shoulderMaxMm{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
@@ -74,6 +77,8 @@ struct Pair {
     uint16_t chestMask{};
     bool linkRequested=false;
     h3_upper::Body upperBody{};
+    h3_upper::Alignment alignment{};
+    bool armorOnly=false;
     uint32_t linkedTag=UINT32_MAX;
     float upperScale{},upperDt{};
     h3_upper::V previousBend[2]{};
@@ -211,7 +216,7 @@ void OffsetChestUpload() noexcept {
     targetCount.fetch_add(1, std::memory_order_relaxed);
     // Do not read mapped write-combined memory for an unshifted chest.
     const bool rotate=pair.upperBody.valid && pair.linkedTag==u.model &&
-        u.object==pair.seatUnit && std::fabs(pair.upperBody.sine)>0.0001f;
+        u.object==pair.seatUnit && (pair.alignment.active || std::fabs(pair.upperBody.sine)>0.0001f);
     if (!rotate && pair.carriedOffset[0]==0.f && pair.carriedOffset[1]==0.f) return;
     halo3_avatar::GpuPose original;
     volatile bool saved = false;
@@ -222,7 +227,8 @@ void OffsetChestUpload() noexcept {
             halo3_avatar::GpuPose corrected;
             std::memcpy(corrected.data(),original.data(),u.bytes);
             for (size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone)
-                if(!h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) return;
+                if(!h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody) ||
+                   !pair.alignment.Apply(corrected[bone].data())) return;
             std::memcpy(u.mapped,corrected.data(),u.bytes);
             runtime.linkedWrites.fetch_add(1,std::memory_order_relaxed);
             return;
@@ -538,6 +544,17 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                         if (!(selected & visible)) selected=spartan ? selectable : chest;
                         hidden |= uint16_t(~selected);
                     }
+                    if(spartan && pair.linkRequested) {
+                        // StageRegionChange has not populated regionScope.tag yet.
+                        uint32_t liveTag{};
+                        std::memcpy(&liveTag,bytes+4,sizeof(liveTag));
+                        // Exclude the shared body mesh in armor-only mode. Never
+                        // fall back to the undersuit if no armor is equipped.
+                        if(pair.armorOnly) selected &= uint16_t(0x000C);
+                        if(!pair.upperBody.valid || pair.linkedTag!=liveTag ||
+                           pair.alignment.hide) selected=0;
+                        hidden |= uint16_t(~selected);
+                    }
                     runtime.chestSelected.store(selected, std::memory_order_relaxed);
                     retained=uint16_t(visible & ~hidden);
                     runtime.chestVisible.store(retained, std::memory_order_relaxed);
@@ -545,18 +562,21 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                 } else hidden |= chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
-            else if (pair.chestOnly && retained) {
-                const int eye=g_stereoEye.load(std::memory_order_relaxed);
-                if(eye==0) runtime.chestLeft.fetch_add(1,std::memory_order_relaxed);
-                if(eye==1) runtime.chestRight.fetch_add(1,std::memory_order_relaxed);
-                pair.chestMask = retained;
-                pair.chestTag = regionScope.tag;
+            else if (pair.chestOnly) {
 #if HALOMCCVR_RUST_IK
-                if (pair.linkRequested && checksum==0x1708080Eu && regions==8 && shoulderRig.nonce!=pair.nonce)
+                // Keep identifying the rig even while the collar is suppressed.
+                if(pair.linkRequested && checksum==0x1708080Eu && regions==8 && shoulderRig.nonce!=pair.nonce)
                     RememberShoulderRig(tag,regionScope.tag);
 #endif
-                pair.chestModelValid = true;
-                runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
+                if(retained) {
+                    const int eye=g_stereoEye.load(std::memory_order_relaxed);
+                    if(eye==0) runtime.chestLeft.fetch_add(1,std::memory_order_relaxed);
+                    if(eye==1) runtime.chestRight.fetch_add(1,std::memory_order_relaxed);
+                    pair.chestMask = retained;
+                    pair.chestTag = regionScope.tag;
+                    pair.chestModelValid = true;
+                    runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
+                }
             }
         }
         const bool drawn=why==0;

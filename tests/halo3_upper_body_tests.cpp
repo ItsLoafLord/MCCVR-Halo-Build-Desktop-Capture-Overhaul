@@ -22,6 +22,9 @@ int main() {
     float bone[]{1,0,0,10, 0,1,0,20.25f, 0,0,1,3};
     Check(RotatePalette(bone,turn) && Dist({bone[3],bone[7],bone[11]},turn.left)<1e-5f &&
           bone[0]==turn.cosine && bone[4]==turn.sine,"chest and left shoulder rotate together");
+    input.forward={-1,0,0};
+    const auto reversed=mccvr_h3_body(input);
+    Check(reversed.valid && reversed.sine==0,"extreme turn keeps live rig and eye fit");
     input.forward={1,.4f,0};input.lastForward={1,0,0};input.dt=.014f;
     const auto smooth=mccvr_h3_body(input);
     Check(smooth.valid && smooth.sine>0 && smooth.sine<.2f,"continuous heading smoothing");
@@ -42,7 +45,7 @@ int main() {
         a.lastBend=r.bend;a.dt=.014f;
         a.wrist.x=.9f;
         const auto extended=mccvr_h3_arm(a);
-        Check(extended.valid && extended.shoulder.x>.03f && extended.shoulder.x<.036f &&
+        Check(extended.valid && extended.shoulder.x>.009f && extended.shoulder.x<.011f &&
               extended.elbow.x>extended.shoulder.x && extended.elbow.x<a.wrist.x,"bounded shoulder reach");
         // Cross the pole direction at headset cadence without changing the target.
         V prev=r.elbow;
@@ -57,6 +60,36 @@ int main() {
         Check(!mccvr_h3_arm(a).valid,"coincident wrist returns to C++");
         a.wrist.x=std::numeric_limits<float>::infinity();
         Check(!mccvr_h3_arm(a).valid,"invalid wrist refused");
+    }
+    EyeFit fit{};
+    const V base{0,0,0},marker{.06f,0,.05f},heading{1,0,0};
+    V delta{};
+    for(int n=0;n<90;++n) {
+        const auto prev=delta;
+        delta=fit.Step(base,marker,true,heading,1,.014f);
+        Check(std::fabs(delta.x-prev.x)<=.00169f,"limited calibration speed");
+    }
+    Check(delta.x>.08f && delta.x<=.1f && delta.z>.04f && delta.y==0,"bounded head fit");
+    Check(!Dist(delta,fit.Step(base,{-.1f,0,-.2f},true,heading,1,.014f)),"walking cannot drive camera");
+    Check(!Dist(delta,fit.Step(base,{},false,heading,1,.014f)),"missing marker holds fit");
+    Check(!Dist(base,fit.Step(base,marker,true,heading,1,0)),"discontinuity resets calibration");
+    Check(!Dist(base,fit.Step(base,{4,2,7},true,heading,1,.014f)),"reject distant marker");
+    for(float scale : {.33f,1.f,2.f}) {
+        Body b{{0,.25f*scale,0},{0,-.25f*scale,0},heading,{},1,0,1};
+        const auto rest=b;
+        auto a=FitTorso(b,{.15f*scale,.08f*scale,.20f*scale},{},scale,.036f);
+        Check(a.active && !a.hide && a.clearance>.16f,"normal lean leaves both eyes clear");
+        const V waist{0,0,-.5f*scale};
+        Check(Dist(waist,a.Bend(waist))<1e-6f,"waist fixed");
+        float p[]{1,0,0,0,0,1,0,rest.left.y,0,0,1,0};
+        Check(a.Apply(p) && Dist(b.left,{p[3],p[7],p[11]})<1e-6f,"socket and skin coincide");
+        Check(Dist(b.left,b.right)>.49f*scale,"shoulder width preserved");
+        auto crouch=rest;
+        const auto blocked=FitTorso(crouch,{0,0,-.1f*scale},{},scale,.04f);
+        Check(blocked.hide && blocked.shift.z>=-.201f*scale,"deep crouch hides both eyes together");
+        auto shallow=rest;
+        const auto safe=FitTorso(shallow,{0,0,.06f*scale},{},scale,.04f);
+        Check(!safe.hide && safe.shift.z<-.14f*scale,"collar retracts before cutoff");
     }
     History h{4,5,6,7,8,10000000,{},{},{}};
     Check(h.Interval(4,5,6,8,8,24000000)>0,"consecutive frame");

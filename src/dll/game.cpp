@@ -2872,6 +2872,7 @@ namespace
     void ReportHalo3PartDraw();
     bool BeginHalo3AvatarPair(const void* centerCamera, float* carriedOrigin);
     void EndHalo3AvatarPair();
+    bool Halo3LinkedOrigin(float* delta,bool support) noexcept;
     bool SolveHalo3LinkedArm(float side,const float* target,float upper,float lower,
                              float* shoulder,float* elbow) noexcept;
     void ObserveHalo3AvatarFp(uint16_t tag,const BoneMatrix* destination);
@@ -8225,15 +8226,15 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 g_fpStereoSolveScope.supportGripResolved
             ? g_fpStereoSolveScope.supportGripAttached
             : twoHandAimActive;
-        // Reach supplies an explicit, pair-frozen source palette and a proven
-        // right-hand target. When its persistent support grip is attached, the
-        // second endpoint is derived from that same right-hand rigid delta
-        // below; this is the exact authored gun-seat point, not a competing
-        // controller aim target. Other titles retain the existing ownership
-        // gate.
-        const bool reachSupportArmTransaction = explicitTargets &&
-            supportGripAttached;
-        const bool armIkActive = reachSupportArmTransaction
+        // Keep the support hand at its authored grip on both Reach and the
+        // linked H3 Spartan. The linked correction belongs to this render
+        // pair only. It never feeds tracking, movement or gameplay aim.
+        float linkedDelta[3]{};
+        const bool linkedPose=!explicitTargets && context.player==0 &&
+            Halo3LinkedOrigin(linkedDelta,!dual && supportGripAttached);
+        const bool rigidSupportArmTransaction = supportGripAttached &&
+            (explicitTargets || (linkedPose && !dual));
+        const bool armIkActive = rigidSupportArmTransaction
             ? g_config.arm_ik
             : ShouldApplyArmIk(g_config.arm_ik, supportGripAttached);
         bool controllerArmsWereSolved=false;
@@ -8362,6 +8363,11 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
             g_armFailureSide.store(1,std::memory_order_release);
             return false;
         }
+        auto shiftLinked=[&](BoneMatrix& m) {
+            if(linkedPose)
+                for(int j=0;j<3;++j) m.translation[j]+=linkedDelta[j];
+        };
+        shiftLinked(desiredWristWorld);
         auto loadLeftWristTarget = [&](BoneMatrix& desired, float& scale) {
             if (explicitTargets)
             {
@@ -8371,7 +8377,9 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 scale=explicitTargets->leftScale;
                 return true;
             }
-            return DesiredWristWorld(true,desired,scale,g_fpPaletteCollisionCorrection[0]);
+            if(!DesiredWristWorld(true,desired,scale,g_fpPaletteCollisionCorrection[0])) return false;
+            shiftLinked(desired);
+            return true;
         };
         // CENTER-ROOT WORLD SOLVE (2026-07-19): this function runs once per
         // EYE, and the palette consumer's `root` is that eye's camera. Any
@@ -8397,6 +8405,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                 centerRoot.translation[0]=g_camX.load();
                 centerRoot.translation[1]=g_camY.load();
                 centerRoot.translation[2]=g_camZ.load();
+                shiftLinked(centerRoot);
             }
         }
 
@@ -8511,7 +8520,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     // title that plants them in front of you (ODST) seats them at
                     // the torso. Halo 3 keeps shoulder_back_m=0 -> unchanged.
                     const float shoulderBack=g_config.shoulder_back_m;
-                    if (shoulderDrop>0.0f || shoulderBack!=0.0f)
+                    if (!linkedPose && (shoulderDrop>0.0f || shoulderBack!=0.0f))
                     {
                         float rb[9];
                         if (NormalizedBasis(armRoot,rb))
@@ -8576,7 +8585,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     // controller wrist for all descendants, including the held object.
                     float restShoulder[3]{};
                     memcpy(restShoulder,S,sizeof(restShoulder));
-                    const bool linked=!explicitTargets && SolveHalo3LinkedArm(outSign,T,
+                    const bool linked=linkedPose && SolveHalo3LinkedArm(outSign,T,
                         upperLen,lowerLen,shW.translation,E);
                     if (!linked && !IK_SolveTwoBone(S,T,solveUpper,solveLower,pole,E)) return false;
                     if (probeOut)
@@ -8597,6 +8606,12 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     ShortestArcRotation(restF,newF,Rf);
                     BoneMatrix newSh=shW; MultiplyBases(Ru,shW.rotation,newSh.rotation);
                     BoneMatrix newEl=elW; MultiplyBases(Rf,elW.rotation,newEl.rotation);
+                    if(linked) {
+                        // Match the visible segment lengths to the solved joints on
+                        // extended reaches. Wrist and hand retain authored scale.
+                        newSh.scale*=std::clamp(dist(E,S)/upperLen,1.f,1.35f);
+                        newEl.scale*=std::clamp(dist(T,E)/lowerLen,1.f,1.35f);
+                    }
                     newEl.translation[0]=E[0]; newEl.translation[1]=E[1]; newEl.translation[2]=E[2];
                     BoneMatrix invWrRest{},D{};
                     g_armFailWhy="invert-wrist";
@@ -8703,7 +8718,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                     {
                         BoneMatrix desiredLeft{}; float leftScale=1.0f;
                         bool leftTargetValid=false;
-                        if (reachSupportArmTransaction)
+                        if (rigidSupportArmTransaction)
                         {
                             leftTargetValid=ReachBuildRigidCarriedSupportEndpoint(
                                 armRoot,unmod[context.wrist],desiredWristWorld,
@@ -8716,7 +8731,7 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                                     return InvertBoneMatrix(value,out);
                                 }) &&
                                 ReachBoneMatrixFinite(desiredLeft);
-                            leftScale=explicitTargets->leftScale;
+                            leftScale=explicitTargets ? explicitTargets->leftScale : meshScale;
                         }
                         else
                             leftTargetValid=
@@ -8743,11 +8758,11 @@ static int LegacyAnatomicalRenderNodeCount(GameTitle title,uint16_t tag,uint32_t
                             }
                             else publishLeftFailure(g_armFailWhy?g_armFailWhy:"apply-arm");
                         }
-                        else if (!explicitTargets || reachSupportArmTransaction)
+                        else if (!explicitTargets || rigidSupportArmTransaction)
                             publishLeftFailure("left-controller-pose");
                     }
                     else publishLeftFailure("left-chain-indices");
-                    if (reachSupportArmTransaction && !leftArmApplied)
+                    if (rigidSupportArmTransaction && !leftArmApplied)
                     {
                         // Do not expose a one-sided or partially written arm
                         // solve. Skip palette commit/cache and let the existing

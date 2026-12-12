@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -42,6 +43,75 @@ inline bool RotatePalette(float* matrix,const Body& b) noexcept {
            !std::isfinite(matrix[8+col])) return false;
     }
     return true;
+}
+
+// Calibrate in metres in the biped frame. Sample the original game camera,
+// never the tracked eye. Freeze after a short fit so walking cannot drive bob.
+struct EyeFit {
+    float forward{},up{},elapsed{};
+    V Step(V base,V marker,bool measured,V heading,float scale,float dt) noexcept {
+        if(!(dt>0.f && dt<=.075f)) { *this={}; return {}; }
+        const float x=(marker.x-base.x)/scale, y=(marker.y-base.y)/scale;
+        const float z=(marker.z-base.z)/scale;
+        if(measured && elapsed<1.f && x*x+y*y+z*z<.45f*.45f) {
+            const float along=x*heading.x+y*heading.y;
+            const float gain=dt/(.25f+dt), limit=.12f*dt;
+            // Small visor allowance in front of the head marker.
+            forward+=std::clamp((std::clamp(along+.04f,-.03f,.10f)-forward)*gain,-limit,limit);
+            up+=std::clamp((std::clamp(z,-.02f,.06f)-up)*gain,-limit,limit);
+            elapsed+=dt;
+        }
+        return {heading.x*forward*scale,heading.y*forward*scale,up*scale};
+    }
+};
+
+// One affine bend shared by the armor vertices and both arm anchors. The
+// waist plane stays fixed. Never move the camera to handle a physical lean.
+struct Alignment {
+    V eyeDelta{},shift{};
+    float waist{},invHeight{},clearance{};
+    bool active{},hide{};
+    V Bend(V v,bool position=true) const noexcept {
+        const float w=(v.z-(position ? waist : 0.f))*invHeight;
+        return {v.x+w*shift.x,v.y+w*shift.y,v.z+w*shift.z};
+    }
+    bool Apply(float* m) const noexcept {
+        if(!active) return true;
+        for(unsigned c=0;c<4;++c) {
+            const V v=Bend({m[c],m[4+c],m[8+c]},c==3);
+            if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z)) return false;
+            m[c]=v.x; m[4+c]=v.y; m[8+c]=v.z;
+        }
+        return true;
+    }
+};
+inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius) noexcept {
+    Alignment a{};
+    if(!b.valid || !(scale>=.01f && scale<=10.f)) return a;
+    a.eyeDelta=delta;
+    a.waist=b.pivot.z-.50f*scale;
+    a.invHeight=1.f/(.50f*scale);
+    const float x=(eye.x+delta.x-b.pivot.x)/scale;
+    const float y=(eye.y+delta.y-b.pivot.y)/scale;
+    const float z=(eye.z+delta.z-b.pivot.z)/scale;
+    // Settle the collar behind and below the eye. Limit lateral reach so
+    // crouching through the suit cannot invert the torso.
+    float dx=x-.12f*b.forward.x,dy=y-.12f*b.forward.y;
+    const float reach=std::hypot(dx,dy);
+    if(reach>.14f) { dx*=.14f/reach; dy*=.14f/reach; }
+    const float dz=std::clamp(z-.23f,-.14f,.06f);
+    a.shift={dx*scale,dy*scale,dz*scale};
+    // Conservative vertical envelope for either eye, including head roll.
+    // Retract the upper section smoothly, then suppress it on deep crouches.
+    const float radius=std::clamp(eyeRadius,.035f,.08f);
+    const float t=std::clamp((.185f-(z-dz-radius))/.07f,0.f,1.f);
+    a.shift.z-=.06f*scale*t*t*(3.f-2.f*t);
+    a.clearance=z-a.shift.z/scale-radius;
+    a.hide=!(a.clearance>.145f);
+    a.active=true;
+    b.left=a.Bend(b.left);
+    b.right=a.Bend(b.right);
+    return a;
 }
 
 struct History {

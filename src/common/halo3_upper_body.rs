@@ -62,8 +62,10 @@ fn body(i:BodyInput) -> Option<Body> {
     }
     // Limit twist to ~25 degrees so the suit stays seated at the waist.
     let alignment=native.dot(forward);
-    if alignment<0.0 { return None; }
-    let sine=native.left().dot(forward).clamp(-0.423,0.423);
+    // During extreme turns ease back to the live rig instead of dropping
+    // both arms and resetting calibration at the 90 degree boundary.
+    let sine=native.left().dot(forward).clamp(-0.423,0.423)
+        * ((alignment+0.25)*4.0).clamp(0.0,1.0);
     let cosine=(1.0-sine*sine).sqrt();
     let half=width.rotate(cosine,sine)*0.5;
     Some(Body{left:pivot+half,right:pivot-half,forward,pivot,cosine,sine,valid:1})
@@ -88,7 +90,7 @@ fn arm(i:ArmInput) -> Option<Arm> {
     let axis=ray.unit()?;
     let reach=i.upper+i.lower;
     let extension=((d/reach-0.8)*4.0).clamp(0.0,1.0);
-    let shoulder=i.anchor+axis*(0.035*i.scale*extension*extension*(3.0-2.0*extension));
+    let shoulder=i.anchor+axis*(0.010*i.scale*extension*extension*(3.0-2.0*extension));
     let span=(i.wrist-shoulder).len();
     if span<1e-5 { return None; }
     // Project the old bend onto the current elbow circle. At the pole,

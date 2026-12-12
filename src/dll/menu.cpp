@@ -3579,8 +3579,11 @@ namespace
         if (g_config.halo3_onfoot_chest) {
             changed |= ImGui::Checkbox("Link arms to chest (Halo 3)", &g_config.halo3_linked_arms);
             if (g_config.halo3_linked_arms) {
-                ImGui::TextWrapped("Uses the multiplayer Spartan's shoulders with Arm IK and visible arms. "
-                    "Uses automatic torso selection at 0 cm. Disable to use the original arm solver and manual chest settings.");
+                ImGui::TextWrapped("Aligns your view to the multiplayer Spartan's head and fits the chest to your tracked arms. "
+                    "Disable to restore manual chest settings.");
+                changed |= ImGui::Checkbox("Chest armor only", &g_config.halo3_linked_armor_only);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Hide the shared body mesh. Turn this off if the armor leaves gaps or disappears.");
                 if (!g_config.arm_ik || g_config.floating_hands)
                     ImGui::TextDisabled("Enable Arm IK and Show arms with hands to link the shoulders.");
             }
