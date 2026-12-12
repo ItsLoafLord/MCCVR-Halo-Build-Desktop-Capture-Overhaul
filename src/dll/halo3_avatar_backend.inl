@@ -34,7 +34,7 @@ struct Runtime {
     std::atomic<int> headForwardMm{0},headUpMm{0},eyeForwardMm{0},eyeUpMm{0},clearanceMm{0};
     std::atomic<uint32_t> shoulderMaxMm{0};
     std::atomic<int> frontMm{0};
-    std::atomic<uint64_t> frontHidden{0};
+    std::atomic<uint64_t> frontHidden{0},suitPairs{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
@@ -80,6 +80,7 @@ struct Pair {
     bool linkRequested=false;
     h3_upper::Body upperBody{};
     h3_upper::Alignment alignment{};
+    h3_upper::SuitPose suit{};
     bool armorOnly=false;
     uint32_t linkedTag=UINT32_MAX;
     float upperScale{},upperDt{};
@@ -100,7 +101,7 @@ thread_local Pair pair;
 struct ShoulderRig {
     uint32_t unit{},generation{},tag{};
     uint64_t nonce{};
-    int left=-1,right=-1;
+    int left=-1,right=-1,root=-1;
 };
 thread_local ShoulderRig shoulderRig;
 thread_local h3_upper::History upperHistory;
@@ -229,7 +230,8 @@ void OffsetChestUpload() noexcept {
             halo3_avatar::GpuPose corrected;
             std::memcpy(corrected.data(),original.data(),u.bytes);
             for (size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone)
-                if(!h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody) ||
+                if(!(pair.suit.active ? pair.suit.Apply(corrected[bone].data()) :
+                     h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) ||
                    !pair.alignment.Apply(corrected[bone].data())) return;
             std::memcpy(u.mapped,corrected.data(),u.bytes);
             runtime.linkedWrites.fetch_add(1,std::memory_order_relaxed);

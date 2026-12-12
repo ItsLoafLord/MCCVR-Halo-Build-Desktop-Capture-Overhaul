@@ -118,15 +118,103 @@ struct HeadFollow {
     }
 };
 
+// Visual heading only. A small glance leaves the suit still. A nearly
+// vertical gaze has no useful yaw, so hold the last horizontal direction.
+struct SuitHeading {
+    V last{};
+    V Step(V gaze,V fallback,float dt) noexcept {
+        const float n=std::hypot(gaze.x,gaze.y);
+        const bool usable=std::isfinite(n) && n>.30f;
+        if(!(dt>0.f && dt<=.075f) || (last.x==0.f && last.y==0.f))
+            return last=usable ? V{gaze.x/n,gaze.y/n,0} : fallback;
+        if(!usable) return last;
+        const float angle=std::atan2(last.x*gaze.y-last.y*gaze.x,last.x*gaze.x+last.y*gaze.y);
+        const float dead=.174533f; // 10 degrees
+        const float turn=std::clamp((angle-std::clamp(angle,-dead,dead))*dt/(.075f+dt),
+                                    -6.f*dt,6.f*dt);
+        const float c=std::cos(turn),s=std::sin(turn);
+        const float x=last.x*c-last.y*s,y=last.x*s+last.y*c;
+        const float length=std::hypot(x,y);
+        return last={x/length,y/length,0};
+    }
+};
+
+// Rigid change of basis from the live rig to the local upright suit.
+// The skin and both arm sockets use exactly the same transformation.
+struct SuitPose {
+    V origin{},center{},forward{},left{},up{},heading{};
+    bool active{};
+    static float Dot(V a,V b) noexcept {return a.x*b.x+a.y*b.y+a.z*b.z;}
+    static V Cross(V a,V b) noexcept {
+        return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+    }
+    static V Sub(V a,V b) noexcept {return {a.x-b.x,a.y-b.y,a.z-b.z};}
+    static bool Normalize(V& a) noexcept {
+        const float n=std::sqrt(Dot(a,a));
+        if(!(n>.00001f && std::isfinite(n))) return false;
+        a={a.x/n,a.y/n,a.z/n};
+        return true;
+    }
+    V Transform(V v,bool point) const noexcept {
+        if(point) v=Sub(v,origin);
+        const float f=Dot(v,forward),l=Dot(v,left);
+        V r{f*heading.x-l*heading.y,f*heading.y+l*heading.x,Dot(v,up)};
+        if(point) r={center.x+r.x,center.y+r.y,center.z+r.z};
+        return r;
+    }
+    bool Apply(float* matrix) const noexcept {
+        for(unsigned c=0;c<4;++c) {
+            const auto v=Transform({matrix[c],matrix[4+c],matrix[8+c]},c==3);
+            if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z)) return false;
+            matrix[c]=v.x;matrix[4+c]=v.y;matrix[8+c]=v.z;
+        }
+        return true;
+    }
+    bool Build(Body& b,const BodyInput& i,V delta,V facing,const V* root) noexcept {
+        active=false;
+        if(!b.valid || !(i.scale>=.01f && i.scale<=10.f)) return false;
+        heading={facing.x,facing.y,0};
+        left=Sub(i.left,i.right);
+        if(!Normalize(heading) || !Normalize(left) || std::fabs(left.z)>.8f) return false;
+        origin=b.pivot;
+        up={0,0,1};
+        if(root) {
+            V axis=Sub(origin,*root);
+            const float length=std::sqrt(Dot(axis,axis))/i.scale;
+            if(length>.18f && length<.95f && Normalize(axis) && axis.z>.65f) up=axis;
+        }
+        forward=Cross(left,up);
+        if(!Normalize(forward)) return false;
+        up=Cross(forward,left);
+        if(up.z<.5f) return false;
+        // Center the suit below the rendered eyes. Limit travel relative
+        // to the character during deep leans or a physical crouch.
+        const V target{i.eye.x+delta.x-.12f*i.scale*heading.x,
+                       i.eye.y+delta.y-.12f*i.scale*heading.y,i.eye.z+delta.z-.23f*i.scale};
+        const V diff=Sub(target,origin);
+        const float length=std::hypot(diff.x,diff.y);
+        const float k=length>.22f*i.scale ? .22f*i.scale/length : 1.f;
+        center={origin.x+diff.x*k,origin.y+diff.y*k,
+                origin.z+std::clamp(diff.z,-.14f*i.scale,.14f*i.scale)};
+        if(!std::isfinite(center.x)||!std::isfinite(center.y)||!std::isfinite(center.z)) return false;
+        b.left=Transform(i.left,true);
+        b.right=Transform(i.right,true);
+        b.forward=heading;b.pivot=center;
+        b.cosine=1.f;b.sine=0.f;
+        active=true;
+        return true;
+    }
+};
+
 // One affine bend shared by the armor vertices and both arm anchors. The
 // waist plane stays fixed. Never move the camera to handle a physical lean.
 struct Alignment {
     V eyeDelta{},shift{};
     float waist{},invHeight{},clearance{};
     float frontClearance{};
-    bool active{},hide{},frontBlocked{};
+    bool active{},hide{},frontBlocked{},rigid{};
     V Bend(V v,bool position=true) const noexcept {
-        const float w=(v.z-(position ? waist : 0.f))*invHeight;
+        const float w=rigid ? (position ? 1.f : 0.f) : (v.z-(position ? waist : 0.f))*invHeight;
         return {v.x+w*shift.x,v.y+w*shift.y,v.z+w*shift.z};
     }
     bool Apply(float* m) const noexcept {
@@ -140,9 +228,10 @@ struct Alignment {
     }
 };
 inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
-                          float viewZ,bool wasBlocked,bool adaptive=false) noexcept {
+                          float viewZ,bool wasBlocked,bool adaptive=false,bool rigid=false) noexcept {
     Alignment a{};
     if(!b.valid || !(scale>=.01f && scale<=10.f)) return a;
+    a.rigid=rigid;
     a.eyeDelta=delta;
     a.waist=b.pivot.z-.50f*scale;
     a.invHeight=1.f/(.50f*scale);
@@ -156,7 +245,7 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
     const float down=pitch*pitch*(3.f-2.f*pitch);
     const float along=x*b.forward.x+y*b.forward.y;
     const float side=y*b.forward.x-x*b.forward.y;
-    const float target=.12f+down*(.12f+radius);
+    const float target=.12f+down*((rigid ? .085f : .12f)+radius);
     // Give front clearance priority over sideways tracking. Keep the
     // ordinary fit unchanged at level pitch, including its radial limit.
     const float limit=.14f+.10f*down;
@@ -177,7 +266,8 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
     a.clearance=z-a.shift.z/scale-radius;
     // Check the plate slightly below the sockets too. The waist-anchored
     // bend moves that point only 84% as far as the shoulder plane.
-    a.frontClearance=along-(std::max)(longitudinal,.84f*longitudinal)-radius;
+    const float lower=rigid ? 1.f : .84f;
+    a.frontClearance=along-(std::max)(longitudinal,lower*longitudinal)-radius;
     // Lower the collar and draw it back progressively before hiding it.
     // Both sockets and the skin use this same bend. The eye never moves.
     float relief=0.f;
@@ -190,7 +280,7 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
         const float drop=(std::min)(.05f*relief,(std::max)(0.f,.20f+a.shift.z/scale));
         a.shift.z-=drop*scale;
         a.clearance+=drop;
-        a.frontClearance=along-(std::max)(longitudinal-extra,.84f*(longitudinal-extra))-radius;
+        a.frontClearance=along-(std::max)(longitudinal-extra,lower*(longitudinal-extra))-radius;
     }
     const float required=.16f*down-.06f*relief+(wasBlocked ? .02f : 0.f);
     a.frontBlocked=down>(wasBlocked ? .10f : .20f) && a.frontClearance<required;

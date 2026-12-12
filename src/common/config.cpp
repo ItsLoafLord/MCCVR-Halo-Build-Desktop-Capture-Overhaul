@@ -1580,6 +1580,10 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_linked_arms);
             continue;
         }
+        if (!strcmp(key, "halo3_upright_torso")) {
+            ParseBoolSetting(key, val, g_config.halo3_upright_torso);
+            continue;
+        }
         if (!strcmp(key, "halo3_adaptive_chest")) {
             ParseBoolSetting(key, val, g_config.halo3_adaptive_chest);
             continue;
@@ -3674,6 +3678,7 @@ void ConfigSave()
             g_config.halo3_death_camera, g_config.halo3_death_head_controls ? 1 : 0,
             g_config.halo3_death_full_rotation ? 1 : 0, g_config.halo3_pickup_first_person ? 1 : 0);
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
+    fprintf(f, "halo3_upright_torso = %d\n", int(g_config.halo3_upright_torso));
     fprintf(f, "halo3_adaptive_chest = %d\n", int(g_config.halo3_adaptive_chest));
     fprintf(f, "halo3_follow_head = %d\n", int(g_config.halo3_follow_head));
     fprintf(f, "halo3_head_smoothing = %d\n", int(g_config.halo3_head_smoothing));

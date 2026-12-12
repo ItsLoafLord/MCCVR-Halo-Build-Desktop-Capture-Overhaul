@@ -813,6 +813,7 @@ struct Config
     bool halo3_death_full_rotation = false;
     bool halo3_pickup_first_person = false;
     bool halo3_onfoot_chest = false;
+    bool halo3_upright_torso = false; // Local MP Spartan render pose only
     bool halo3_adaptive_chest = true;
     bool halo3_follow_head = false;
     int halo3_head_smoothing = 75;

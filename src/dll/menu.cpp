@@ -3581,10 +3581,13 @@ namespace
             if (g_config.halo3_linked_arms) {
                 ImGui::TextWrapped("Aligns your view to the multiplayer Spartan's head and fits the chest to your tracked arms. "
                     "Disable to restore manual chest settings.");
-                changed |= ImGui::Checkbox("Adaptive chest clearance", &g_config.halo3_adaptive_chest);
+                changed |= ImGui::Checkbox("Upright VR torso (local only)", &g_config.halo3_upright_torso);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Level the chest and shoulders under your headset. Keeps normal game aim and animations. Works without camera follow.");
+                changed |= ImGui::Checkbox("Adaptive chest clearance (armor)", &g_config.halo3_adaptive_chest);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Ease the armor down and back when looking down. Disable to restore the earlier cutoff.");
-                changed |= ImGui::Checkbox("Follow Spartan head position", &g_config.halo3_follow_head);
+                changed |= ImGui::Checkbox("Follow Spartan head position (camera only)", &g_config.halo3_follow_head);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Follow filtered head movement while on foot. Rotation stays with your headset. Disable if uncomfortable.");
                 if (g_config.halo3_follow_head) {

@@ -148,6 +148,37 @@ int main() {
         const auto safe=FitTorso(shallow,{0,0,.06f*scale},{},scale,.04f,0,false);
         Check(!safe.hide && safe.shift.z<-.14f*scale,"collar retracts before cutoff");
     }
+    SuitHeading facing{};
+    const V north{0,1,0};
+    Check(!Dist(facing.Step({0,0,-1},heading,0),heading),"vertical startup uses existing heading");
+    Check(!Dist(facing.Step({.99f,.1f,0},north,.014f),heading),"small glance does not turn torso");
+    for(int i=0;i<100;++i) facing.Step(north,heading,.014f);
+    const V held=facing.last;
+    Check(held.y>.98f && !Dist(facing.Step({-.01f,.02f,-1},heading,.014f),held),
+          "looking down holds stable torso yaw despite game heading");
+    Check(!Dist(facing.Step(heading,north,0),heading),"new owner resets yaw");
+    for(float scale : {.33f,1.f,2.f}) for(bool adaptive : {false,true}) {
+        const V pivot{3,5,7},root{3,5,7-.5f*scale};
+        BodyInput i{{3-.24f*scale,5,7+.04f*scale},{3+.24f*scale,5,7-.04f*scale},
+                    {3+.12f*scale,5,7+.23f*scale},north,{},scale,.014f};
+        Body b{i.left,i.right,north,pivot,1,0,1};
+        SuitPose suit{};
+        const V shift{.02f*scale,0,-.01f*scale};
+        Check(suit.Build(b,i,shift,heading,&root) && suit.active,"accept tilted rig");
+        Check(std::fabs(b.left.z-b.right.z)<1e-5f && b.left.y>b.right.y &&
+              std::fabs(Dist(b.left,b.right)-Dist(i.left,i.right))<1e-5f,"level sockets retain separation");
+        const auto aligned=FitTorso(b,i.eye,shift,scale,.036f,-1.f,false,adaptive,suit.active);
+        Check(!aligned.hide && !Dist(aligned.eyeDelta,shift) && !Dist(b.forward,heading),
+              "upright works with either clearance mode without camera feedback");
+        float skin[]{1,0,0,i.left.x,0,1,0,i.left.y,0,0,1,i.left.z};
+        Check(suit.Apply(skin) && aligned.Apply(skin) &&
+              Dist(b.left,{skin[3],skin[7],skin[11]})<1e-5f &&
+              std::fabs(Dist({skin[0],skin[4],skin[8]},{} )-1.f)<1e-5f,
+              "upright skin and socket stay together without shear");
+        Check(suit.Build(b,i,{},north,nullptr),"missing root permits shoulder leveling");
+        i.left=i.right;
+        Check(!suit.Build(b,i,{},heading,nullptr) && !suit.active,"degenerate rig leaves upright mode");
+    }
     History h{4,5,6,7,8,10000000,{},{},{}};
     Check(h.Interval(4,5,6,8,8,24000000)>0,"consecutive frame");
     Check(!h.Interval(9,5,6,8,8,24000000) && !h.Interval(4,7,6,8,8,24000000) &&

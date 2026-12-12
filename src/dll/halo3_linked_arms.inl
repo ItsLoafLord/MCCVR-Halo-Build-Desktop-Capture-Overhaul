@@ -30,6 +30,12 @@ void RememberShoulderRig(const uint8_t* model,uint32_t tag) {
                 next.right=named[1]-1;
                 break;
             }
+            // One root in the live parent table. An ambiguous root
+            // still permits leveling the measured shoulder line.
+            for(int i=0;i<51;++i) if(Read<int16_t>(nodes,size_t(i)*0x60+4)==-1) {
+                if(next.root>=0) {next.root=-1;break;}
+                next.root=i;
+            }
             // Accept the hand-chain fallback only when the *whole* live
             // parent table matches the measured rig, including the fingers.
             if(next.left<0 || next.right<0) {
@@ -43,7 +49,8 @@ void RememberShoulderRig(const uint8_t* model,uint32_t tag) {
     shoulderRig=next;
 }
 
-bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::BodyInput& input) {
+bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::BodyInput& input,
+                      h3_upper::V* root,bool& haveRoot) {
     Halo3Matrix4x3 left{},right{};
     Halo3Matrix4x3* bank=nullptr;
     int count=0;
@@ -53,10 +60,19 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
         if(!bank || count!=51) return false;
         left=bank[rig.left];
         right=bank[rig.right];
+        if(root && rig.root>=0 && rig.root<count && Halo3MatrixValid(bank[rig.root])) {
+            *root=h3_upper::Read3(bank[rig.root].position);
+            haveRoot=true;
+        }
     } else {
         auto* object=const_cast<uint8_t*>(biped);
         if(!Halo3ReadRawNodeMatrix(object,rig.left,left) ||
            !Halo3ReadRawNodeMatrix(object,rig.right,right)) return false;
+        Halo3Matrix4x3 base{};
+        if(root && rig.root>=0 && Halo3ReadRawNodeMatrix(object,rig.root,base) && Halo3MatrixValid(base)) {
+            *root=h3_upper::Read3(base.position);
+            haveRoot=true;
+        }
         runtime.linkedRaw.fetch_add(1,std::memory_order_relaxed);
     }
     if(!Halo3MatrixValid(left) || !Halo3MatrixValid(right)) return false;
@@ -77,15 +93,19 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     if(!camera || !g_fpStereoSolveScope.armed || !t.headValid || !t.serial ||
        !t.referenceEpoch || t.timeNs<=0 || t.locomotionBlocked) return 3;
     h3_upper::BodyInput input{};
+    const bool upright=g_config.halo3_upright_torso;
+    h3_upper::V root{},gaze{};
+    bool haveRoot=false;
     float viewZ=0.f;
     __try {
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
-        if(!ReadShoulderPair(rig,biped,input)) return 5;
+        if(!ReadShoulderPair(rig,biped,input,upright ? &root : nullptr,haveRoot)) return 5;
         std::memcpy(&input.eye,camera,sizeof(input.eye));
         // Same center forward vector as the stereo render loop, before IPD.
-        viewZ=Read<float>(static_cast<const uint8_t*>(camera),0x0C+2*sizeof(float));
+        std::memcpy(&gaze,static_cast<const uint8_t*>(camera)+0x0C,sizeof(gaze));
+        viewZ=gaze.z;
         if(!std::isfinite(viewZ)) return 6;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 7; }
     input.forward={x,y,0.f};
@@ -112,9 +132,23 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(VR_GetEyeViewOffset(eye,offset,orientation))
             radius=(std::max)(radius,std::hypot(offset[0],offset[1],offset[2]));
     }
+    // Keep camera calibration and heading history on the original lane.
+    // Only the local render palette and arm anchors consume suit heading.
+    const auto nativeHeading=pose.forward;
+    static thread_local h3_upper::SuitHeading suitHeading{};
+    static thread_local bool wasUpright=false;
+    const bool continuous=input.dt>0.f && upright==wasUpright;
+    if(!continuous) {
+        suitHeading={};
+        pair.previousBend[0]=pair.previousBend[1]={};
+    }
+    wasUpright=upright;
+    if(upright && pair.suit.Build(pose,input,delta,suitHeading.Step(gaze,nativeHeading,input.dt),
+                                  haveRoot ? &root : nullptr))
+        runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
     static thread_local bool blocked=false;
-    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,input.dt>0.f && blocked,
-                                          g_config.halo3_adaptive_chest);
+    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
+                                      g_config.halo3_adaptive_chest,pair.suit.active);
     blocked=pair.alignment.frontBlocked;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
     runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);
@@ -135,7 +169,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     pair.upperDt=input.dt;
     pair.upperScale=scale;
     pair.linkedTag=rig.tag;
-    upperHistory={rig.unit,rig.generation,rig.tag,pair.nonce,t.referenceEpoch,t.timeNs,pose.forward,{},{}};
+    upperHistory={rig.unit,rig.generation,rig.tag,pair.nonce,t.referenceEpoch,t.timeNs,nativeHeading,{},{}};
     return 0;
 }
 #endif
