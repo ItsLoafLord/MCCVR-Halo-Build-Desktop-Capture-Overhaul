@@ -77,12 +77,16 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     if(!camera || !g_fpStereoSolveScope.armed || !t.headValid || !t.serial ||
        !t.referenceEpoch || t.timeNs<=0 || t.locomotionBlocked) return 3;
     h3_upper::BodyInput input{};
+    float viewZ=0.f;
     __try {
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
         if(!ReadShoulderPair(rig,biped,input)) return 5;
         std::memcpy(&input.eye,camera,sizeof(input.eye));
+        // Same center forward vector as the stereo render loop, before IPD.
+        viewZ=Read<float>(static_cast<const uint8_t*>(camera),0x0C+2*sizeof(float));
+        if(!std::isfinite(viewZ)) return 6;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 7; }
     input.forward={x,y,0.f};
     input.scale=scale;
@@ -106,7 +110,11 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(VR_GetEyeViewOffset(eye,offset,orientation))
             radius=(std::max)(radius,std::hypot(offset[0],offset[1],offset[2]));
     }
-    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius);
+    static thread_local bool blocked=false;
+    pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,input.dt>0.f && blocked);
+    blocked=pair.alignment.frontBlocked;
+    if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
+    runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);
     if(pair.alignment.hide) runtime.linkedHidden.fetch_add(1,std::memory_order_relaxed);
     if(measured) {
         const float along=((marker[0]-base.x)*pose.forward.x+(marker[1]-base.y)*pose.forward.y)/scale;

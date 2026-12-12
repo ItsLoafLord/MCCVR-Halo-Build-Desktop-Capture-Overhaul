@@ -627,10 +627,11 @@ void ReportHalo3Avatar() {
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
                 LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
-                    "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d",
+                    "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu",
                     r.linkedMarkers.exchange(0),r.headForwardMm.load(),r.headUpMm.load(),
                     r.eyeForwardMm.load(),r.eyeUpMm.load(),r.clearanceMm.load(),r.linkedHidden.exchange(0),
-                    r.shoulderMaxMm.exchange(0),r.linkedSupport.exchange(0),int(g_config.halo3_linked_armor_only));
+                    r.shoulderMaxMm.exchange(0),r.linkedSupport.exchange(0),int(g_config.halo3_linked_armor_only),
+                    r.frontMm.load(),r.frontHidden.exchange(0));
             }
 #else
             if(chestPairs && g_config.halo3_linked_arms) LOG("Halo 3 linked arms: Rust unavailable, using C++ arms");

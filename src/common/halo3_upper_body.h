@@ -70,7 +70,8 @@ struct EyeFit {
 struct Alignment {
     V eyeDelta{},shift{};
     float waist{},invHeight{},clearance{};
-    bool active{},hide{};
+    float frontClearance{};
+    bool active{},hide{},frontBlocked{};
     V Bend(V v,bool position=true) const noexcept {
         const float w=(v.z-(position ? waist : 0.f))*invHeight;
         return {v.x+w*shift.x,v.y+w*shift.y,v.z+w*shift.z};
@@ -85,7 +86,8 @@ struct Alignment {
         return true;
     }
 };
-inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius) noexcept {
+inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
+                          float viewZ,bool wasBlocked) noexcept {
     Alignment a{};
     if(!b.valid || !(scale>=.01f && scale<=10.f)) return a;
     a.eyeDelta=delta;
@@ -94,20 +96,38 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius) noe
     const float x=(eye.x+delta.x-b.pivot.x)/scale;
     const float y=(eye.y+delta.y-b.pivot.y)/scale;
     const float z=(eye.z+delta.z-b.pivot.z)/scale;
-    // Settle the collar behind and below the eye. Limit lateral reach so
-    // crouching through the suit cannot invert the torso.
-    float dx=x-.12f*b.forward.x,dy=y-.12f*b.forward.y;
-    const float reach=std::hypot(dx,dy);
-    if(reach>.14f) { dx*=.14f/reach; dy*=.14f/reach; }
+    // A tall enough collar gap still lets a downward view see into an open
+    // breastplate. Ease back from 20 to 60 degrees of downward pitch.
+    const float radius=std::clamp(eyeRadius,.035f,.08f);
+    const float pitch=std::clamp((-viewZ-.34f)/.53f,0.f,1.f);
+    const float down=pitch*pitch*(3.f-2.f*pitch);
+    const float along=x*b.forward.x+y*b.forward.y;
+    const float side=y*b.forward.x-x*b.forward.y;
+    const float target=.12f+down*(.12f+radius);
+    // Give front clearance priority over sideways tracking. Keep the
+    // ordinary fit unchanged at level pitch, including its radial limit.
+    const float limit=.14f+.10f*down;
+    const float reach=std::hypot(along-target,side);
+    const float weight=reach>limit ? limit/reach : 1.f;
+    const float back=std::clamp(along-target,-limit,.14f);
+    const float longitudinal=(1.f-down)*(along-target)*weight+down*back;
+    const float room=std::sqrt((std::max)(0.f,limit*limit-longitudinal*longitudinal));
+    const float lateral=std::clamp(side*weight,-room,room);
+    const float dx=longitudinal*b.forward.x-lateral*b.forward.y;
+    const float dy=longitudinal*b.forward.y+lateral*b.forward.x;
     const float dz=std::clamp(z-.23f,-.14f,.06f);
     a.shift={dx*scale,dy*scale,dz*scale};
     // Conservative vertical envelope for either eye, including head roll.
     // Retract the upper section smoothly, then suppress it on deep crouches.
-    const float radius=std::clamp(eyeRadius,.035f,.08f);
     const float t=std::clamp((.185f-(z-dz-radius))/.07f,0.f,1.f);
     a.shift.z-=.06f*scale*t*t*(3.f-2.f*t);
     a.clearance=z-a.shift.z/scale-radius;
-    a.hide=!(a.clearance>.145f);
+    // Check the plate slightly below the sockets too. The waist-anchored
+    // bend moves that point only 84% as far as the shoulder plane.
+    a.frontClearance=along-(std::max)(longitudinal,.84f*longitudinal)-radius;
+    const float required=.16f*down+(wasBlocked ? .02f : 0.f);
+    a.frontBlocked=down>(wasBlocked ? .10f : .20f) && a.frontClearance<required;
+    a.hide=!(a.clearance>.145f) || a.frontBlocked;
     a.active=true;
     b.left=a.Bend(b.left);
     b.right=a.Bend(b.right);

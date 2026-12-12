@@ -33,6 +33,8 @@ struct Runtime {
     std::atomic<uint64_t> linkedHidden{0},linkedMarkers{0},linkedSupport{0};
     std::atomic<int> headForwardMm{0},headUpMm{0},eyeForwardMm{0},eyeUpMm{0},clearanceMm{0};
     std::atomic<uint32_t> shoulderMaxMm{0};
+    std::atomic<int> frontMm{0};
+    std::atomic<uint64_t> frontHidden{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)

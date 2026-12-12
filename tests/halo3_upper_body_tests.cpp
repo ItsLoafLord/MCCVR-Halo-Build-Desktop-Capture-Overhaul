@@ -77,18 +77,32 @@ int main() {
     for(float scale : {.33f,1.f,2.f}) {
         Body b{{0,.25f*scale,0},{0,-.25f*scale,0},heading,{},1,0,1};
         const auto rest=b;
-        auto a=FitTorso(b,{.15f*scale,.08f*scale,.20f*scale},{},scale,.036f);
+        auto a=FitTorso(b,{.15f*scale,.08f*scale,.20f*scale},{},scale,.036f,0,false);
         Check(a.active && !a.hide && a.clearance>.16f,"normal lean leaves both eyes clear");
         const V waist{0,0,-.5f*scale};
         Check(Dist(waist,a.Bend(waist))<1e-6f,"waist fixed");
         float p[]{1,0,0,0,0,1,0,rest.left.y,0,0,1,0};
         Check(a.Apply(p) && Dist(b.left,{p[3],p[7],p[11]})<1e-6f,"socket and skin coincide");
         Check(Dist(b.left,b.right)>.49f*scale,"shoulder width preserved");
+        auto looking=rest;
+        auto downFit=[&](float along,bool previous,float radius=.035f) {
+            looking=rest;
+            return FitTorso(looking,{along*scale,0,.23f*scale},{},scale,radius,-1.f,previous);
+        };
+        const auto down=downFit(.12f,false);
+        Check(!down.hide && down.frontClearance>.20f && down.shift.x<-.15f*scale &&
+              Dist(down.eyeDelta,{})==0,"look down retracts armor without moving eyes");
+        Check(Dist(down.Bend(rest.left),looking.left)<1e-6f,"shoulder stays on retracted armor");
+        const auto inside=downFit(-.03f,false);
+        Check(inside.clearance>.19f && inside.frontBlocked && inside.hide,"height alone misses inside view");
+        Check(!downFit(0,false).hide && downFit(0,true).hide && !downFit(.03f,true).hide,
+              "front guard has a stable recovery margin");
+        Check(downFit(0,false,.05f).hide,"either eye can require more clearance");
         auto crouch=rest;
-        const auto blocked=FitTorso(crouch,{0,0,-.1f*scale},{},scale,.04f);
+        const auto blocked=FitTorso(crouch,{0,0,-.1f*scale},{},scale,.04f,0,false);
         Check(blocked.hide && blocked.shift.z>=-.201f*scale,"deep crouch hides both eyes together");
         auto shallow=rest;
-        const auto safe=FitTorso(shallow,{0,0,.06f*scale},{},scale,.04f);
+        const auto safe=FitTorso(shallow,{0,0,.06f*scale},{},scale,.04f,0,false);
         Check(!safe.hide && safe.shift.z<-.14f*scale,"collar retracts before cutoff");
     }
     History h{4,5,6,7,8,10000000,{},{},{}};
