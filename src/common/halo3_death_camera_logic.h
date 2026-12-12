@@ -55,6 +55,14 @@ inline bool HeadBasis(Vec cameraForward, Vec cameraUp, Quat head, float entryYaw
     return true;
 }
 
+// Offset along the fallen head's visor axis, never along the downturned
+// gaze. Filter this point once so rotation cannot feed back into tracking.
+inline Vec VisorPoint(Vec head,Vec outward,float scale,int forwardCm) noexcept
+{
+    if(!(scale>=.01f && scale<=10.f) || !Normalize(outward)) return head;
+    return head+outward*(scale*.01f*std::clamp(forwardCm,0,25));
+}
+
 // Keep the local body's motion continuous across repeats of the same
 // animation sample. Cap the lag in world space during fast ragdoll travel.
 struct HeadFilter {

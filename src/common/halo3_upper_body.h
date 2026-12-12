@@ -69,7 +69,7 @@ struct EyeFit {
 // already move the center camera. Do not filter either or add them twice.
 struct FollowOptions {
     bool enabled{};
-    int smoothing=75, bob=15, forwardCm=0, upCm=0;
+    int smoothing=75, bob=15;
 };
 struct HeadFollow {
     EyeFit calibration{};
@@ -97,8 +97,6 @@ struct HeadFollow {
             f+=std::clamp(x*heading.x+y*heading.y+.04f-f,-.06f,.06f);
             s=std::clamp(y*heading.x-x*heading.y,-.035f,.035f);
             z+=std::clamp(dz-z,-.08f,.08f)*(.01f*std::clamp(opt.bob,0,100));
-            f=std::clamp(f+.01f*opt.forwardCm,-.05f,.16f);
-            z=std::clamp(z+.01f*opt.upCm,-.10f,.10f);
         }
         const float tau=.003f*std::clamp(opt.smoothing,0,100);
         const float gain=dt/(tau+dt);
@@ -115,6 +113,52 @@ struct HeadFollow {
     }
     V Offset(V h,float scale) const noexcept {
         return {(h.x*forward-h.y*side)*scale,(h.y*forward+h.x*side)*scale,up*scale};
+    }
+};
+
+// Manual trim is relative to the tracked view, outside animation filtering
+// and torso placement. The camera is already tracked, so add no HMD pose here.
+struct ViewTrim {
+    V heading{};
+    float coupledWeight{};
+    // Ease only the animated correction on a mode switch, never HMD tracking.
+    V Base(V fit,bool decoupled,float dt) noexcept {
+        const float goal=decoupled ? 0.f : 1.f;
+        if(!(dt>0.f && dt<=.075f)) coupledWeight=goal;
+        else coupledWeight+=std::clamp(goal-coupledWeight,-dt*3.f,dt*3.f);
+        return {fit.x*coupledWeight,fit.y*coupledWeight,fit.z*coupledWeight};
+    }
+    V Step(V gaze,V cameraUp,float scale,float dt,int forwardCm,int upCm,int downCm) noexcept {
+        if(!(dt>0.f && dt<=.075f)) heading={};
+        if(!(scale>=.01f && scale<=10.f) || !std::isfinite(gaze.z)) return {};
+        const float n=std::hypot(gaze.x,gaze.y);
+        // Do not amplify horizontal tracking noise near vertical. On entry
+        // looking straight down, camera up points toward the front of the visor.
+        if(std::isfinite(n) && n>.20f) {
+            const V target{gaze.x/n,gaze.y/n,0};
+            // Bound re-acquisition after the player crosses vertical.
+            if(heading.x!=0.f || heading.y!=0.f) {
+                const float angle=std::atan2(heading.x*target.y-heading.y*target.x,
+                                            heading.x*target.x+heading.y*target.y);
+                if(std::fabs(angle)>dt*8.f) {
+                    const float turn=std::copysign(dt*8.f,angle);
+                    const float c=std::cos(turn),s=std::sin(turn);
+                    heading={heading.x*c-heading.y*s,heading.x*s+heading.y*c,0};
+                } else heading=target;
+            } else heading=target;
+        }
+        else if(heading.x==0.f && heading.y==0.f) {
+            const float length=std::hypot(cameraUp.x,cameraUp.y);
+            if(length>.01f && std::isfinite(length)) {
+                const float sign=gaze.z>0.f ? -1.f : 1.f;
+                heading={sign*cameraUp.x/length,sign*cameraUp.y/length,0};
+            }
+        }
+        // Smoothstep from about 20 to 75 degrees, with zero slope at both ends.
+        const float t=std::clamp((-gaze.z-.342f)/.624f,0.f,1.f);
+        const float extra=t*t*(3.f-2.f*t)*std::clamp(downCm,0,12);
+        const float along=scale*.01f*(std::clamp(forwardCm,-8,10)+extra);
+        return {heading.x*along,heading.y*along,scale*.01f*std::clamp(upCm,-8,10)};
     }
 };
 
@@ -228,11 +272,11 @@ struct Alignment {
     }
 };
 inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
-                          float viewZ,bool wasBlocked,bool adaptive=false,bool rigid=false) noexcept {
+                          float viewZ,bool wasBlocked,bool adaptive=false,bool rigid=false,V trim={}) noexcept {
     Alignment a{};
     if(!b.valid || !(scale>=.01f && scale<=10.f)) return a;
     a.rigid=rigid;
-    a.eyeDelta=delta;
+    a.eyeDelta={delta.x+trim.x,delta.y+trim.y,delta.z+trim.z};
     a.waist=b.pivot.z-.50f*scale;
     a.invHeight=1.f/(.50f*scale);
     const float x=(eye.x+delta.x-b.pivot.x)/scale;
@@ -263,11 +307,14 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
     // Retract the upper section smoothly, then suppress it on deep crouches.
     const float t=std::clamp((.185f-(z-dz-radius))/.07f,0.f,1.f);
     a.shift.z-=.06f*scale*t*t*(3.f-2.f*t);
-    a.clearance=z-a.shift.z/scale-radius;
+    // Only the clearance check sees the extra camera motion. Fitting the
+    // suit to the trimmed eye would pull the chest along with the sliders.
+    a.clearance=z+(trim.z-a.shift.z)/scale-radius;
     // Check the plate slightly below the sockets too. The waist-anchored
     // bend moves that point only 84% as far as the shoulder plane.
     const float lower=rigid ? 1.f : .84f;
-    a.frontClearance=along-(std::max)(longitudinal,lower*longitudinal)-radius;
+    const float eyeAlong=along+(trim.x*b.forward.x+trim.y*b.forward.y)/scale;
+    a.frontClearance=eyeAlong-(std::max)(longitudinal,lower*longitudinal)-radius;
     // Lower the collar and draw it back progressively before hiding it.
     // Both sockets and the skin use this same bend. The eye never moves.
     float relief=0.f;
@@ -280,7 +327,7 @@ inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
         const float drop=(std::min)(.05f*relief,(std::max)(0.f,.20f+a.shift.z/scale));
         a.shift.z-=drop*scale;
         a.clearance+=drop;
-        a.frontClearance=along-(std::max)(longitudinal-extra,lower*(longitudinal-extra))-radius;
+        a.frontClearance=eyeAlong-(std::max)(longitudinal-extra,lower*(longitudinal-extra))-radius;
     }
     const float required=.16f*down-.06f*relief+(wasBlocked ? .02f : 0.f);
     a.frontBlocked=down>(wasBlocked ? .10f : .20f) && a.frontClearance<required;

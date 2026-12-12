@@ -94,7 +94,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
        !t.referenceEpoch || t.timeNs<=0 || t.locomotionBlocked) return 3;
     h3_upper::BodyInput input{};
     const bool upright=g_config.halo3_upright_torso;
-    h3_upper::V root{},gaze{};
+    h3_upper::V root{},gaze{},cameraUp{};
     bool haveRoot=false;
     float viewZ=0.f;
     __try {
@@ -105,6 +105,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         std::memcpy(&input.eye,camera,sizeof(input.eye));
         // Same center forward vector as the stereo render loop, before IPD.
         std::memcpy(&gaze,static_cast<const uint8_t*>(camera)+0x0C,sizeof(gaze));
+        std::memcpy(&cameraUp,static_cast<const uint8_t*>(camera)+0x18,sizeof(cameraUp));
         viewZ=gaze.z;
         if(!std::isfinite(viewZ)) return 6;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 7; }
@@ -123,9 +124,13 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     float marker[3]{};
     const bool measured=g_baseCamValid.load(std::memory_order_acquire) &&
         Halo3HeadlessMarker(rig.unit,rig.generation,marker);
-    const auto delta=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
-        {g_config.halo3_follow_head,g_config.halo3_head_smoothing,g_config.halo3_head_bob,
-         g_config.halo3_head_forward_cm,g_config.halo3_head_up_cm});
+    const bool decoupled=g_config.halo3_decoupled_hmd;
+    const auto fitted=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
+        {g_config.halo3_follow_head && !decoupled,g_config.halo3_head_smoothing,g_config.halo3_head_bob});
+    static thread_local h3_upper::ViewTrim viewTrim{};
+    const auto delta=viewTrim.Base(fitted,decoupled,input.dt);
+    const auto trim=viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
+                                  g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     float radius=.035f;
     for(int eye=0;eye<2;++eye) {
         float offset[3]{},orientation[4]{};
@@ -148,13 +153,13 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
     static thread_local bool blocked=false;
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
-                                      g_config.halo3_adaptive_chest,pair.suit.active);
+                                      g_config.halo3_adaptive_chest,pair.suit.active,trim);
     blocked=pair.alignment.frontBlocked;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);
     runtime.frontMm.store(int(pair.alignment.frontClearance*1000.f),std::memory_order_relaxed);
     if(pair.alignment.hide) runtime.linkedHidden.fetch_add(1,std::memory_order_relaxed);
     if(measured) {
-        const float along=((marker[0]-base.x)*pose.forward.x+(marker[1]-base.y)*pose.forward.y)/scale;
+        const float along=((marker[0]-base.x)*nativeHeading.x+(marker[1]-base.y)*nativeHeading.y)/scale;
         const float height=(marker[2]-base.z)/scale;
         if(std::fabs(along)<1.f && std::fabs(height)<1.f) {
             runtime.headForwardMm.store(int(along*1000.f),std::memory_order_relaxed);
@@ -162,8 +167,10 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             runtime.linkedMarkers.fetch_add(1,std::memory_order_relaxed);
         }
     }
-    runtime.eyeForwardMm.store(int(fit.forward*1000.f),std::memory_order_relaxed);
-    runtime.eyeUpMm.store(int(fit.up*1000.f),std::memory_order_relaxed);
+    const auto applied=pair.alignment.eyeDelta;
+    const auto flat=viewTrim.heading;
+    runtime.eyeForwardMm.store(int((applied.x*flat.x+applied.y*flat.y)*1000.f/scale),std::memory_order_relaxed);
+    runtime.eyeUpMm.store(int(applied.z*1000.f/scale),std::memory_order_relaxed);
     runtime.clearanceMm.store(int(pair.alignment.clearance*1000.f),std::memory_order_relaxed);
     pair.upperBody=pose;
     pair.upperDt=input.dt;

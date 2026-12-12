@@ -1342,6 +1342,9 @@ namespace
             if (g_config.halo3_death_camera == 2)
             {
                 changed |= ImGui::Checkbox("Full rotation with the body", &g_config.halo3_death_full_rotation);
+                changed |= vr_menu::SliderInt("Ragdoll camera forward", &g_config.halo3_ragdoll_forward_cm, 0, 25, "%d cm");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Move out toward the visor during Follow body. Zero restores the head marker.");
                 ImGui::TextDisabled("Follow the fallen character's head. Full rotation follows flips.");
             }
         }
@@ -3587,15 +3590,32 @@ namespace
                 changed |= ImGui::Checkbox("Adaptive chest clearance (armor)", &g_config.halo3_adaptive_chest);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Ease the armor down and back when looking down. Disable to restore the earlier cutoff.");
-                changed |= ImGui::Checkbox("Follow Spartan head position (camera only)", &g_config.halo3_follow_head);
+                ImGui::TextDisabled("On-foot camera (Halo 3)");
+                if (ImGui::Checkbox("Decoupled HMD camera (experimental)", &g_config.halo3_decoupled_hmd)) {
+                    if (g_config.halo3_decoupled_hmd) g_config.halo3_follow_head=false;
+                    changed=true;
+                }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Follow filtered head movement while on foot. Rotation stays with your headset. Disable if uncomfortable.");
-                if (g_config.halo3_follow_head) {
+                    ImGui::SetTooltip("Start from your tracked view. Ignore animated head offsets and character facing. Gameplay aim stays unchanged.");
+                bool follow=g_config.halo3_follow_head && !g_config.halo3_decoupled_hmd;
+                if (ImGui::Checkbox("Follow Spartan head position (camera only)", &follow)) {
+                    g_config.halo3_follow_head=follow;
+                    if (follow) g_config.halo3_decoupled_hmd=false;
+                    changed=true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Follow the animated head position. Your headset controls all view rotation.");
+                if (follow) {
                     changed |= vr_menu::SliderInt("Head animation smoothing", &g_config.halo3_head_smoothing, 0, 100, "%d%%");
                     changed |= vr_menu::SliderInt("Vertical head motion", &g_config.halo3_head_bob, 0, 100, "%d%%");
-                    changed |= vr_menu::SliderInt("Head position forward", &g_config.halo3_head_forward_cm, -5, 5, "%d cm");
-                    changed |= vr_menu::SliderInt("Head position up", &g_config.halo3_head_up_cm, -5, 5, "%d cm");
+                } else if (!g_config.halo3_decoupled_hmd) {
+                    ImGui::TextDisabled("Both off uses the calibrated view.");
                 }
+                changed |= vr_menu::SliderInt("Camera forward / back", &g_config.halo3_head_forward_cm, -8, 10, "%d cm");
+                changed |= vr_menu::SliderInt("Camera up / down", &g_config.halo3_head_up_cm, -8, 10, "%d cm");
+                changed |= vr_menu::SliderInt("Extra forward when looking down", &g_config.halo3_look_down_cm, 0, 12, "%d cm");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Gradually move forward as you look down. Zero disables this motion in all on-foot views.");
                 changed |= ImGui::Checkbox("Chest armor only", &g_config.halo3_linked_armor_only);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Hide the shared body mesh. Turn this off if the armor leaves gaps or disappears.");

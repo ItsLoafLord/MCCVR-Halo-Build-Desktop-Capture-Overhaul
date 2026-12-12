@@ -18,9 +18,15 @@ The chest and shoulder anchors bend together about an estimated waist plane. The
 
 **Adaptive chest clearance (armor)** defaults on. As the estimated gap narrows while looking down, the upper armor and both sockets ease back and down by up to another 5 cm each. At maximum relief the front guard hides below 10 cm and restores at 12 cm. The vertical cutoff stays at 14.5 cm. Test for visible armor interiors as well as disappearance. The estimate cannot guarantee a clear view.
 
-**Follow Spartan head position (camera only)** defaults off. Turn it on to keep sampling the animated head relative to the native camera after calibration. This only affects the rendered view and hand positions. Rotation still comes from the headset. Forward travel is limited to 6 cm around calibration, sideways travel to 3.5 cm and vertical motion to 8 cm before scaling. Smoothing defaults to 75% and vertical motion to 15%. Forward and up trims range from -5 to +5 cm within the movement limits. Missing samples hold the offset. Disabling follow eases back to the fixed fit.
+**Decoupled HMD camera (experimental)** defaults off. This keeps the regular tracked game view, including the existing lean and crouch settings. The linked camera ignores the animated head and the character-facing calibration. The two camera toggles are mutually exclusive. Both off uses the original calibrated view. Upright VR torso and Adaptive chest clearance remain independent.
 
-Disable all three options to compare with Build 82. Check near cover and while crouching with follow on and off. Compare the reticle with actual impacts and have another player check animations and hit registration. Neither option changes torso heading, game aim or simulation. The linked mode still requires the multiplayer Spartan. Campaign characters are outside this test.
+**Follow Spartan head position (camera only)** defaults off. Turn it on to keep sampling the animated head relative to the native camera after calibration. This only affects the rendered view and hand positions. Rotation still comes from the headset. Forward travel is limited to 6 cm around calibration, sideways travel to 3.5 cm and vertical motion to 8 cm before scaling. Smoothing defaults to 75% and vertical motion to 15%. Missing samples hold the offset. Disabling follow eases back to the fixed fit.
+
+**Camera forward / back** and **Camera up / down** apply in all three on-foot views. They reuse saved trim values and range from -8 to +10 cm. **Extra forward when looking down** adds 0–12 cm (default 6) along the headset’s horizontal heading, gradually from 20 to 75 degrees down. Near vertical the heading holds steady. Manual and pitch adjustments are applied outside the animation limits and the torso placement. The final eye position determines clearance.
+
+Under **Death Camera (Halo 3)** select **Follow body** to set **Ragdoll camera forward** (0–25 cm, default 10). The offset follows the fallen head’s forward axis before position smoothing. Stock and free cameras are unchanged.
+
+Disable both camera toggles, upright torso and adaptive clearance and zero the three on-foot sliders to compare with Build 82. Check near cover and while crouching with follow on and off. Compare the reticle with actual impacts and have another player check animations and hit registration. Neither option changes torso heading, game aim or simulation. The linked mode still requires the multiplayer Spartan. Campaign characters are outside this test.
 
 ## Building
 

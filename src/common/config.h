@@ -816,6 +816,9 @@ struct Config
     bool halo3_upright_torso = false; // Local MP Spartan render pose only
     bool halo3_adaptive_chest = true;
     bool halo3_follow_head = false;
+    bool halo3_decoupled_hmd = false;
+    int halo3_look_down_cm = 6;
+    int halo3_ragdoll_forward_cm = 10;
     int halo3_head_smoothing = 75;
     int halo3_head_bob = 15;
     int halo3_head_forward_cm = 0;

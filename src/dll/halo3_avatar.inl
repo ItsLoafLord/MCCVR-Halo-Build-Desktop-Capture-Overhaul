@@ -215,9 +215,14 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
             if (!followBody) return true;
             if (!carriedOrigin) return false;
             static thread_local halo3_death_camera::HeadFilter filter;
-            if (Halo3HeadlessMarker(unit,generation,carriedOrigin,nullptr,true)) {
-                filter.Step(corpse,Sight_NowUs(),{carriedOrigin[0],carriedOrigin[1],carriedOrigin[2]},
-                            g_worldScale.load(std::memory_order_relaxed));
+            Halo3Matrix4x3 marker{};
+            if (Halo3HeadlessMarker(unit,generation,carriedOrigin,&marker,true)) {
+                const float scale=g_worldScale.load(std::memory_order_relaxed);
+                const auto target=halo3_death_camera::VisorPoint(
+                    {carriedOrigin[0],carriedOrigin[1],carriedOrigin[2]},
+                    {marker.forward[0],marker.forward[1],marker.forward[2]},
+                    scale,g_config.halo3_ragdoll_forward_cm);
+                filter.Step(corpse,Sight_NowUs(),target,scale);
             } else if (filter.owner!=corpse) return false;
             // Hold the same filtered point for a missing marker instead of
             // alternating between the render pose and the simulation pose.
@@ -627,14 +632,16 @@ void ReportHalo3Avatar() {
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
                 LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
-                    "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu adaptive=%d follow=%d smoothing=%d bob=%d trim=%d/%d cm upright=%d upright pairs=%llu",
+                    "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu adaptive=%d follow=%d smoothing=%d bob=%d trim=%d/%d cm upright=%d upright pairs=%llu "
+                    "decoupled=%d look-down=%d cm ragdoll=%d cm",
                     r.linkedMarkers.exchange(0),r.headForwardMm.load(),r.headUpMm.load(),
                     r.eyeForwardMm.load(),r.eyeUpMm.load(),r.clearanceMm.load(),r.linkedHidden.exchange(0),
                     r.shoulderMaxMm.exchange(0),r.linkedSupport.exchange(0),int(g_config.halo3_linked_armor_only),
                     r.frontMm.load(),r.frontHidden.exchange(0),int(g_config.halo3_adaptive_chest),
-                    int(g_config.halo3_follow_head),g_config.halo3_head_smoothing,g_config.halo3_head_bob,
+                    int(g_config.halo3_follow_head && !g_config.halo3_decoupled_hmd),g_config.halo3_head_smoothing,g_config.halo3_head_bob,
                     g_config.halo3_head_forward_cm,g_config.halo3_head_up_cm,
-                    int(g_config.halo3_upright_torso),r.suitPairs.exchange(0));
+                    int(g_config.halo3_upright_torso),r.suitPairs.exchange(0),
+                    int(g_config.halo3_decoupled_hmd),g_config.halo3_look_down_cm,g_config.halo3_ragdoll_forward_cm);
             }
 #else
             if(chestPairs && g_config.halo3_linked_arms) LOG("Halo 3 linked arms: Rust unavailable, using C++ arms");

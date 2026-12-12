@@ -96,11 +96,9 @@ int main() {
           !Dist(delta,follow.Step(base,{0,0,9},true,heading,1,.014f,opt)),"invalid samples hold position");
     opt.bob=0;
     opt.smoothing=0;
-    opt.forwardCm=-3;
-    opt.upCm=-1;
     for(int i=0;i<50;++i) delta=follow.Step(base,moved,true,heading,1,.014f,opt);
-    Check(std::fabs(delta.x-(fixed.x+.03f))<.0001f && std::fabs(delta.z-(fixed.z-.01f))<.0001f,
-          "zero bob and manual trim");
+    Check(std::fabs(delta.x-(fixed.x+.06f))<.0001f && std::fabs(delta.z-fixed.z)<.0001f,
+          "zero bob keeps vertical calibration independent of manual trim");
     opt.enabled=false;
     for(int i=0;i<60;++i) delta=follow.Step(base,moved,true,heading,1,.014f,opt);
     Check(!follow.live && !Dist(delta,fixed),"switch off smoothly restores fixed calibration");
@@ -108,8 +106,45 @@ int main() {
     Check(!Dist(base,follow.Step(base,moved,true,heading,1,0,opt)) && !follow.live,
           "new owner clears all camera history");
     for(float scale : {.33f,1.f,2.f}) {
+        ViewTrim trim{};
+        Check(!Dist(trim.Base(marker,false,0),marker),"normal mode keeps marker correction");
+        for(int frame=0;frame<30;++frame) trim.Base(marker,true,.014f);
+        Check(!Dist(trim.Base({.15f,.12f,.02f},true,.014f),{}),"decoupled ignores animated motion");
+        Check(!Dist(trim.Base(marker,true,0),{}),"tracking reset starts decoupled immediately");
+        const V up{0,0,1};
+        auto levelTrim=trim.Step(heading,up,scale,0,5,-3,6);
+        Check(Dist(levelTrim,{.05f*scale,0,-.03f*scale})<1e-6f,"level manual trim in metres");
+        float previous=0;
+        for(int degree=0;degree<=90;++degree) {
+            const float angle=degree*.0174532925f;
+            const V view{std::cos(angle),0,-std::sin(angle)};
+            const V travel=trim.Step(view,up,scale,.014f,0,0,6);
+            Check(travel.x>=previous && travel.x-previous<.003f*scale && travel.z==0,
+                  "downward ramp continuous and horizontal");
+            previous=travel.x;
+        }
+        Check(std::fabs(previous/scale-.06f)<1e-6f,"look-down reaches configured limit");
+        Check(Dist(trim.Step({-.001f,.003f,-1},heading,scale,.014f,0,0,6),
+                   {.06f*scale,0,0})<1e-6f,"near vertical yaw noise cannot swing offset");
+        Check(trim.Step({-1,0,0},up,scale,.014f,5,0,0).x>0.f,"no backward snap crossing vertical");
+        Check(Dist(trim.Step({0,0,-1},{0,1,0},scale,0,0,0,6),{0,.06f*scale,0})<1e-6f,
+              "fresh downward view uses visor up instead of stale heading");
+        Check(!Dist(trim.Step({0,0,-1},heading,scale,.014f,0,0,0),{}),"zero disables pitch travel");
         Body b{{0,.25f*scale,0},{0,-.25f*scale,0},heading,{},1,0,1};
         const auto rest=b;
+        for(bool rigid : {false,true}) {
+            auto untrimmed=b,trimmed=b;
+            V eye{.12f*scale,0,.23f*scale};
+            const auto before=FitTorso(untrimmed,eye,{},scale,.035f,-1,false,false,rigid);
+            const auto after=FitTorso(trimmed,eye,{},scale,.035f,-1,false,false,rigid,levelTrim);
+            Check(!Dist(after.eyeDelta,levelTrim) && !Dist(trimmed.left,untrimmed.left) &&
+                  std::fabs(after.frontClearance-before.frontClearance-.05f)<1e-6f &&
+                  std::fabs(after.clearance-before.clearance+.03f)<1e-6f,
+                  "torso does not cancel trim and safety uses the final eye");
+            auto high=b;
+            const auto beyond=FitTorso(high,eye,{.16f*scale,0,0},scale,.035f,0,false,false,rigid,levelTrim);
+            Check(std::fabs(beyond.eyeDelta.x/scale-.21f)<1e-6f,"manual trim works past animation limit");
+        }
         auto a=FitTorso(b,{.15f*scale,.08f*scale,.20f*scale},{},scale,.036f,0,false);
         Check(a.active && !a.hide && a.clearance>.16f,"normal lean leaves both eyes clear");
         const V waist{0,0,-.5f*scale};

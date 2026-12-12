@@ -1588,6 +1588,18 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_adaptive_chest);
             continue;
         }
+        if (!strcmp(key, "halo3_decoupled_hmd")) {
+            ParseBoolSetting(key, val, g_config.halo3_decoupled_hmd);
+            continue;
+        }
+        if (!strcmp(key, "halo3_look_down_cm")) {
+            g_config.halo3_look_down_cm = std::clamp(atoi(val), 0, 12);
+            continue;
+        }
+        if (!strcmp(key, "halo3_ragdoll_forward_cm")) {
+            g_config.halo3_ragdoll_forward_cm = std::clamp(atoi(val), 0, 25);
+            continue;
+        }
         if (!strcmp(key, "halo3_follow_head")) {
             ParseBoolSetting(key, val, g_config.halo3_follow_head);
             continue;
@@ -1601,11 +1613,11 @@ void ConfigLoad(const wchar_t* path)
             continue;
         }
         if (!strcmp(key, "halo3_head_forward_cm")) {
-            g_config.halo3_head_forward_cm = std::clamp(atoi(val), -5, 5);
+            g_config.halo3_head_forward_cm = std::clamp(atoi(val), -8, 10);
             continue;
         }
         if (!strcmp(key, "halo3_head_up_cm")) {
-            g_config.halo3_head_up_cm = std::clamp(atoi(val), -5, 5);
+            g_config.halo3_head_up_cm = std::clamp(atoi(val), -8, 10);
             continue;
         }
         if (!strcmp(key, "halo3_linked_armor_only")) {
@@ -3680,6 +3692,9 @@ void ConfigSave()
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
     fprintf(f, "halo3_upright_torso = %d\n", int(g_config.halo3_upright_torso));
     fprintf(f, "halo3_adaptive_chest = %d\n", int(g_config.halo3_adaptive_chest));
+    fprintf(f, "halo3_decoupled_hmd = %d\n", int(g_config.halo3_decoupled_hmd));
+    fprintf(f, "halo3_look_down_cm = %d\n", g_config.halo3_look_down_cm);
+    fprintf(f, "halo3_ragdoll_forward_cm = %d\n", g_config.halo3_ragdoll_forward_cm);
     fprintf(f, "halo3_follow_head = %d\n", int(g_config.halo3_follow_head));
     fprintf(f, "halo3_head_smoothing = %d\n", int(g_config.halo3_head_smoothing));
     fprintf(f, "halo3_head_bob = %d\n", int(g_config.halo3_head_bob));

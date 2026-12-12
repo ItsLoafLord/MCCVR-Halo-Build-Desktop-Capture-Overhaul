@@ -181,6 +181,13 @@ void TestDeathCamera()
     using namespace halo3_death_camera;
     Vec forward{}, up{};
     const Vec north{1,0,0}, worldUp{0,0,1};
+    const Vec origin{3,4,5};
+    auto visor=VisorPoint(origin,north*2.f,.33f,10);
+    Check(std::abs(visor.x-3.033f)<.00001f && visor.z==5.f,"visor distance respects scale");
+    visor=VisorPoint(origin,worldUp*-1.f,1.f,10);
+    Check(visor.x==3.f && std::abs(visor.z-4.9f)<.00001f,"visor travels with a fallen head");
+    Check(VisorPoint(origin,north,1.f,0).x==3.f && VisorPoint(origin,{},1.f,10).x==3.f &&
+          VisorPoint(origin,north,0.f,10).x==3.f,"invalid or disabled visor uses marker");
     Check(HeadBasis(north, worldUp, {}, 0.f, forward, up) &&
           Dot(forward,north) > .999f && Dot(up,worldUp) > .999f,
           "neutral tracking preserves the level camera basis");
