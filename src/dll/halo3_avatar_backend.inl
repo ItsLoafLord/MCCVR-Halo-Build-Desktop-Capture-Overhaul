@@ -1,4 +1,5 @@
 #include "game_tls.h"
+#include "halo3_chest.h"
 // Optional H3 full-world avatar. Native cached palettes are never modified.
 // The only skinning replacement is the exact mesh upload's private Map buffer.
 #include "../common/halo3_carried_pose.h"
@@ -16,7 +17,14 @@ struct Runtime {
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
-    std::atomic<uint64_t> chestUploads{0};
+    std::atomic<uint64_t> chestUploads{0}, chestWrites{0}, chestMeshes{0};
+    std::atomic<uint64_t> chestAllowed{0}, chestExact{0}, chestDirect{0}, chestRejected{0};
+    std::atomic<uintptr_t> chestRejectedCaller{0}, lastMapCaller{0}, lastCommitCaller{0};
+    std::atomic<uint64_t> chestMaps{0}, chestDirectMaps{0}, chestDirectCommits{0};
+    std::atomic<uint64_t> chestColor{0}, chestDepth{0}, chestUnclassified{0};
+    std::atomic<uint64_t> chestLeft{0}, chestRight{0};
+    std::atomic<uint32_t> chestIds[halo3_avatar::RegionCapacity]{};
+    std::atomic<uint32_t> chestRegionCount{0};
     std::atomic<uint32_t> chestVisible{0}, chestSelected{0}, chestModel{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
@@ -59,6 +67,7 @@ struct Pair {
     float eyeOrigin[3]{}, carriedOffset[3]{};
     int chestRegion=-1;
     uint32_t chestTag{};
+    uint16_t chestMask{};
     bool chestModelValid=false;
     bool chestOnly=false, hideCarriedChest=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
@@ -87,6 +96,8 @@ void AdoptReceipt(const FpReceipt& receipt) {
 }
 struct UploadScope {Candidate* candidate{};unsigned first{},count{};void* mapped{};uint32_t bytes{};
     uint32_t object=UINT32_MAX, model{}, meshRegion{};
+    uint64_t nonce{};
+    bool ambiguous=false;
 };
 thread_local UploadScope uploadScope;
 bool BeginPairState() noexcept {
@@ -97,6 +108,7 @@ bool BeginPairState() noexcept {
 }
 void EndPairState() noexcept {
     if(pair.nestedDepth){--pair.nestedDepth;return;}
+    halo3_chest::target=halo3_chest::Target::Idle;
     const bool leased=pair.leased;pair={};uploadScope={};if(leased)runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
 }
 struct RegionScope {
@@ -123,6 +135,14 @@ bool SeatBodyCurrent() noexcept {
     return pair.seatBody&&!pair.rejected&&!pair.nestedDepth&&
         (pair.headCamera ? HeadCameraGate() : SeatBodyGate())&&
         pair.seatGeneration==runtime.generation.load(std::memory_order_acquire);
+}
+// A zero guest return is ambiguous. Only the owning thread of a live stereo
+// eye may use it, after the normal local object and camera checks.
+bool LocalHeadEye() noexcept {
+    const int eye=g_stereoEye.load(std::memory_order_relaxed);
+    return (eye==0 || eye==1) && pair.leased && pair.nonce && pair.headCamera &&
+        pair.seatUnit!=UINT32_MAX && (pair.seatUnit>>16) && pair.seatGeneration &&
+        runtime.enabled.load(std::memory_order_acquire) && !runtime.faulted.load(std::memory_order_acquire);
 }
 // Each entry belongs to an exact native mesh and equipped item. The first
 // eye advances the filter. Subsequent passes use the same output for the pair.
@@ -165,6 +185,13 @@ void OffsetChestUpload() noexcept {
     const auto& u = uploadScope;
     if (!u.mapped || !u.bytes || u.bytes % sizeof(halo3_avatar::GpuMatrix) ||
         u.bytes > sizeof(halo3_avatar::GpuPose)) return;
+    runtime.chestUploads.fetch_add(1, std::memory_order_relaxed);
+    using halo3_chest::Target;
+    auto& targetCount = halo3_chest::target==Target::Color ? runtime.chestColor :
+        halo3_chest::target==Target::DepthOnly ? runtime.chestDepth : runtime.chestUnclassified;
+    targetCount.fetch_add(1, std::memory_order_relaxed);
+    // Do not read mapped write-combined memory for an unshifted chest.
+    if (pair.carriedOffset[0]==0.f && pair.carriedOffset[1]==0.f) return;
     halo3_avatar::GpuPose original;
     volatile bool saved = false;
     __try {
@@ -179,7 +206,7 @@ void OffsetChestUpload() noexcept {
                             &value, sizeof(value));
             }
         }
-        runtime.chestUploads.fetch_add(1, std::memory_order_relaxed);
+        runtime.chestWrites.fetch_add(1, std::memory_order_relaxed);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if (saved) {
             __try { std::memcpy(u.mapped, original.data(), u.bytes); }
@@ -385,10 +412,23 @@ uint64_t __fastcall ExcludeHook(int32_t user,uint32_t object) {
     uint64_t result=0;
     __try {
         result=runtime.exclude(user,object);
-        // Preserve every other predicate caller, all attached weapons and all
-        // remote/split-screen users. Full object salt was validated at Begin.
-        if(result&&HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x252C7A&&user==0&&
-           ((object==pair.unit&&PairCurrent())||(object==pair.seatUnit&&SeatBodyCurrent())))result=0;
+        // Keep the original call site requirement for seated, fallen and IK
+        // bodies. Only the on-foot chest has a direct-call exception.
+        if(user==0 && object!=UINT32_MAX &&
+           ((object==pair.unit&&PairCurrent())||(object==pair.seatUnit&&SeatBodyCurrent()))) {
+            const uintptr_t caller=HALOMCCVR_GAME_RETURN_ADDRESS();
+            const bool exact=caller==runtime.base+0x252C7A;
+            const bool chest=pair.chestOnly && object==pair.seatUnit;
+            const bool direct=chest && HALOMCCVR_GAME_CALLER_UNKNOWN(caller) && LocalHeadEye();
+            if(chest) {
+                auto& counter=!result ? runtime.chestAllowed : exact ? runtime.chestExact :
+                    direct ? runtime.chestDirect : runtime.chestRejected;
+                counter.fetch_add(1,std::memory_order_relaxed);
+                if(result && !exact && !direct)
+                    runtime.chestRejectedCaller.store(caller,std::memory_order_relaxed);
+            }
+            if(result && (exact || direct)) result=0;
+        }
     } __finally {runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
     return result;
 }
@@ -442,7 +482,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         else if(extra!=0)why=2;
         else if(regions!=known->regions)why=3;
         else {
-            uint16_t hidden=known->head;
+            uint16_t hidden=known->head, retained=0;
             if (pair.chestOnly || pair.hideCarriedChest) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
                 if (pair.chestOnly && !chest) runtime.missingChest.fetch_add(1,std::memory_order_relaxed);
@@ -451,8 +491,10 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                     // A recognised headless rig can still be inspected without string IDs.
                     uint16_t selected=chest;
                     if (pair.chestRegion==-2) selected=0;
-                    if (pair.chestRegion>=0 && unsigned(pair.chestRegion)<regions)
-                        selected=uint16_t(1u<<pair.chestRegion) & ~known->head;
+                    const uint16_t selectable=uint16_t(((1u<<regions)-1u) & ~known->head);
+                    halo3_chest::selectable.store(selectable,std::memory_order_relaxed);
+                    if (pair.chestRegion>=0 && unsigned(pair.chestRegion)<regions &&
+                        (selectable & (1u<<pair.chestRegion))) selected=uint16_t(1u<<pair.chestRegion);
                     uint16_t visible=0;
                     for(unsigned i=0;i<regions;++i) {
                         int16_t index=-1;
@@ -461,12 +503,17 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                     }
                     if (selected & visible) hidden |= uint16_t(~selected);
                     runtime.chestSelected.store(selected, std::memory_order_relaxed);
-                    runtime.chestVisible.store(visible & ~hidden, std::memory_order_relaxed);
+                    retained=uint16_t(visible & ~hidden);
+                    runtime.chestVisible.store(retained, std::memory_order_relaxed);
                     runtime.chestModel.store(checksum, std::memory_order_relaxed);
                 } else hidden |= chest;
             }
             if (!MaskInfoRegions(info,regions,hidden)) why=4;
             else if (pair.chestOnly && hidden!=UINT16_MAX) {
+                const int eye=g_stereoEye.load(std::memory_order_relaxed);
+                if(eye==0) runtime.chestLeft.fetch_add(1,std::memory_order_relaxed);
+                if(eye==1) runtime.chestRight.fetch_add(1,std::memory_order_relaxed);
+                pair.chestMask = retained;
                 pair.chestTag = regionScope.tag;
                 pair.chestModelValid = true;
                 runtime.chestDraws.fetch_add(1,std::memory_order_relaxed);
@@ -547,17 +594,50 @@ void __fastcall UploadHook(void* mesh,uint8_t flags) {
     __try {
         if(CarriedUpload()) SelectCarriedMesh(mesh);
         else if(PairCurrent())(void)SafeSelect(mesh,uploadScope);
+        if (uploadScope.object!=UINT32_MAX || uploadScope.candidate) {
+            uploadScope.nonce=pair.nonce;
+            if (pair.chestOnly) runtime.chestMeshes.fetch_add(1,std::memory_order_relaxed);
+        }
         runtime.upload(mesh,flags);
     } __finally {uploadScope=previous;runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
+}
+// Invoked only within the selected native upload, with the same thread-local
+// lease and a live owner. A caller we can name must always match exactly.
+bool DirectPalette() noexcept {
+    const auto& u=uploadScope;
+    if (!u.nonce || u.nonce!=pair.nonce || !pair.leased) return false;
+    if (u.candidate) {
+        const int eye=g_stereoEye.load(std::memory_order_relaxed);
+        return (eye==0 || eye==1) && u.candidate->ready && u.candidate->unit==pair.unit;
+    }
+    if (!LocalHeadEye() || u.model==UINT32_MAX || uint16_t(u.meshRegion)==UINT16_MAX) return false;
+    if (!pair.chestOnly)
+        return pair.carriedWeapon!=UINT32_MAX && (u.object==pair.seatUnit || u.object==pair.carriedWeapon);
+    const unsigned region=u.meshRegion>>16;
+    return u.object==pair.seatUnit && pair.chestModelValid && u.model==pair.chestTag &&
+        region<halo3_avatar::RegionCapacity && (pair.chestMask & (1u<<region));
 }
 void* __fastcall MapHook(int32_t slot,uint32_t bytes,uint32_t* output) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);void* result=nullptr;
     __try {
         result=runtime.map(slot,bytes,output);
-        if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5512&&
-           slot==0&&((uploadScope.candidate&&PairCurrent()&&bytes==uploadScope.count*0x30)||
-                     (uploadScope.object!=UINT32_MAX && CarriedUpload()))) {
-            uploadScope.mapped=result;uploadScope.bytes=bytes;
+        auto& u=uploadScope;
+        if(slot==0 && (u.candidate || u.object!=UINT32_MAX)) {
+            const uintptr_t caller=HALOMCCVR_GAME_RETURN_ADDRESS();
+            const bool direct=HALOMCCVR_GAME_CALLER_UNKNOWN(caller) && DirectPalette();
+            if(pair.chestOnly) runtime.lastMapCaller.store(caller,std::memory_order_relaxed);
+            // A second map before a commit makes ownership ambiguous.
+            if(u.mapped) u.ambiguous=true;
+            u.mapped=nullptr;
+            if(!u.ambiguous && result && bytes && bytes<=sizeof(halo3_avatar::GpuPose) &&
+               bytes%sizeof(halo3_avatar::GpuMatrix)==0 && (caller==runtime.base+0x2B5512 || direct) &&
+               (u.candidate ? PairCurrent() && bytes==u.count*0x30 : CarriedUpload())) {
+                u.mapped=result;u.bytes=bytes;
+                if(pair.chestOnly) {
+                    runtime.chestMaps.fetch_add(1,std::memory_order_relaxed);
+                    if(direct) runtime.chestDirectMaps.fetch_add(1,std::memory_order_relaxed);
+                }
+            }
         }
     } __finally {runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
     return result;
@@ -585,15 +665,22 @@ __declspec(noinline) bool CopyPrivate() {
 void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);
     __try {
-        if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
-           slot==0&&baseRegister==12&&uploadScope.object!=UINT32_MAX&&CarriedUpload()) {
-            if (pair.chestOnly) OffsetChestUpload();
-            else FilterCarriedUpload();
-            uploadScope.mapped=nullptr;
-        } else if(HALOMCCVR_GAME_RETURN_ADDRESS()==runtime.base+0x2B5538&&
-           slot==0&&baseRegister==12&&uploadScope.candidate&&PairCurrent()) {
-            if(CopyPrivate())runtime.uploads.fetch_add(1,std::memory_order_relaxed);
-            uploadScope.mapped=nullptr; // one private copy for this Map/Unmap
+        auto& u=uploadScope;
+        if(slot==0 && u.mapped) {
+            const uintptr_t caller=HALOMCCVR_GAME_RETURN_ADDRESS();
+            const bool direct=HALOMCCVR_GAME_CALLER_UNKNOWN(caller) && DirectPalette();
+            if(pair.chestOnly) runtime.lastCommitCaller.store(caller,std::memory_order_relaxed);
+            if(baseRegister==12 && u.nonce==pair.nonce && (caller==runtime.base+0x2B5538 || direct)) {
+                if(u.object!=UINT32_MAX && CarriedUpload()) {
+                    if(pair.chestOnly) {
+                        if(direct) runtime.chestDirectCommits.fetch_add(1,std::memory_order_relaxed);
+                        OffsetChestUpload();
+                    } else FilterCarriedUpload();
+                } else if(u.candidate && PairCurrent() && CopyPrivate()) {
+                    runtime.uploads.fetch_add(1,std::memory_order_relaxed);
+                }
+            }
+            u.mapped=nullptr; // even an unrelated commit consumes this mapping
         }
         runtime.commit(slot,baseRegister); // preserve stock exceptions/effects
     } __finally {runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}

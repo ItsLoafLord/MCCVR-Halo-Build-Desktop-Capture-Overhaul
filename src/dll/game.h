@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include "halo3_chest.h"
 
 #include "../common/converge_policy.h"
 #include "../common/first_person_view_logic.h"

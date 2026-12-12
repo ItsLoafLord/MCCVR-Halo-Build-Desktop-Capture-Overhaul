@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <cstdio>
 #include <cmath>
 #include <iterator>
 #include <string>
@@ -3577,10 +3578,22 @@ namespace
             ImGui::SetTooltip("Add the world model's chest to your regular first-person arms and legs. Full-body modes take priority.");
         if (g_config.halo3_onfoot_chest) {
             changed |= vr_menu::SliderInt("Chest forward", &g_config.halo3_chest_forward_cm, -20, 35, "%d cm");
-            int part=g_config.halo3_chest_region+2;
-            if(Combo("On-foot torso selection",&part,"Headless body preview\0Automatic\0" "Region 0\0Region 1\0Region 2\0Region 3\0Region 4\0Region 5\0Region 6\0Region 7\0Region 8\0Region 9\0Region 10\0Region 11\0Region 12\0Region 13\0Region 14\0Region 15\0")) {
-                g_config.halo3_chest_region=part-2; changed=true;
+            const uint16_t regions=halo3_chest::selectable.load(std::memory_order_relaxed);
+            const char* options[18]{"Headless body preview","Automatic"};
+            int values[18]{-2,-1};
+            char labels[16][16]{};
+            int count=2, part=g_config.halo3_chest_region==-2 ? 0 : 1;
+            for (int i=0; i<16; ++i) {
+                if (!(regions & (1u<<i))) continue;
+                std::snprintf(labels[i],sizeof(labels[i]),"Region %d",i);
+                if (g_config.halo3_chest_region==i) part=count;
+                options[count]=labels[i];
+                values[count++]=i;
             }
+            if(Combo("On-foot torso selection",&part,options,count)) {
+                g_config.halo3_chest_region=values[part]; changed=true;
+            }
+            if (!regions) ImGui::TextDisabled("Manual regions appear after the on-foot model loads.");
             ImGui::TextWrapped("Automatic uses the headless model if torso names are unavailable. Preview may show extra limbs. Full-body modes take priority.");
         }
         changed |= ImGui::Checkbox("Show full body", &g_config.body_wip);

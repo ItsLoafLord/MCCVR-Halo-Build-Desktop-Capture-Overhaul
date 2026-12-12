@@ -8,21 +8,28 @@ const uint8_t* Block(const void* p,size_t offset) {
 }
 uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions) {
     // Campaign Chief has a separately authored body region at index 1.
-    if (checksum==0x17121B0Du && nodes==51 && regions==6) return 1u<<1;
+    const bool chief=checksum==0x17121B0Du && nodes==51 && regions==6;
+    if (chief && !pair.chestOnly) return 1u<<1;
     const auto* entries=Block(model,0x10);
-    if (!entries || Read<uint32_t>(model,0x0C)!=regions || regions>halo3_avatar::RegionCapacity) return 0;
+    if (!entries || Read<uint32_t>(model,0x0C)!=regions || regions>halo3_avatar::RegionCapacity) {
+        if (pair.chestOnly) runtime.chestRegionCount.store(0,std::memory_order_release);
+        return chief ? 2u : 0u;
+    }
     const auto chest=g_halo3ChestSid.load(), torso=g_halo3TorsoSid.load();
     const auto arms=g_halo3ArmsSid.load(), legs=g_halo3LegsSid.load(), body=g_halo3BodySid.load();
     uint16_t mask=0, bodyMask=0;
     bool hasArms=false, hasLegs=false;
     for (unsigned i=0;i<regions;++i) {
         const uint32_t id=Read<uint32_t>(entries,16*i);
+        if (pair.chestOnly) runtime.chestIds[i].store(id,std::memory_order_relaxed);
         if (id==UINT32_MAX) continue;
         hasArms |= id==arms;
         hasLegs |= id==legs;
         if (id==body) bodyMask|=uint16_t(1u<<i);
         if (id==chest || id==torso) mask|=uint16_t(1u<<i);
     }
+    if (pair.chestOnly) runtime.chestRegionCount.store(regions,std::memory_order_release);
+    if (chief) return 1u<<1;
     // Some multiplayer rigs split the under-suit from the chest armour.
     if (hasArms && hasLegs) mask|=bodyMask;
     return mask;
@@ -247,6 +254,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     pair.carriedOffset[0] = x * offset;
                     pair.carriedOffset[1] = y * offset;
                 }
+                halo3_chest::target=halo3_chest::Target::Unknown;
                 runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.seatUnit=unit;
@@ -390,6 +398,8 @@ bool RemoveHalo3Avatar() {
         if(status!=MH_OK&&status!=MH_ERROR_NOT_CREATED){LOG("Halo 3 avatar CleanupRequired: hook removal failed");return false;}
         target=nullptr;
     }
+    halo3_chest::selectable.store(0,std::memory_order_relaxed);
+    r.chestRegionCount.store(0,std::memory_order_release);
     r.exclude=nullptr;r.producer=nullptr;r.regions=nullptr;r.upload=nullptr;r.map=nullptr;r.commit=nullptr;
     r.submitA=nullptr;r.submitB=nullptr;r.world=nullptr;r.base=0;r.size=0;r.generation.store(0);
     return true;
@@ -535,12 +545,43 @@ void ReportHalo3Avatar() {
         const auto chestPairs=r.chestPairs.exchange(0,std::memory_order_relaxed);
         const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
         const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);
-        if (g_config.halo3_onfoot_chest || chestPairs)
-            LOG("Halo 3 chest: on-foot pairs=%llu isolated draws=%llu missing region=%llu legacy applied=%d tracked IK=%d "
-                "palette uploads=%llu model=%08X selected=%04X visible=%04X forward=%d cm region=%d",
-                chestPairs,chestDraws,missing,int(g_bodyApplied.load()),int(g_config.experimental_body_ik),
-                r.chestUploads.exchange(0), r.chestModel.load(), r.chestSelected.load(), r.chestVisible.load(),
-                g_config.halo3_chest_forward_cm, g_config.halo3_chest_region);
+        if (g_config.halo3_onfoot_chest || chestPairs) {
+            const auto model=r.chestModel.load();
+            LOG("Halo 3 chest: on-foot pairs=%llu masked submissions=%llu (left=%llu right=%llu) missing region=%llu "
+                "legacy applied=%d tracked IK=%d palette uploads=%llu translated=%llu model=%08X selected=%04X "
+                "visible=%04X forward=%d cm region=%d",
+                chestPairs,chestDraws,r.chestLeft.exchange(0),r.chestRight.exchange(0),missing,
+                int(g_bodyApplied.load()),int(g_config.experimental_body_ik),r.chestUploads.exchange(0),
+                r.chestWrites.exchange(0),model,r.chestSelected.load(),r.chestVisible.load(),
+                g_config.halo3_chest_forward_cm,g_config.halo3_chest_region);
+            if (chestPairs || chestDraws) {
+                LOG("Halo 3 chest exclusion: already allowed=%llu exact overrides=%llu zero-caller overrides=%llu "
+                    "rejected=%llu last rejected=0x%llX",
+                    r.chestAllowed.exchange(0),r.chestExact.exchange(0),r.chestDirect.exchange(0),
+                    r.chestRejected.exchange(0),static_cast<unsigned long long>(r.chestRejectedCaller.exchange(0)));
+                LOG("Halo 3 chest palette: local meshes=%llu accepted maps=%llu zero-caller maps/commits=%llu/%llu "
+                    "last map/commit callers=0x%llX/0x%llX last bound targets at upload color/depth-only/unknown=%llu/%llu/%llu",
+                    r.chestMeshes.exchange(0),r.chestMaps.exchange(0),r.chestDirectMaps.exchange(0),
+                    r.chestDirectCommits.exchange(0),static_cast<unsigned long long>(r.lastMapCaller.exchange(0)),
+                    static_cast<unsigned long long>(r.lastCommitCaller.exchange(0)),
+                    r.chestColor.exchange(0),r.chestDepth.exchange(0),r.chestUnclassified.exchange(0));
+            }
+            // Resolve string IDs only on the worker that owns the map's string table.
+            static uint64_t shownMap=0;
+            static uint32_t shownModel=0;
+            const unsigned count=r.chestRegionCount.load(std::memory_order_acquire);
+            if (chestDraws && count && count<=halo3_avatar::RegionCapacity && g_halo3StringIds.loaded &&
+                (shownModel!=model || shownMap!=g_halo3StringIds.stamp)) {
+                for (unsigned i=0;i<count;++i) {
+                    const auto id=r.chestIds[i].load(std::memory_order_relaxed);
+                    const auto name=Halo3StringIdText(id);
+                    LOG("Halo 3 chest model %08X region %u id=%08X name=%.*s",model,i,id,
+                        name.empty()?7:int(name.size()),name.empty()?"unknown":name.data());
+                }
+                shownModel=model;
+                shownMap=g_halo3StringIds.stamp;
+            }
+        }
         const auto body=r.carriedBodySamples.exchange(0,std::memory_order_relaxed);
         const auto gun=r.carriedGunSamples.exchange(0,std::memory_order_relaxed);
         if (body||gun) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu",body,gun);

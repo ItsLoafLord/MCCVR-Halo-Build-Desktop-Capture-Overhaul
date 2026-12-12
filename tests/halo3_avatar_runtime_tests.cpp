@@ -4,10 +4,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "../src/dll/game_tls.h"
 static uintptr_t testReturnAddress=0;
+static bool testLifted=false;
+static std::atomic<int> g_stereoEye{0};
+#undef HALOMCCVR_GAME_CALLER_UNKNOWN
+#define HALOMCCVR_GAME_CALLER_UNKNOWN(caller) (testLifted && !(caller))
 #define _ReturnAddress() reinterpret_cast<void*>(testReturnAddress)
 #include "../src/dll/halo3_avatar_backend.inl"
 #undef _ReturnAddress
+#undef HALOMCCVR_GAME_CALLER_UNKNOWN
 namespace {
 unsigned checks=0,failures=0;
 void Check(bool value,const char* name){++checks;if(!value){++failures;std::printf("FAIL: %s\n",name);}}
@@ -27,23 +33,38 @@ void* __fastcall NativeMap(int32_t,uint32_t,uint32_t*){++stockMap;return mapped.
 void __fastcall NativeCommit(int32_t,uint32_t){++stockCommit;submitted=mapped;}
 bool carriedFixture=false;
 float carriedX=0.f;
+enum class UploadCase { Exact, Direct, WrongMap, WrongCommit, WrongRegister, WrongSize, DoubleMap, Stale };
+UploadCase uploadCase=UploadCase::Exact;
 void __fastcall NativeUpload(void*,uint8_t) {
     ++stockUpload;uint32_t output=0;
-    const auto before=testReturnAddress;testReturnAddress=runtime.base+0x2B5512;
-    auto* dst=MapHook(0,2*0x30,&output);std::memset(dst,0x17,2*0x30);
+    const auto before=testReturnAddress;
+    testReturnAddress=uploadCase==UploadCase::Exact ? runtime.base+0x2B5512 :
+        uploadCase==UploadCase::WrongMap ? runtime.base+1 : 0;
+    if (uploadCase==UploadCase::DoubleMap) (void)MapHook(0,96,&output);
+    auto* dst=MapHook(0,uploadCase==UploadCase::WrongSize ? 95u : 96u,&output);
+    std::memset(dst,0x17,2*0x30);
     if (carriedFixture) {
         const halo3_avatar::GpuMatrix bone{1,0,0,carriedX, 0,1,0,0, 0,0,1,0};
         std::memcpy(dst,bone.data(),sizeof(bone));
         std::memcpy(static_cast<uint8_t*>(dst)+sizeof(bone),bone.data(),sizeof(bone));
     }
-    testReturnAddress=runtime.base+0x2B5538;CommitHook(0,12);testReturnAddress=before;
+    testReturnAddress=uploadCase==UploadCase::Exact ? runtime.base+0x2B5538 :
+        uploadCase==UploadCase::WrongCommit ? runtime.base+1 : 0;
+    if(uploadCase==UploadCase::Stale) ++pair.nonce;
+    if(uploadCase==UploadCase::WrongRegister) CommitHook(0,11);
+    CommitHook(0,12);
+    testReturnAddress=before;
 }
 void* submitModel=nullptr; // the render model the region routine is handed (a seat's body reads it)
 bool seatGate=true;
 void SubmitBody(void* info) {
     ++stockSubmit;RegionsHook(submitModel,info);
     drawRegionCount=Get<uint32_t>(info);drawHead=Get<int16_t>(info,0x12);
-    if(drawRegionCount)UploadHook(info,0);
+    if(drawRegionCount && CarriedUpload()) {
+        std::array<uint8_t,0x60> mesh{};
+        Put(mesh,8,info);
+        UploadHook(mesh.data(),0);
+    } else if(drawRegionCount) UploadHook(info,0);
     if(identityReplace) *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(info)+0x48)=0xDEAD0004;
     if(stockThrow)RaiseException(NativeException,0,0,nullptr);
 }
@@ -66,6 +87,7 @@ void Reset() {
     Put(fp,0x58,uint32_t(0x10));Put(other,0x48,uint32_t(0xBB000005));
     pair.active=true;pair.unit=0xAA000005;pair.generation=7;pair.serial=100;pair.epoch=3;pair.wristsValid=true;
     testReturnAddress=runtime.base+0x252C7A;
+    testLifted=false;uploadCase=UploadCase::Exact;g_stereoEye.store(0);
 }
 bool NativeSubmitThrows() {
     volatile bool observed=false;
@@ -133,6 +155,11 @@ int main() {
     Check(submitted[0]==0x17,"unowned Map/commit retains native upload");
     Check(ProducerHook(pair.unit,1,0,0,body.data())==1,"second eye captures regenerated local row");
     SubmitBHook(0,body.data(),0,0);Check(body==nativeBody&&drawHead==-1,"second eye native state not contaminated");
+    testLifted=true;pair.leased=true;pair.nonce=23;uploadCase=UploadCase::Direct;
+    UploadHook(body.data(),0);
+    Check(Get<float>(submitted.data())==4.25f,"direct IK upload requires an identified ready candidate");
+    UploadHook(other.data(),0);
+    Check(submitted[0]==0x17,"direct IK leaves other meshes untouched");
     Reset();pair.wristsValid=false;ProducerHook(pair.unit,1,0,0,body.data());SubmitAHook(0,body.data(),0,0,0,0);
     Check(pair.rejected&&drawRegionCount==0&&body==nativeBody,"missing current wrists drop only optional world body");
     SubmitBHook(0,fp.data(),0,0);Check(drawRegionCount==6,"refused avatar preserves working FP geometry");
@@ -216,6 +243,11 @@ int main() {
             UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)>first,"next rendered frame advances with unchanged native aim");
         }
+        pair.leased=true;testLifted=true;uploadCase=UploadCase::Direct;
+        const auto samples=runtime.carriedGunSamples.load();
+        pair.nonce++;pair.timeUs+=14000;carriedX=.8f;UploadHook(mesh.data(),0);
+        Check(runtime.carriedGunSamples.load()==samples+1 && Get<float>(submitted.data(),12)<.8f,
+              "direct carried upload continues interpolation");
         Put(mesh,8,other.data());carriedX=.6f;UploadHook(mesh.data(),0);
         Check(Get<float>(submitted.data(),12)==.6f,"a remote player retains the native pose");
         carriedFixture=false;
@@ -224,6 +256,21 @@ int main() {
     Check(ExcludeHook(0,0xAA000005)==0,"a seat's body: the occupant's own world row is produced");
     Check(ExcludeHook(0,0xBB000005)==1&&ExcludeHook(1,0xAA000005)==1,"nobody else's, and for no other user");
     testReturnAddress=runtime.base+0x252C79;Check(ExcludeHook(0,0xAA000005)==1,"at no other caller of the predicate");
+    testLifted=true;testReturnAddress=0;pair.leased=true;pair.nonce=9;
+    Check(ExcludeHook(0,pair.seatUnit)==1,"no unknown caller exception for a vehicle");
+    pair.headCamera=true;
+    Check(ExcludeHook(0,pair.seatUnit)==1,"no unknown caller exception for a fallen body");
+    pair.chestOnly=true;testLifted=false;
+    Check(ExcludeHook(0,pair.seatUnit)==1,"MCC rejects a zero caller");
+    testLifted=true;
+    Check(ExcludeHook(0,pair.seatUnit)==0 && runtime.chestDirect.load()==1,"Reclaimer admits own on-foot chest");
+    Check(ExcludeHook(0,0xBB000005)==1 && ExcludeHook(1,pair.seatUnit)==1,"wrong object salt or user retained");
+    pair.nestedDepth=1;Check(ExcludeHook(0,pair.seatUnit)==1,"nested pass retained");pair.nestedDepth=0;
+    g_stereoEye.store(-1);Check(ExcludeHook(0,pair.seatUnit)==1,"no eye retained");g_stereoEye.store(1);
+    pair.leased=false;Check(ExcludeHook(0,pair.seatUnit)==1,"expired lease retained");pair.leased=true;
+    testReturnAddress=runtime.base+1;
+    Check(ExcludeHook(0,pair.seatUnit)==1 && runtime.chestRejectedCaller.load()==testReturnAddress,
+          "known unrelated caller retained and reported");
     SeatReset();seatGate=false;Check(ExcludeHook(0,0xAA000005)==1,"never outside a VR gameplay frame");
     SeatReset();pair.seatGeneration=6;Check(ExcludeHook(0,0xAA000005)==1,"never for another hook generation");
     SeatReset();pair.seatBody=false;Check(ExcludeHook(0,0xAA000005)==1,"never without a camera asking for it");
@@ -283,6 +330,7 @@ int main() {
         Check(Get<int16_t>(body.data(),0xE+2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
     RestoreRegions();
     Check(body==spartanRow,"preview restores native row");
+    Check(halo3_chest::selectable.load()==0xEF,"only eight Spartan regions minus the helmet are offered");
     {
         std::array<uint8_t,0x60> mesh{};
         carriedFixture = true;
@@ -294,6 +342,40 @@ int main() {
             Check(Get<float>(submitted.data(),12) == (row == &body ? .375f : .25f),
                   "only the local world chest moves forward");
         }
+        Put(mesh,8,body.data());Put(mesh,0x1C,uint16_t(3));
+        pair.leased=true;pair.nonce=120;
+        uploadCase=UploadCase::Direct;
+        UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.25f,"MCC ignores unidentifiable uploads");
+        testLifted=true;
+        halo3_chest::target=halo3_chest::Target::Unknown;
+        halo3_chest::NoteTargets(true,true);
+        const auto colorBefore=runtime.chestColor.load();
+        UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.375f && runtime.chestColor.load()==colorBefore+1,
+              "direct chest upload translates only the selected region and records a color bind");
+        for(auto* row:{&fp,&other}) {
+            Put(mesh,8,row->data());UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==.25f,"direct caller cannot move FP or remote rows");
+        }
+        Put(mesh,8,body.data());Put(mesh,0x1C,uint16_t(4));UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.25f,"masked region ignored");
+        Put(mesh,0x1C,uint16_t(3));
+        const auto writes=runtime.chestWrites.load(),uploads=runtime.chestUploads.load();
+        pair.carriedOffset[0]=0.f;
+        halo3_chest::NoteTargets(false,true);
+        UploadHook(mesh.data(),0);
+        Check(runtime.chestUploads.load()==uploads+1 && runtime.chestWrites.load()==writes &&
+              runtime.chestDepth.load()==1 && submitted==mapped,"zero offset counts a binding without rewriting it");
+        pair.carriedOffset[0]=.125f;
+        for (auto mode : {UploadCase::WrongMap,UploadCase::WrongCommit,UploadCase::WrongRegister,
+                          UploadCase::WrongSize,UploadCase::DoubleMap,UploadCase::Stale}) {
+            uploadCase=mode;UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==.25f && !uploadScope.mapped,"untrusted or stale mapping retained");
+        }
+        uint32_t output=0;testReturnAddress=0;
+        (void)MapHook(0,96,&output);CommitHook(0,12);
+        Check(!uploadScope.mapped && runtime.chestWrites.load()==writes,"standalone map and commit ignored");
         carriedFixture = false;
     }
     SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));

@@ -3968,6 +3968,12 @@ static void STDMETHODCALLTYPE OMSetRenderTargetsHook(ID3D11DeviceContext* contex
     ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv)
 {
     HookCostScope cost(hook_cost::Site::RenderTargets);
+    if (halo3_chest::target != halo3_chest::Target::Idle) {
+        bool color = false;
+        if (rtvs && count <= D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT)
+            for (UINT i=0; i<count; ++i) color |= rtvs[i] != nullptr;
+        halo3_chest::NoteTargets(color, dsv != nullptr);
+    }
     HostScreenNoteBind(_ReturnAddress(), context, count, rtvs);
     Bloom_Invalidate(context,false);
     ID3D11RenderTargetView* redirected[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
