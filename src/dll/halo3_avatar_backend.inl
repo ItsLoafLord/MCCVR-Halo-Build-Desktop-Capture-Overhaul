@@ -65,7 +65,26 @@ struct Candidate {
     halo3_avatar::GpuPose gpu{};
     bool occupied=false,ready=false;
 };
+// Fixed, best-effort census of local native submissions. No game pointers
+// survive the callback. The map worker owns name resolution and logging.
+struct ModelTrace {
+    uint32_t generation{},unit{},owner{},id{},flags{},regions{},modelRegions{},checksum{},nodes{},hierarchy{};
+    uint32_t names[16]{},root{},last{},extra{},arguments{},producerFlags{};
+    uint64_t submitFlags{};
+    unsigned path{},target{},samples{},eyes{},visible{},uploaded{};
+    bool held{},resolved{},produced{};
+};
+struct TraceSlot { std::atomic_flag busy=ATOMIC_FLAG_INIT; ModelTrace data{}; };
+inline TraceSlot traceSlots[128]{};
+inline std::atomic<unsigned> traceDropped{0};
 struct Pair {
+    void (*describe)(ModelTrace&,const uint8_t*)=nullptr;
+    unsigned (*legRegion)(uint32_t,unsigned)=nullptr;
+    uint32_t producerFlags{};
+    uint32_t producedDesignator=UINT32_MAX;
+    uint32_t producedTag=UINT32_MAX,producedOwner=UINT32_MAX;
+    unsigned legMask=0xffff;
+    bool fpOnly=false;
     bool leased=false,active=false,rejected=false,ready=false,fpAdmitted=false;
     uint32_t generation=0,unit=UINT32_MAX;
     uint64_t serial=0,epoch=0,nonce=0;
@@ -147,6 +166,8 @@ void EndPairState() noexcept {
     const bool leased=pair.leased;pair={};uploadScope={};if(leased)runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
 }
 struct RegionScope {
+    unsigned path{},arguments{};
+    uint64_t submitFlags{};
     void* info{};uint32_t tag{},unit{},designator{},beforeCount{},afterCount{};
     std::array<int16_t,halo3_avatar::RegionCapacity> before{},after{};
     unsigned meshCount{};bool changed=false;
@@ -201,6 +222,58 @@ bool LocalLegOwner(uint32_t owner,bool fp) noexcept {
     return owner!=UINT32_MAX && (owner==pair.seatUnit ||
         (fp && (owner==pair.fpOwners[0] || owner==pair.fpOwners[1])));
 }
+// path 1/2 = native submissions A/B before filtering, 3 = mesh upload,
+// 4 = successful visibility producer. Do not infer shadow identity from order.
+void TraceLocalModel(const uint8_t* row,const uint8_t* definition,unsigned path,
+                     unsigned meshRegion=UINT32_MAX) noexcept {
+    if(!pair.describe || !pair.chestOnly || !row || !LocalHeadEye() || pair.nestedDepth) return;
+    __try {
+        ModelTrace key{};
+        std::memcpy(&key.owner,row+0x48,4);
+        std::memcpy(&key.flags,row+0x58,4);
+        if(!LocalLegOwner(key.owner,(key.flags&0x10)!=0)) return;
+        key.unit=pair.seatUnit; key.held=key.unit!=key.owner;
+        key.generation=pair.seatGeneration;
+        std::memcpy(&key.id,row+4,4);std::memcpy(&key.regions,row,4);
+        key.path=path;key.target=unsigned(halo3_chest::target);
+        if(path==1 || path==2) {
+            key.arguments=regionScope.arguments;key.submitFlags=regionScope.submitFlags;
+        }
+        uint32_t designator{};
+        std::memcpy(&designator,row+8,4);
+        key.produced=designator!=UINT32_MAX && pair.producedDesignator==designator &&
+            key.id==pair.producedTag && key.owner==pair.producedOwner;
+        if(key.produced) key.producerFlags=pair.producerFlags;
+        if(path<=2 && key.regions<=16) for(unsigned i=0;i<key.regions;++i) {
+            int16_t selected=-1;std::memcpy(&selected,row+0xE + 2*i,2);
+            if(selected>=0) key.visible|=1u<<i;
+        }
+        const unsigned hash=key.id*31u+path*17u+key.owner+key.flags*7u+key.target;
+        for(unsigned i=0;i<128;++i) {
+            auto& slot=traceSlots[(hash+i)%128];
+            if(slot.busy.test_and_set(std::memory_order_acquire)) continue;
+            auto& v=slot.data;
+            if(!v.samples) {
+                v=key;
+                // describe catches bad metadata locally; never fault the avatar.
+                pair.describe(v,definition);
+            }
+            const bool match=v.id==key.id && v.owner==key.owner && v.unit==key.unit &&
+                v.flags==key.flags && v.path==path && v.target==key.target &&
+                v.generation==key.generation && v.regions==key.regions &&
+                v.arguments==key.arguments && v.submitFlags==key.submitFlags &&
+                v.produced==key.produced && v.producerFlags==key.producerFlags;
+            if(match) {
+                ++v.samples;v.visible|=key.visible;
+                v.eyes|=g_stereoEye.load(std::memory_order_relaxed)==0?1u:2u;
+                if(meshRegion<16) v.uploaded|=1u<<meshRegion;
+            }
+            slot.busy.clear(std::memory_order_release);
+            if(match) return;
+        }
+        traceDropped.fetch_add(1,std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {traceDropped.fetch_add(1,std::memory_order_relaxed);}
+}
 bool CarriedUpload() noexcept {
     return (pair.chestOnly || pair.carriedWeapon != UINT32_MAX) && SeatBodyCurrent();
 }
@@ -216,6 +289,10 @@ void SelectCarriedMesh(void* mesh) noexcept {
         std::memcpy(&flags,row+0x58,4);
         const bool fp=(flags&0x10)!=0;
         const bool local=LocalLegOwner(owner,fp);
+        if(pair.chestOnly && local && pair.describe) {
+            uint16_t index{};std::memcpy(&index,m+0x1C,2);
+            TraceLocalModel(row,nullptr,3,index);
+        }
         if(pair.chestOnly && local && halo3_chest::NativePass()) {
             runtime.shadowUploads.fetch_add(1,std::memory_order_relaxed);
             return;
@@ -229,10 +306,15 @@ void SelectCarriedMesh(void* mesh) noexcept {
             auto& counter=owner==pair.seatUnit ? runtime.fpLocal : runtime.fpHeld;
             counter.fetch_add(1,std::memory_order_relaxed);
         }
+        unsigned selectedLeg=0xffff;
         if(pair.chestOnly && pair.legs.valid && LocalHeadEye() && local &&
            pair.isLegMesh && !pair.legConflict && pair.legTag==UINT32_MAX &&
            modelId!=UINT32_MAX && regionCount && regionCount<=halo3_avatar::RegionCapacity &&
-           pair.isLegMesh(modelId,regionCount,fp)) {
+           (pair.isLegMesh(modelId,regionCount,fp) ||
+            (fp && owner==pair.seatUnit && pair.legRegion &&
+             (selectedLeg=pair.legRegion(modelId,regionCount))!=0))) {
+            pair.legMask=selectedLeg;
+            pair.fpOnly=selectedLeg!=0xffff;
             pair.legTag=modelId;
             pair.legRegions=regionCount;
             runtime.legMatches.fetch_add(1,std::memory_order_relaxed);
@@ -251,6 +333,7 @@ void SelectCarriedMesh(void* mesh) noexcept {
             std::memcpy(&meshRegion,m+0x1A,4);
             const unsigned region=meshRegion>>16;
             if(tag!=pair.legTag || regions!=pair.legRegions || region>=regions ||
+               (pair.fpOnly && (!fp || owner!=pair.seatUnit || !(pair.legMask&(1u<<region)))) ||
                uint16_t(meshRegion)==UINT16_MAX) return;
             int16_t permutation=-1;
             std::memcpy(&permutation,row+0xE+2*region,2);
@@ -538,12 +621,15 @@ __declspec(noinline) void RestoreRegions(bool interrupted) {
 void __fastcall SubmitAHook(uintptr_t view,void* info,uint64_t flags,uint8_t a,uint8_t b,uint8_t c) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);
     const RegionScope previous=regionScope;regionScope={};regionScope.info=info;
+    regionScope.path=1;regionScope.submitFlags=flags;
+    regionScope.arguments=unsigned(a)|(unsigned(b)<<8)|(unsigned(c)<<16);
     __try {runtime.submitA(view,info,flags,a,b,c);}
     __finally {RestoreRegions();regionScope=previous;runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
 }
 void __fastcall SubmitBHook(uintptr_t view,void* info,uint8_t a,uint8_t b) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);
     const RegionScope previous=regionScope;regionScope={};regionScope.info=info;
+    regionScope.path=2;regionScope.arguments=unsigned(a)|(unsigned(b)<<8);
     __try {runtime.submitB(view,info,a,b);}
     __finally {RestoreRegions();regionScope=previous;runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
 }
@@ -576,6 +662,14 @@ uint8_t __fastcall ProducerHook(uint32_t object,float distance,uint32_t flags,ui
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);uint8_t result=0;
     __try {
         result=runtime.producer(object,distance,flags,user,info);
+        if(result && info && pair.chestOnly && !pair.nestedDepth && user==0 && object==pair.seatUnit && pair.describe) {
+            __try {
+                std::memcpy(&pair.producedDesignator,static_cast<const uint8_t*>(info)+8,4);
+                pair.producerFlags=flags;pair.producedOwner=object;
+                std::memcpy(&pair.producedTag,static_cast<const uint8_t*>(info)+4,4);
+                TraceLocalModel(static_cast<const uint8_t*>(info),nullptr,4);
+            } __except(EXCEPTION_EXECUTE_HANDLER) {pair.producedDesignator=UINT32_MAX;}
+        }
         if(!result&&pair.active&&!pair.nestedDepth&&object==pair.unit&&user==0)
             runtime.refusals.fetch_add(1,std::memory_order_relaxed);
         if(result&&pair.active&&!pair.nestedDepth&&object==pair.unit&&user==0) {
@@ -605,6 +699,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         uint32_t object{},flags{},checksum{},count{},extra{};
         std::memcpy(&object,bytes+0x48,4);std::memcpy(&flags,bytes+0x58,4);
         if(object!=pair.seatUnit && !(pair.chestOnly && (flags&0x10) && LocalLegOwner(object,true)))return;
+        if(pair.chestOnly) TraceLocalModel(bytes,tag,regionScope.path);
         if(pair.chestOnly && halo3_chest::NativePass()) {
             runtime.shadowRows.fetch_add(1,std::memory_order_relaxed);
             return;

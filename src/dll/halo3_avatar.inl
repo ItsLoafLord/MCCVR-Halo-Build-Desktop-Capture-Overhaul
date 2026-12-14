@@ -7,6 +7,91 @@ const uint8_t* Block(const void* p,size_t offset) {
     return base&&encoded?base+size_t(encoded)*4:nullptr;
 }
 #include "halo3_linked_arms.inl"
+// A mixed FP rig can share a tag between multiple regions. Never rotate
+// its arms or its undersuit. Require the actual legs name and a verified
+// Spartan model or the authored Chief hierarchy, independent of tag index.
+unsigned NamedLegRegion(uint32_t id,unsigned regions) {
+    const auto* model=Halo3LoadedTagDefinition(id);
+    if(!model || !regions || regions>16 || Read<uint32_t>(model,0x0C)!=regions ||
+       Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0xB0)) return 0;
+    const auto legs=g_halo3LegsSid.load();
+    const auto* entries=Block(model,0x10);
+    if(!entries || !legs || legs==UINT32_MAX) return 0;
+    unsigned mask=0;
+    for(unsigned i=0;i<regions;++i) if(Read<uint32_t>(entries,i*16)==legs) {
+        if(mask) return 0;
+        mask=1u<<i;
+    }
+    if(!mask) return 0;
+    if(Read<uint32_t>(model,8)==0x1708080Eu && regions==8)
+        return mask==(1u<<6)?mask:0;
+    const auto* nodes=Block(model,0x34);
+    if(!nodes) return 0;
+    for(unsigned i=0;i<51;++i)
+        if(Read<int16_t>(nodes,i*0x60+4)!=halo3_avatar::ChiefParents[i]) return 0;
+    return mask;
+}
+void DescribeLocalModel(ModelTrace& v,const uint8_t* model) noexcept {
+    __try {
+        if(!model && v.id!=UINT32_MAX) model=Halo3LoadedTagDefinition(v.id);
+        if(!model) return;
+        v.checksum=Read<uint32_t>(model,8);
+        v.nodes=Read<uint32_t>(model,0x30);
+        v.extra=Read<uint32_t>(model,0xB0);
+        v.modelRegions=Read<uint32_t>(model,0x0C);
+        const auto* entries=Block(model,0x10);
+        if(entries && v.modelRegions<=16)
+            for(unsigned i=0;i<v.modelRegions;++i) v.names[i]=Read<uint32_t>(entries,i*16);
+        const auto* nodes=Block(model,0x34);
+        if(!nodes || !v.nodes || v.nodes>128) return;
+        v.hierarchy=2166136261u;
+        for(unsigned i=0;i<v.nodes;++i) {
+            const auto name=Read<uint32_t>(nodes,i*0x60);
+            const auto parent=Read<int16_t>(nodes,i*0x60+4);
+            v.hierarchy=((v.hierarchy^name)*16777619u^uint16_t(parent))*16777619u;
+            if(parent==-1) v.root=name;
+            v.last=name;
+        }
+        v.resolved=true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {v.resolved=false;}
+}
+void ReportLocalModels() {
+    struct Seen {uint32_t generation{},id{},checksum{},hierarchy{};uint64_t map{};};
+    static Seen seen[128]{};
+    static unsigned cursor=0;
+    for(auto& slot:traceSlots) {
+        if(slot.busy.test_and_set(std::memory_order_acquire)) continue;
+        const auto v=slot.data;
+        slot.data.samples=0;
+        slot.busy.clear(std::memory_order_release);
+        if(!v.samples) continue;
+        const char* path=v.path==1?"A":v.path==2?"B":v.path==3?"upload":v.path==4?"producer":"other";
+        LOG("Halo 3 body trace: %s tag=%08X owner=%s/%08X unit=%08X flags=%08X regions=%u/%u "
+            "before=%04X uploaded=%04X eyeMask=%u target=%u linkedProducer=%d producerFlags=%08X "
+            "submit=%llX args=%06X count=%u",path,v.id,v.held?"held":"local",v.owner,v.unit,
+            v.flags,v.regions,v.modelRegions,v.visible,v.uploaded,v.eyes,v.target,int(v.produced),
+            v.producerFlags,static_cast<unsigned long long>(v.submitFlags),v.arguments,v.samples);
+        const uint64_t stamp=g_halo3StringIds.loaded?uint64_t(g_halo3StringIds.stamp):0;
+        bool known=false;
+        for(const auto& k:seen) if(k.generation==v.generation && k.id==v.id && k.checksum==v.checksum &&
+            k.hierarchy==v.hierarchy && k.map==stamp) {known=true;break;}
+        if(known) continue;
+        seen[cursor++%128]={v.generation,v.id,v.checksum,v.hierarchy,stamp};
+        LOG("Halo 3 model identity: tag=%08X checksum=%08X nodes=%u layout=%08X root=%08X last=%08X extra=%u resolved=%d",
+            v.id,v.checksum,v.nodes,v.hierarchy,v.root,v.last,v.extra,int(v.resolved));
+        for(unsigned i=0;i<v.modelRegions && i<16;++i) {
+            if(!g_halo3StringIds.loaded) {
+                LOG("Halo 3 model %08X region %u id=%08X",v.id,i,v.names[i]);
+                continue;
+            }
+            const auto name=Halo3StringIdText(v.names[i]);
+            LOG("Halo 3 model %08X region %u id=%08X name=%.*s",v.id,i,v.names[i],
+                name.empty()?7:int(name.size()),name.empty()?"unknown":name.data());
+        }
+    }
+    const auto missed=traceDropped.exchange(0);
+    if(missed) LOG("Halo 3 body trace: %u observations dropped",missed);
+}
 // Ownership is optional. A transient invalid held slot must not drop the camera.
 static void RememberLocalFpOwners(uint32_t unit) noexcept {
     __try {
@@ -293,6 +378,8 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.isLegMesh=IsLocalLegModel;
+                pair.legRegion=NamedLegRegion;
+                if(linked) pair.describe=DescribeLocalModel;
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
@@ -563,6 +650,21 @@ bool InstallHalo3Avatar(uintptr_t base,size_t size,uint32_t generation) {
                 static_cast<unsigned long long>(bindings[i].rva),static_cast<int>(enabled));
             const auto binding=desired;(void)RemoveHalo3Avatar();desired=binding;return false;}
     }
+    // Reuse the verified visibility producer as an optional read-only probe.
+    // Its absence cannot prevent chest, arms or camera setup.
+    if(level==Level::Carried && g_config.halo3_onfoot_chest) {
+        const auto& b=bindings[1];
+        const auto hit=sig::Find(base,size,b.pattern);
+        if(hit==base+b.rva && !sig::Find(hit+1,base+size-hit-1,b.pattern) && call(0x252E1E,b.rva)) {
+            auto* target=reinterpret_cast<void*>(base+b.rva);
+            if(MH_CreateHook(target,hooks[1],originals[1])==MH_OK) {
+                r.targets[1]=target;
+                if(MCCVR_EnableHook(target)!=MH_OK)
+                    LOG("Halo 3 producer trace unavailable: enable failed");
+                else LOG("Halo 3 producer trace enabled (read only)");
+            } else LOG("Halo 3 producer trace unavailable: create failed");
+        } else LOG("Halo 3 producer trace unavailable: unverified binding");
+    }
     r.enabled.store(true,std::memory_order_release);
     if(full)LOG("Halo 3 avatar Installed: exact local full-world body, private GPU output; headset validation pending");
     else {
@@ -637,6 +739,7 @@ void ReportHalo3Avatar() {
     static ULONGLONG carriedLog=0;
     if (clock-carriedLog>=5000) {
         carriedLog=clock;
+        ReportLocalModels();
         const auto chestPairs=r.chestPairs.exchange(0,std::memory_order_relaxed);
         const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
         const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);

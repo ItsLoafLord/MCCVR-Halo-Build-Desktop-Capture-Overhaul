@@ -342,6 +342,25 @@ int main() {
         Check(Get<float>(submitted.data(),12)==1.25f,"other first-person tag cannot rotate");
         Put(fp,4,pair.legTag);g_stereoEye.store(-1);UploadHook(legMesh.data(),0);
         Check(Get<float>(submitted.data(),12)==1.25f,"never adjust legs outside an eye");
+        g_stereoEye.store(0);
+        pair.legTag=UINT32_MAX;
+        pair.isLegMesh=[](uint32_t,unsigned,bool){return false;};
+        pair.legRegion=[](uint32_t,unsigned){return 1u<<4;};
+        pair.describe=[](ModelTrace& v,const uint8_t*){v.checksum=1234;};
+        Put(legMesh,0x1C,uint16_t(1));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"mixed model arm stays native");
+        Put(legMesh,0x1C,uint16_t(4));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.75f,"rotate only identified mixed FP legs");
+        Put(fp,0x58,uint32_t(0));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"mixed world row keeps original pose");
+        bool found=false;
+        for(const auto& slot:traceSlots) {
+            const auto& v=slot.data;
+            if(v.path==3 && v.owner==pair.seatUnit && v.flags==0x10 &&
+               v.checksum==1234 && v.uploaded==0x12) found=true;
+        }
+        Check(found,"record distinct upload regions on same model");
+        Put(fp,0x58,uint32_t(0x10));
         carriedFixture=false;
     }
     SeatReset();pair.hideCarriedChest=pair.headCamera=true;regionScope.info=body.data();
