@@ -3593,6 +3593,12 @@ namespace
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Level the chest and shoulders under your headset. Works without camera follow.");
                 }
+                if (g_config.halo3_vr_legs) {
+                    changed |= vr_menu::SliderInt("Leg rotation speed", &g_config.halo3_leg_speed, 0, 100, "%d%%");
+                    changed |= vr_menu::SliderInt("Leg turn dead zone", &g_config.halo3_leg_deadzone_deg, 0, 60, "%d deg");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("How far you can look around before your hips follow. Walking reduces the zone.");
+                }
                 if (g_config.halo3_vr_legs || g_config.halo3_upright_torso) {
                     changed |= vr_menu::SliderInt("Armor catch-up speed", &g_config.halo3_armor_speed, 0, 100, "%d%%");
                     if (ImGui::IsItemHovered())

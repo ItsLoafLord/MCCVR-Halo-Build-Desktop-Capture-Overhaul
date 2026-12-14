@@ -210,6 +210,9 @@ pub extern "C" fn mccvr_h3_facing(
     independent: u32,
     speed: i32,
     deadzone: i32,
+    velocity: V,
+    leg_speed: i32,
+    leg_zone: i32,
 ) -> Facing {
     let usable = gaze.flat().len() > 0.30;
     let fresh = !valid_dt(dt) || f.hips.unit().is_none();
@@ -226,15 +229,25 @@ pub extern "C" fn mccvr_h3_facing(
     let Some(target) = target else {
         return Facing::default();
     };
+    // Bias toward travel only within the forward cone. Fade out for
+    // strafing and reverse so the feet never spin to chase a backstep.
+    let mut goal = target;
     let (dead, tau) = if legs != 0 {
-        (20.0_f32.to_radians(), 0.20)
+        let v = velocity.flat();
+        let walking = if v.len() < 12.0 { smooth((v.len() - 0.15) / 1.35) } else { 0.0 };
+        if let Some(dir) = v.unit() {
+            let bias = walking * smooth((dir.dot(target) - 0.25) / 0.55);
+            goal = turn(target, angle(target, dir) * 0.45 * bias);
+        }
+        let zone = (leg_zone.clamp(0, 60) as f32).to_radians();
+        (zone * (1.0 - 0.85 * walking), 0.04 + 0.004 * (100 - leg_speed.clamp(0,100)) as f32)
     } else {
         (10.0_f32.to_radians(), 0.075)
     };
     if fresh {
         f.hips = target;
     } else if usable {
-        let a = angle(f.hips, target);
+        let a = angle(f.hips, goal);
         let step = (a - a.max(-dead).min(dead)) * dt / (tau + dt);
         f.hips = turn(f.hips, step.max(-6.0 * dt).min(6.0 * dt))
             .unit()

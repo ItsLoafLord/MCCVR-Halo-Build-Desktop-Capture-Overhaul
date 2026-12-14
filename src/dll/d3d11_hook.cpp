@@ -3964,16 +3964,52 @@ bool D3D_KeepHostScreenOnDesktop()
     return reclaimer_host::KeepHostScreenOnDesktop(true, measured, coverage);
 }
 
+static D3D11_TEXTURE2D_DESC H3TargetDesc(ID3D11View* view)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    ID3D11Resource* resource=nullptr;
+    view->GetResource(&resource);
+    if (resource) {
+        D3D11_RESOURCE_DIMENSION dimension{};
+        resource->GetType(&dimension);
+        if (dimension==D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+            static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
+        resource->Release();
+    }
+    return desc;
+}
+
+// Some engines write shadow depth to a sampled float color surface.
+// Exclude multi-target shading, ordinary color and rectangular eye surfaces.
+static void H3NoteTargets(UINT count,ID3D11RenderTargetView* const* rtvs,ID3D11DepthStencilView* dsv)
+{
+    using namespace halo3_chest;
+    if (target==Target::Idle || count==D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) return;
+    if (count>D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) { target=Target::Unknown; return; }
+    bool color=false,shadow=false;
+    if (rtvs) for (UINT i=0;i<count;++i) color |= rtvs[i]!=nullptr;
+    if (dsv && !color) {
+        const auto d=H3TargetDesc(dsv);
+        shadow=ShadowSurface(d.Width,d.Height,d.SampleDesc.Count,
+            (d.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0,false,false,false);
+    } else if (dsv && color && count==1) {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rtvs[0]->GetDesc(&view);
+        if (view.Format==DXGI_FORMAT_R32_FLOAT || view.Format==DXGI_FORMAT_R16_FLOAT) {
+            const auto c=H3TargetDesc(rtvs[0]),d=H3TargetDesc(dsv);
+            shadow=ShadowSurface(c.Width,c.Height,c.SampleDesc.Count,
+                (c.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0,true,true,
+                c.Width==d.Width && c.Height==d.Height && d.SampleDesc.Count==1);
+        }
+    }
+    NoteTargets(color,dsv!=nullptr,shadow);
+}
+
 static void STDMETHODCALLTYPE OMSetRenderTargetsHook(ID3D11DeviceContext* context, UINT count,
     ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv)
 {
     HookCostScope cost(hook_cost::Site::RenderTargets);
-    if (halo3_chest::target != halo3_chest::Target::Idle) {
-        bool color = false;
-        if (rtvs && count <= D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT)
-            for (UINT i=0; i<count; ++i) color |= rtvs[i] != nullptr;
-        halo3_chest::NoteTargets(color, dsv != nullptr);
-    }
+    H3NoteTargets(count,rtvs,dsv);
     HostScreenNoteBind(_ReturnAddress(), context, count, rtvs);
     Bloom_Invalidate(context,false);
     ID3D11RenderTargetView* redirected[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -4080,6 +4116,7 @@ static void STDMETHODCALLTYPE OMSetRenderTargetsAndUnorderedAccessViewsHook(
 {
     HookCostScope cost(hook_cost::Site::RenderTargets);
     Bloom_Invalidate(context,false);
+    H3NoteTargets(renderTargetCount,rtvs,dsv);
     // CE's verified native binder uses OMSetRenderTargets. An unexpected
     // UAV/target mutation invalidates just its current crosshair capture.
     VR_CeInvalidateAuthoredReticleState(context);

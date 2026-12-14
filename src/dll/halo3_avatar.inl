@@ -7,6 +7,32 @@ const uint8_t* Block(const void* p,size_t offset) {
     return base&&encoded?base+size_t(encoded)*4:nullptr;
 }
 #include "halo3_linked_arms.inl"
+// Ownership is optional. A transient invalid held slot must not drop the camera.
+static void RememberLocalFpOwners(uint32_t unit) noexcept {
+    __try {
+        uint32_t held[2]{UINT32_MAX,UINT32_MAX};
+        if(Halo3ReadOwnedWeapons(unit,held,false)) {
+            pair.fpOwners[0]=held[0];
+            pair.fpOwners[1]=held[1];
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
+    }
+}
+// Called under SelectCarriedMesh's exception guard. Accept the audited
+// fp_body or a first-person Spartan variant with only body and legs.
+bool IsLocalLegModel(uint32_t id,unsigned regions,bool firstPerson) {
+    const auto* model=Halo3LoadedTagDefinition(id);
+    if(!model || Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=regions ||
+       Read<uint32_t>(model,0xB0)!=0) return false;
+    if(Read<uint32_t>(model,8)==353376263u) return true;
+    if(!firstPerson || regions!=2) return false;
+    const auto* entries=Block(model,0x10);
+    const auto body=g_halo3BodySid.load(), legs=g_halo3LegsSid.load();
+    if(!entries || !body || !legs || body==legs || body==UINT32_MAX || legs==UINT32_MAX) return false;
+    const auto a=Read<uint32_t>(entries), b=Read<uint32_t>(entries,16);
+    return (a==body && b==legs) || (a==legs && b==body);
+}
 uint16_t ChestRegionMask(const uint8_t* model,uint32_t checksum,uint32_t nodes,uint32_t regions) {
     // Campaign Chief has a separately authored body region at index 1.
     const bool chief=checksum==0x17121B0Du && nodes==51 && regions==6;
@@ -266,6 +292,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 halo3_chest::target=halo3_chest::Target::Unknown;
                 runtime.chestPairs.fetch_add(1,std::memory_order_relaxed);
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
+                pair.isLegMesh=IsLocalLegModel;
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
@@ -276,6 +303,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     const unsigned why=BeginUpperBody(biped,centerCamera,x,y,scale);
                     runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
                     runtime.linkedRequested.fetch_add(1,std::memory_order_relaxed);
+                    if(!why && pair.legs.valid) RememberLocalFpOwners(unit);
                     if(!why) {
                         runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
                         float delta[3]{};
@@ -631,6 +659,13 @@ void ReportHalo3Avatar() {
                     r.linkedPoses.exchange(0),requests,r.linkedRaw.exchange(0),r.linkedArms.exchange(0),
                     r.linkedFallbacks.exchange(0),r.linkedWrites.exchange(0),
                     double(r.linkedTimeUs.exchange(0))/double(requests),upperReasons[reason]);
+                LOG("Halo 3 leg discovery: local/held FP=%llu/%llu unmatched=%llu last tag=%08X regions=%u world region 6=%llu",
+                    r.fpLocal.exchange(0),r.fpHeld.exchange(0),r.fpRejected.exchange(0),r.lastFpModel.exchange(0),
+                    r.lastFpRegions.exchange(0),r.worldLegs.exchange(0));
+                LOG("Halo 3 local rendering: upload leg matches=%llu selected leg meshes=%llu "
+                    "leg speed=%d zone=%d shadow candidate rows/uploads=%llu/%llu",
+                    r.legMatches.exchange(0),r.legMeshes.exchange(0),g_config.halo3_leg_speed,
+                    g_config.halo3_leg_deadzone_deg,r.shadowRows.exchange(0),r.shadowUploads.exchange(0));
                 LOG("Halo 3 VR body: legs=%d pairs=%llu FP rows=%llu leg palettes=%llu refused=%llu rear pairs=%llu "
                     "yaw visor/view/hand/native/hips=%d/%d/%d/%d/%d armor=%d forward/up/tilt/down=%d/%d/%d/%d "
                     "armor yaw=%d speed=%d dead zone=%d vertical shift=%d mm",

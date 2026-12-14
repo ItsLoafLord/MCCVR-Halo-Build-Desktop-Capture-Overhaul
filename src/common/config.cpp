@@ -1588,6 +1588,14 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_vr_legs);
             continue;
         }
+        if (!strcmp(key, "halo3_leg_speed")) {
+            g_config.halo3_leg_speed = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
+        if (!strcmp(key, "halo3_leg_deadzone_deg")) {
+            g_config.halo3_leg_deadzone_deg = std::clamp(atoi(val), 0, 60);
+            continue;
+        }
         if (!strcmp(key, "halo3_armor_speed")) {
             g_config.halo3_armor_speed = std::clamp(atoi(val), 0, 100);
             continue;
@@ -3724,6 +3732,8 @@ void ConfigSave()
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
     fprintf(f, "halo3_upright_torso = %d\n", int(g_config.halo3_upright_torso));
     fprintf(f, "halo3_vr_legs = %d\n", int(g_config.halo3_vr_legs));
+    fprintf(f, "halo3_leg_speed = %d\n", int(g_config.halo3_leg_speed));
+    fprintf(f, "halo3_leg_deadzone_deg = %d\n", int(g_config.halo3_leg_deadzone_deg));
     fprintf(f, "halo3_armor_speed = %d\n", int(g_config.halo3_armor_speed));
     fprintf(f, "halo3_armor_deadzone_deg = %d\n", int(g_config.halo3_armor_deadzone_deg));
     fprintf(f, "halo3_armor_calibration = %d\n", int(g_config.halo3_armor_calibration));

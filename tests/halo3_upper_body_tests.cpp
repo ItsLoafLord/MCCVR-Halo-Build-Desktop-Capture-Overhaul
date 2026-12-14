@@ -222,6 +222,18 @@ int main() {
     };
     for(float hz : {60.f,72.f,90.f,120.f}) for(float sign : {-1.f,1.f}) {
         const float dt=1.f/hz;
+        SuitHeading moving{},stationary{};
+        for(auto* state : {&moving,&stationary}) state->Step(heading,heading,0,{},heading,true,true);
+        for(int frame=0;frame<int(hz);++frame) {
+            moving.Step(heading,heading,dt,{},heading,true,true,75,2,{1.5f,sign,0});
+            stationary.Step(direction(24*sign),heading,dt,{},heading,true,true);
+        }
+        Check(moving.hips.y*sign>.1f && !Dist(moving.last,heading),"walking steers hips independently");
+        Check(!Dist(stationary.hips,heading),"standing glance under 25 degrees");
+        for(V travel : {north,V{-2,0,0}}) {
+            stationary.Step(heading,heading,dt,{},heading,true,true,75,2,travel);
+            Check(!Dist(stationary.hips,heading),"strafe and reverse preserve heading");
+        }
         SuitHeading fast{},slow{};
         const auto goal=direction(90.f*sign);
         for(auto* state : {&fast,&slow}) state->Step(heading,heading,0,{},heading,true,true);

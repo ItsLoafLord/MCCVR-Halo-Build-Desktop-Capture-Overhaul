@@ -57,6 +57,8 @@ void Populate()
     strcpy_s(g_config.input_preset,"Round trip");
     g_config.crosshair_distance_m=34;
     g_config.halo3_armor_up_cm=20;
+    g_config.halo3_leg_speed=39;
+    g_config.halo3_leg_deadzone_deg=42;
     g_config.halo3_armor_speed=88;
     g_config.halo3_armor_deadzone_deg=0;
     g_config.draw_distance=.8f;

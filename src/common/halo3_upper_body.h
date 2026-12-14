@@ -69,7 +69,7 @@ struct SuitHeading {
     uint32_t valid{};
     V armor{},goal{};
     V Step(V gaze,V visor,float dt,V hand={},V native={},bool legs=false,bool independent=false,
-           int speed=75,int deadzone=2) noexcept;
+           int speed=75,int deadzone=2,V velocity={},int legSpeed=60,int legZone=25) noexcept;
 };
 struct Armor {int32_t forward{},height{},tilt{},down{}; uint32_t enabled{};};
 static_assert(sizeof(HeadFollow)==40 && sizeof(ViewTrim)==52 && sizeof(SuitHeading)==68 && sizeof(Armor)==20);
@@ -134,7 +134,7 @@ static_assert(sizeof(SuitPose)==76 && sizeof(Alignment)==88);
 extern "C" HeadFollow mccvr_h3_follow(HeadFollow,V,V,uint32_t,V,float,float,uint32_t,int,int) noexcept;
 extern "C" ViewTrim mccvr_h3_view(ViewTrim,V,V,float,float,int,int,int) noexcept;
 extern "C" ViewTrim mccvr_h3_anchor(ViewTrim,V,uint32_t,float,V,float) noexcept;
-extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int) noexcept;
+extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int,V,int,int) noexcept;
 extern "C" SuitPose mccvr_h3_suit(V,V,V,V,V,float) noexcept;
 extern "C" Alignment mccvr_h3_fit(V,V,V,V,float,float,float,uint32_t,uint32_t,uint32_t,V,Armor) noexcept;
 inline V HeadFollow::Step(V base,V marker,bool measured,V heading,float scale,float dt,FollowOptions opt) noexcept {
@@ -149,8 +149,8 @@ inline V ViewTrim::Step(V gaze,V up,float scale,float dt,int forward,int height,
     *this=mccvr_h3_view(*this,gaze,up,scale,dt,forward,height,down);
     return offset;
 }
-inline V SuitHeading::Step(V gaze,V visor,float dt,V hand,V native,bool legs,bool independent,int speed,int deadzone) noexcept {
-    *this=mccvr_h3_facing(*this,gaze,visor,hand,native,dt,legs,independent,speed,deadzone);
+inline V SuitHeading::Step(V gaze,V visor,float dt,V hand,V native,bool legs,bool independent,int speed,int deadzone,V velocity,int legSpeed,int legZone) noexcept {
+    *this=mccvr_h3_facing(*this,gaze,visor,hand,native,dt,legs,independent,speed,deadzone,velocity,legSpeed,legZone);
     return last;
 }
 inline bool SuitPose::Build(Body& b,const BodyInput& i,V delta,V facing,const V* root) noexcept {

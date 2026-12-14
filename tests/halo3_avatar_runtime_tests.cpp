@@ -308,6 +308,34 @@ int main() {
         }
         std::array<uint8_t,0x60> legMesh{};
         Put(legMesh,8,fp.data());
+        pair.legTag=UINT32_MAX;
+        pair.isLegMesh=[](uint32_t id,unsigned regions,bool firstPerson) {
+            return firstPerson && id==0xA5000009u && regions==6;
+        };
+        UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.75f,"resolve cached FP legs without a region callback");
+        pair.fpOwners[0]=0xD0000001;
+        Put(fp,0x48,pair.fpOwners[0]);UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.75f,"verified FP body with locally equipped owner");
+        Put(fp,0x58,uint32_t(0));UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"held world mesh stays native");
+        Put(fp,0x58,uint32_t(0x10));Put(fp,0x48,pair.seatUnit);
+        Check(halo3_chest::ShadowSurface(1024,1024,1,true,true,true,true) &&
+              !halo3_chest::ShadowSurface(1024,1024,1,true,true,false,true) &&
+              !halo3_chest::ShadowSurface(2048,2208,1,true,false,false,false) &&
+              !halo3_chest::ShadowSurface(1024,1024,1,true,true,true,false),"shadow target filters");
+        halo3_chest::target=halo3_chest::Target::Unknown;
+        halo3_chest::NoteTargets(true,true,true);
+        UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"shadow upload retains native pose");
+        regionScope={};regionScope.info=body.data();
+        const auto beforeShadow=body;
+        RegionsHook(chief.data(),body.data());
+        Check(body==beforeShadow && !regionScope.changed,"shadow keeps full native regions");
+        halo3_chest::NoteTargets(true,true);
+        UploadHook(legMesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.75f,"color pass resumes correction");
+        halo3_chest::target=halo3_chest::Target::Idle;
         Put(fp,0x48,uint32_t(0xBB000005));UploadHook(legMesh.data(),0);
         Check(Get<float>(submitted.data(),12)==1.25f,"different salted owner cannot rotate");
         Put(fp,0x48,pair.seatUnit);Put(fp,4,uint32_t(0xA500000A));UploadHook(legMesh.data(),0);
@@ -363,6 +391,9 @@ int main() {
         carriedFixture = true;
         carriedX = .25f;
         pair.carriedOffset[0] = .125f;
+        Put(mesh,8,body.data());Put(mesh,0x1C,uint16_t(6));UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==.25f,"exact caller leaves world legs native");
+        Put(mesh,0x1C,uint16_t(3));
         for (auto* row : {&body, &fp, &other}) {
             Put(mesh,8,row->data());
             UploadHook(mesh.data(),0);

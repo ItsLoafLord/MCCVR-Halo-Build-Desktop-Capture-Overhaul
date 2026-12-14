@@ -164,8 +164,21 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(shot_impact::TrackingDirToWorld(dir,g_gameYawRef,g_headYawRef,g_yawSign.load(),g_pitchSign.load(),world))
             hand=h3_upper::Read3(world);
     }
+    static thread_local h3_upper::V lastOrigin{},velocity{};
+    if(continuous && lower && scale>0.f) {
+        const float inv=1.f/(input.dt*scale);
+        const float vx=(origin.x-lastOrigin.x)*inv, vy=(origin.y-lastOrigin.y)*inv;
+        // Average across simulation ticks, including repeated render samples.
+        const float gain=input.dt/(.09f+input.dt);
+        if(std::hypot(vx,vy)<60.f) {
+            velocity.x+=gain*(vx-velocity.x);
+            velocity.y+=gain*(vy-velocity.y);
+        } else velocity={};
+    } else velocity={};
+    lastOrigin=origin;
     const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,input.forward,lower,decoupled,
-        g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg);
+        g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,
+        velocity,g_config.halo3_leg_speed,g_config.halo3_leg_deadzone_deg);
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
         if(lower && suitHeading.valid && anchorValid) {
