@@ -82,7 +82,7 @@ void Reset() {
     for(auto* data:{&body,&fp,&other}) {
         Put(*data,0,uint32_t(6));Put(*data,4,uint32_t(0xA5000009));Put(*data,8,uint32_t(0x700));
         Put(*data,0x48,uint32_t(0xAA000005));
-        for(unsigned i=0;i<6;++i)Put(*data,0xE+2*i,int16_t(i));
+        for(unsigned i=0;i<6;++i)Put(*data,0xE + 2*i,int16_t(i));
     }
     Put(fp,0x58,uint32_t(0x10));Put(other,0x48,uint32_t(0xBB000005));
     pair.active=true;pair.unit=0xAA000005;pair.generation=7;pair.serial=100;pair.epoch=3;pair.wristsValid=true;
@@ -286,7 +286,7 @@ int main() {
     Check(drawRegionCount==0&&fp==seatLegs,"its first-person legs are left out once the body is drawn, then restored");
     SeatReset();pair.chestOnly=pair.headCamera=true;submitModel=chief.data();
     regionScope.info=body.data();RegionsHook(submitModel,body.data());
-    for(unsigned i=0;i<6;++i) Check(Get<int16_t>(body.data(),0xE+2*i)==(i==1?1:-1),"only the chest drawn on foot");
+    for(unsigned i=0;i<6;++i) Check(Get<int16_t>(body.data(),0xE + 2*i)==(i==1?1:-1),"only the chest drawn on foot");
     RestoreRegions();Check(body==seatRow,"on-foot chest draw restores the player's native selections");
     submitModel=legs.data();SubmitBHook(0,fp.data(),0,0);
     Check(drawRegionCount==6,"chest preview keeps native first-person legs");
@@ -363,6 +363,33 @@ int main() {
         Put(fp,0x58,uint32_t(0x10));
         carriedFixture=false;
     }
+    for(const uint32_t shared : {0x1AACu,0x1FA5u}) {
+        SeatReset();
+        pair.chestOnly=pair.headCamera=pair.leased=true;pair.nonce=910;
+        pair.legs.valid=1;pair.legs.pivot={1,0,0};pair.legs.cosine=-1;
+        pair.isLegMesh=[](uint32_t,unsigned,bool){return false;};
+        pair.legRegion=[](uint32_t,unsigned n) -> unsigned {
+            return n==3 ? halo3_chest::LowerMask(0x10090C0Eu,2,0xB4,0x1AAC,0xB4,0x1AAC) : 0;
+        };
+        Check(halo3_chest::LowerMask(0x10090C0Eu,2,0xB4,shared,0xB4,shared)==3 &&
+              halo3_chest::LowerMask(0x1708080Eu,2,0xB4,shared,0xB4,shared)==2 &&
+              halo3_chest::LowerMask(0x10090C0Eu,2,0xB4,shared,0xB4,UINT32_MAX)==2 &&
+              halo3_chest::LowerMask(0x10090C0Eu,2,0xB4,shared,0xB4,42)==2,
+              "only the known three-region lower body may use region zero");
+        Put(fp,0,uint32_t(3));Put(fp,0x58,uint32_t(0x11));
+        Put(fp,0x10,int16_t(-1));Put(fp,0x12,int16_t(-1));
+        testLifted=true;uploadCase=UploadCase::Direct;
+        std::array<uint8_t,0x60> mesh{};
+        Put(mesh,8,fp.data());carriedFixture=true;carriedX=1.25f;
+        for(int eye : {1,0}) {
+            g_stereoEye.store(eye);UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==.75f,"Reclaimer body-only upload corrected in both eyes");
+        }
+        Put(fp,0x48,uint32_t(0xD0000001));pair.fpOwners[0]=0xD0000001;
+        UploadHook(mesh.data(),0);
+        Check(Get<float>(submitted.data(),12)==1.25f,"held item cannot reuse biped leg tag");
+        carriedFixture=false;
+    }
     SeatReset();pair.hideCarriedChest=pair.headCamera=true;regionScope.info=body.data();
     RegionsHook(chief.data(),body.data());
     Check(Get<int16_t>(body.data(),0x10)==-1 && Get<int16_t>(body.data(),0x12)==-1 &&
@@ -384,16 +411,61 @@ int main() {
     Check(NativeSubmitThrows()&&body==seatRow&&!regionScope.info,"a native exception still restores the seated row");
     // The multiplayer Spartan: eight regions, its helmet the fifth.
     std::array<uint8_t,0xC0> spartan{};PutAt(spartan,8,0x1708080E);PutAt(spartan,0x30,51);
-    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
+    {
+        VisibilityPair proof{};
+        proof.original[0]=1;proof.admitted[1]=3;
+        Check(!proof.NativeSlot(),"single eye cannot identify native path");
+        proof.original[0]=3;proof.admitted[0]=2;
+        Check(!proof.NativeSlot(),"conflicting visibility overrides remain filtered");
+        proof.admitted[0]=0;proof.ambiguous=true;
+        Check(!proof.NativeSlot(),"repeated producer cannot identify native path");
+    }
+    for(unsigned nativeSlot : {2u,3u}) {
+        lastVisibility={};
+        for(unsigned run=0;run<4;++run) {
+            SeatReset();pair.nonce=1000+run;pair.leased=pair.chestOnly=pair.headCamera=true;
+            pair.describe=[](ModelTrace&,const uint8_t*){};
+            pair.bodyMode=run==2 ? halo3_chest::BodyMode::FilterBoth :
+                run==3 ? halo3_chest::BodyMode::Native : halo3_chest::BodyMode::Separate;
+            Put(body,0,uint32_t(8));Put(body,0x58,uint32_t(9));
+            for(unsigned i=0;i<8;++i)Put(body,0xE + 2*i,int16_t(i));
+            const auto source=body;
+            for(int eye : {1,0}) {
+                g_stereoEye.store(eye);
+                for(unsigned slot : {3u,2u}) {
+                    if(slot!=nativeSlot) {
+                        const auto exclude=ExcludeHook(0,pair.seatUnit);
+                        Check(exclude==unsigned(run==3),"native control restores original exclusion");
+                        if(exclude) continue;
+                    }
+                    ProducerHook(pair.seatUnit,1.f,0,0,body.data());
+                    regionScope={};regionScope.info=body.data();regionScope.path=1;
+                    regionScope.submitFlags=slot;regionScope.arguments=slot==3 ? 1 : 0;
+                    RegionsHook(spartan.data(),body.data());
+                    const bool keep=slot==nativeSlot && (run==1 || run==3);
+                    Check((body==source)==keep,"preserve only independently admitted body after stereo proof");
+                    std::array<uint8_t,0x60> mesh{};
+                    Put(mesh,8,body.data());Put(mesh,0x1C,uint16_t(2));
+                    pair.chestModelValid=true;pair.chestTag=0xA5000009;pair.chestMask=4;
+                    pair.carriedOffset[0]=.125f;carriedFixture=true;carriedX=.25f;
+                    UploadHook(mesh.data(),0);
+                    Check(Get<float>(submitted.data(),12)==(keep ? .25f : .375f),"native skin bypasses chest correction");
+                    carriedFixture=false;RestoreRegions();Check(body==source,"restore after split");
+                }
+            }
+            lastVisibility=pair.visibility;
+        }
+    }
+    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE + 2*i,int16_t(i));
     const auto spartanRow=body;submitModel=spartan.data();SubmitAHook(0,body.data(),0,0,0,0);
-    Check(drawRegionCount==8&&Get<int16_t>(body.data(),0xE+2*4)==4&&body==spartanRow,
+    Check(drawRegionCount==8&&Get<int16_t>(body.data(),0xE + 2*4)==4&&body==spartanRow,
         "the multiplayer Spartan's seated row is restored after its submit");
-    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
+    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE + 2*i,int16_t(i));
     pair.chestOnly=pair.headCamera=true;
     regionScope.info=body.data();
     RegionsHook(spartan.data(),body.data());
     for(unsigned i=0;i<8;++i)
-        Check(Get<int16_t>(body.data(),0xE+2*i)==(i>=1 && i<=3 ? int(i) : -1),
+        Check(Get<int16_t>(body.data(),0xE + 2*i)==(i>=1 && i<=3 ? int(i) : -1),
               "identified Spartan retains only its torso, even while names load");
     RestoreRegions();
     pair.chestRegion=3;
@@ -401,7 +473,7 @@ int main() {
     regionScope.info=body.data();
     RegionsHook(spartan.data(),body.data());
     for(unsigned i=0;i<8;++i)
-        Check(Get<int16_t>(body.data(),0xE+2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
+        Check(Get<int16_t>(body.data(),0xE + 2*i)==(i==3?3:-1),"manual torso region isolates one mesh");
     RestoreRegions();
     Check(body==spartanRow,"preview restores native row");
     Check(halo3_chest::selectable.load()==0x0E,"Spartan menu offers only torso regions");
@@ -480,7 +552,7 @@ int main() {
     pair.alignment.hide=true;
     regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
     for(unsigned i=0;i<8;++i)
-        Check(Get<int16_t>(body.data(),0xE+i*2)==-1,"collar guard suppresses all local world regions");
+        Check(Get<int16_t>(body.data(),0xE + i*2)==-1,"collar guard suppresses all local world regions");
     RestoreRegions();
     Check(Get<int16_t>(body.data(),0x12)==2,"collar guard restores the native row");
     Put(body,4,Get<uint32_t>(spartanRow.data(),4));
@@ -491,15 +563,15 @@ int main() {
     Check(Get<int16_t>(body.data(),0xE)==-1 && Get<int16_t>(body.data(),0x1C)==-1,
         "no torso mesh leaves the optional row invisible");
     RestoreRegions();
-    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE+2*i,int16_t(i));
+    SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE + 2*i,int16_t(i));
     submitModel=spartan.data();runtime.regions=[](void*,void* info){
-        ++stockRegions;Check(Get<int16_t>(info,0xE+2*4)==4,"the native routine writes the row first");};
+        ++stockRegions;Check(Get<int16_t>(info,0xE + 2*4)==4,"the native routine writes the row first");};
     RegionsHook(spartan.data(),body.data());
-    Check(Get<int16_t>(body.data(),0xE+2*4)==4,"outside a submit nothing is written");
+    Check(Get<int16_t>(body.data(),0xE + 2*4)==4,"outside a submit nothing is written");
     regionScope={};regionScope.info=body.data();RegionsHook(spartan.data(),body.data());
-    Check(Get<int16_t>(body.data(),0xE+2*4)==-1&&Get<int16_t>(body.data(),0xE+2*3)==3&&Get<int16_t>(body.data(),0xE+2*5)==5,
+    Check(Get<int16_t>(body.data(),0xE + 2*4)==-1&&Get<int16_t>(body.data(),0xE + 2*3)==3&&Get<int16_t>(body.data(),0xE + 2*5)==5,
         "inside its submit only its helmet region is left out");
-    RestoreRegions();Check(Get<int16_t>(body.data(),0xE+2*4)==4,"and put back when the submit returns");
+    RestoreRegions();Check(Get<int16_t>(body.data(),0xE + 2*4)==4,"and put back when the submit returns");
     regionScope={};runtime.regions=NativeRegions;
     submitModel=nullptr;
     std::printf("H3 avatar runtime: %u checks, %u failures\n",checks,failures);return failures?1:0;

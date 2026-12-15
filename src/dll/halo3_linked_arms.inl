@@ -50,7 +50,7 @@ void RememberShoulderRig(const uint8_t* model,uint32_t tag) {
 }
 
 bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::BodyInput& input,
-                      h3_upper::V* root,bool& haveRoot) {
+                      h3_upper::V* root,bool& haveRoot,h3_upper::DrawOrigin& motion) {
     Halo3Matrix4x3 left{},right{};
     Halo3Matrix4x3* bank=nullptr;
     int count=0;
@@ -61,8 +61,17 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
         left=bank[rig.left];
         right=bank[rig.right];
         if(root && rig.root>=0 && rig.root<count && Halo3MatrixValid(bank[rig.root])) {
-            *root=h3_upper::Read3(bank[rig.root].position);
+            const auto drawn=bank[rig.root];
+            *root=h3_upper::Read3(drawn.position);
             haveRoot=true;
+            Halo3Matrix4x3 raw{};
+            if(Halo3ReadRawNodeMatrix(const_cast<uint8_t*>(biped),rig.root,raw)) {
+                // Use the same well-conditioned axis from both matrices.
+                const bool useLeft=std::fabs(raw.left[2])<std::fabs(raw.forward[2]);
+                motion=h3_upper::InterpolateOrigin(motion.point,h3_upper::Read3(raw.position),*root,
+                    h3_upper::Read3(useLeft ? raw.left : raw.forward),
+                    h3_upper::Read3(useLeft ? drawn.left : drawn.forward),input.scale);
+            }
         }
     } else {
         auto* object=const_cast<uint8_t*>(biped);
@@ -93,9 +102,10 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     if(!camera || !g_fpStereoSolveScope.armed || !t.headValid || !t.serial ||
        !t.referenceEpoch || t.timeNs<=0 || t.locomotionBlocked) return 3;
     h3_upper::BodyInput input{};
+    input.scale=scale;
     const bool lower=g_config.halo3_vr_legs;
     const bool upright=g_config.halo3_upright_torso || lower;
-    h3_upper::V origin{};
+    h3_upper::DrawOrigin motion{};
     h3_upper::V root{},gaze{},cameraUp{};
     bool haveRoot=false;
     float viewZ=0.f;
@@ -103,8 +113,8 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
-        if(!ReadShoulderPair(rig,biped,input,upright ? &root : nullptr,haveRoot)) return 5;
-        std::memcpy(&origin,biped+kHalo3ObjectPositionOffset,sizeof(origin));
+        std::memcpy(&motion.point,biped+kHalo3ObjectPositionOffset,sizeof(motion.point));
+        if(!ReadShoulderPair(rig,biped,input,(upright || g_config.halo3_decoupled_hmd) ? &root : nullptr,haveRoot,motion)) return 5;
         std::memcpy(&input.eye,camera,sizeof(input.eye));
         // Same center forward vector as the stereo render loop, before IPD.
         std::memcpy(&gaze,static_cast<const uint8_t*>(camera)+0x0C,sizeof(gaze));
@@ -113,7 +123,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(!std::isfinite(viewZ)) return 6;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 7; }
     input.forward={x,y,0.f};
-    input.scale=scale;
+    const auto origin=motion.point;
     input.dt=upperHistory.Interval(rig.unit,rig.generation,rig.tag,pair.nonce,t.referenceEpoch,t.timeNs);
     if(input.dt>0.f) {
         input.lastForward=upperHistory.forward;
@@ -134,7 +144,13 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     static thread_local h3_upper::ViewTrim viewTrim{};
     const auto relative=h3_upper::SuitPose::Sub(origin,base);
     const bool anchorValid=baseValid && std::isfinite(relative.z) && std::hypot(relative.x,relative.y)<.40f*scale;
-    const auto delta=viewTrim.Base(fitted,decoupled,input.dt,anchorValid ? relative : h3_upper::V{},scale);
+    // A missing bank fades the residual to zero instead of mixing raw
+    // simulation steps into the decoupled eye. Preserve tracked lean and trim.
+    const auto delta=viewTrim.Base(fitted,decoupled,input.dt,
+        motion.valid && anchorValid ? relative : h3_upper::V{},scale);
+    if(lower || decoupled)
+        (motion.valid && anchorValid ? runtime.drawOrigins : runtime.originFallbacks)
+            .fetch_add(1,std::memory_order_relaxed);
     const auto trim=viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
                                   g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     float radius=.035f;
@@ -165,10 +181,12 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             hand=h3_upper::Read3(world);
     }
     static thread_local h3_upper::V lastOrigin{},velocity{};
-    if(continuous && lower && scale>0.f) {
+    static thread_local bool hadDrawOrigin=false;
+    const bool drawn=motion.valid && anchorValid;
+    if(continuous && lower && drawn && hadDrawOrigin && scale>0.f) {
         const float inv=1.f/(input.dt*scale);
         const float vx=(origin.x-lastOrigin.x)*inv, vy=(origin.y-lastOrigin.y)*inv;
-        // Average across simulation ticks, including repeated render samples.
+        // Filter only the movement bias. Never smooth tracked head motion.
         const float gain=input.dt/(.09f+input.dt);
         if(std::hypot(vx,vy)<60.f) {
             velocity.x+=gain*(vx-velocity.x);
@@ -176,7 +194,9 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         } else velocity={};
     } else velocity={};
     lastOrigin=origin;
-    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,input.forward,lower,decoupled,
+    hadDrawOrigin=drawn;
+    const h3_upper::V legForward{motion.cosine*x-motion.sine*y,motion.sine*x+motion.cosine*y,0.f};
+    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,legForward,lower,decoupled,
         g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,
         velocity,g_config.halo3_leg_speed,g_config.halo3_leg_deadzone_deg);
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {

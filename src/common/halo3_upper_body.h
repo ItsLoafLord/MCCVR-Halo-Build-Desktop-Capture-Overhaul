@@ -9,6 +9,29 @@ struct V { float x,y,z; };
 inline V Read3(const float* p) noexcept { return {p[0],p[1],p[2]}; }
 inline void Write3(float* dst,V v) noexcept { std::memcpy(dst,&v,sizeof(v)); }
 
+// Move the biped's ground origin from simulation time into the rendered
+// root frame. Subtracting the simultaneous raw root avoids inheriting its
+// static pelvis offset. No headset translation, camera height or pitch here.
+struct DrawOrigin {
+    V point{};
+    float cosine=1.f,sine=0.f;
+    bool valid=false;
+};
+inline DrawOrigin InterpolateOrigin(V origin,V raw,V drawn,V rawAxis,V drawnAxis,float scale) noexcept {
+    DrawOrigin out{origin};
+    if(!(scale>=.01f && scale<=10.f) || !std::isfinite(origin.z)) return out;
+    const float dx=origin.x-raw.x,dy=origin.y-raw.y;
+    const float n=std::hypot(rawAxis.x,rawAxis.y)*std::hypot(drawnAxis.x,drawnAxis.y);
+    if(!(n>.25f && n<2.f && std::hypot(dx,dy)<.8f*scale &&
+         std::fabs(origin.z-raw.z)<2.5f*scale && std::fabs(drawn.z-raw.z)<.4f*scale)) return out;
+    const float c=(rawAxis.x*drawnAxis.x+rawAxis.y*drawnAxis.y)/n;
+    const float s=(rawAxis.x*drawnAxis.y-rawAxis.y*drawnAxis.x)/n;
+    // Reject divergent banks or a warp. History must not cross a teleport.
+    const V point{drawn.x+c*dx-s*dy,drawn.y+s*dx+c*dy,origin.z};
+    if(!(c>.707f && std::hypot(point.x-origin.x,point.y-origin.y)<.35f*scale)) return out;
+    return {point,c,s,true};
+}
+
 struct BodyInput {
     V left,right,eye,forward,lastForward;
     float scale,dt;

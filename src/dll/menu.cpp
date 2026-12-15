@@ -16,6 +16,7 @@
 #include <imgui_impl_dx11.h>
 #include "lifted_engine.h"
 #include "menu.h"
+#include "halo3_chest.h"
 #include "../common/hotkey_logic.h"
 #include "../common/stereo_cadence.h"
 #include "../common/flashlight_input.h"
@@ -3647,6 +3648,12 @@ namespace
                 changed |= ImGui::Checkbox("Chest armor only", &g_config.halo3_linked_armor_only);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Hide the shared body mesh. Turn this off if the armor leaves gaps or disappears.");
+                const char* modes[]{"Separate native body","Filter both (Build 89)","Native body only"};
+                int mode=int(halo3_chest::bodyMode.load(std::memory_order_relaxed));
+                if(Combo("Shadow comparison",&mode,modes,3))
+                    halo3_chest::bodyMode.store(static_cast<halo3_chest::BodyMode>(mode),std::memory_order_relaxed);
+                if(ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Session only. Compare the shadow in the same light. Native body only removes the VR chest override.");
                 if (!g_config.arm_ik || g_config.floating_hands)
                     ImGui::TextDisabled("Enable Arm IK and Show arms with hands to link the shoulders.");
             }

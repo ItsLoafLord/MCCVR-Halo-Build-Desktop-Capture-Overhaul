@@ -35,6 +35,7 @@ struct Halo3StringIdState
 Halo3StringIdState g_halo3StringIds;
 // The render thread only compares numeric region IDs. Resolve their names once on map load.
 std::atomic<uint32_t> g_halo3BodySid{UINT32_MAX}, g_halo3ArmsSid{UINT32_MAX}, g_halo3LegsSid{UINT32_MAX};
+std::atomic<uint32_t> g_halo3SharedLegsSid{UINT32_MAX};
 // Keep aliases separate. A map can contain more than one rig's naming scheme.
 struct Halo3UpperName { const char* name; std::atomic<uint32_t> id{UINT32_MAX}; };
 Halo3UpperName g_halo3UpperNames[][2]{
@@ -84,6 +85,7 @@ void Halo3StringIdsForget()
     g_halo3BodySid.store(UINT32_MAX);
     g_halo3ArmsSid.store(UINT32_MAX);
     g_halo3LegsSid.store(UINT32_MAX);
+    g_halo3SharedLegsSid.store(UINT32_MAX);
     g_halo3ChestSid.store(UINT32_MAX);
     g_halo3TorsoSid.store(UINT32_MAX);
     ids.strings.Clear();
@@ -222,6 +224,7 @@ std::string Halo3StringIdsLoad()
         else if (name=="torso") g_halo3TorsoSid.store(id);
         else if (name=="arms") g_halo3ArmsSid.store(id);
         else if (name=="legs") g_halo3LegsSid.store(id);
+        else if (name=="legs_shared") g_halo3SharedLegsSid.store(id);
         else if (name=="body") g_halo3BodySid.store(id);
         else for(auto& names:g_halo3UpperNames)
             for(auto& entry:names) if(name==entry.name) entry.id.store(id);

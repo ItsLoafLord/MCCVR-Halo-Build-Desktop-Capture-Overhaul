@@ -20,6 +20,9 @@ struct Runtime {
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
     std::atomic<uint64_t> fpLocal{0}, fpHeld{0}, fpRejected{0}, worldLegs{0};
     std::atomic<uint32_t> lastFpModel{0}, lastFpRegions{0};
+    std::atomic<uint64_t> admitted[2]{},original[2]{},keptRows{0},keptUploads{0},unclassified{0};
+    std::atomic<uint64_t> drawOrigins{0},originFallbacks{0},motionSamples{0},eyeLegWrites[2]{};
+    std::atomic<unsigned> pivotPeak{0},skinPeak{0};
     std::atomic<uint64_t> legMatches{0}, legMeshes{0}, shadowRows{0}, shadowUploads{0};
     std::atomic<uint64_t> legPairs{0}, legRows{0}, legWrites{0}, legRefused{0}, rearPairs{0};
     std::atomic<int> visorYaw{0}, handYaw{0}, nativeYaw{0}, hipsYaw{0}, viewYaw{0};
@@ -77,7 +80,28 @@ struct ModelTrace {
 struct TraceSlot { std::atomic_flag busy=ATOMIC_FLAG_INIT; ModelTrace data{}; };
 inline TraceSlot traceSlots[128]{};
 inline std::atomic<unsigned> traceDropped{0};
+// The two Spartan submissions share a model and can reuse the skin cache.
+// Learn which one required our visibility exception. Never infer this from
+// their order, producer flags, or the render target at list construction.
+struct VisibilityPair {
+    uint64_t nonce{};
+    uint32_t unit{},generation{},tag{};
+    unsigned admitted[2]{},original[2]{};
+    bool ambiguous=false;
+    unsigned NativeSlot() const noexcept {
+        if(ambiguous) return 0;
+        for(unsigned i=0;i<2;++i)
+            if(original[i]==3 && admitted[1-i]==3 && !admitted[i] && !original[1-i])
+                return i+2;
+        return 0;
+    }
+};
+thread_local VisibilityPair lastVisibility{};
 struct Pair {
+    halo3_chest::BodyMode bodyMode=halo3_chest::BodyMode::Separate;
+    VisibilityPair visibility{};
+    int overrideEye=-1,producerEye=-1;
+    bool addedBody=false,keepNative=false,legSampled=false;
     void (*describe)(ModelTrace&,const uint8_t*)=nullptr;
     unsigned (*legRegion)(uint32_t,unsigned)=nullptr;
     uint32_t producerFlags{};
@@ -162,6 +186,7 @@ bool BeginPairState() noexcept {
 }
 void EndPairState() noexcept {
     if(pair.nestedDepth){--pair.nestedDepth;return;}
+    lastVisibility=pair.visibility;
     halo3_chest::target=halo3_chest::Target::Idle;
     const bool leased=pair.leased;pair={};uploadScope={};if(leased)runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
 }
@@ -274,6 +299,42 @@ void TraceLocalModel(const uint8_t* row,const uint8_t* definition,unsigned path,
         traceDropped.fetch_add(1,std::memory_order_relaxed);
     } __except(EXCEPTION_EXECUTE_HANDLER) {traceDropped.fetch_add(1,std::memory_order_relaxed);}
 }
+bool SameWorldProducer(const uint8_t* row) noexcept {
+    const int eye=g_stereoEye.load(std::memory_order_relaxed);
+    if(pair.producerEye!=eye || !LocalHeadEye() || pair.producedDesignator==UINT32_MAX ||
+       pair.producedOwner!=pair.seatUnit || pair.producedTag==UINT32_MAX) return false;
+    uint32_t id{},designator{},owner{};
+    std::memcpy(&id,row+4,4);std::memcpy(&designator,row+8,4);std::memcpy(&owner,row+0x48,4);
+    return id==pair.producedTag && designator==pair.producedDesignator && owner==pair.seatUnit;
+}
+// Called under the region guard after stock customization. Only the two
+// observed non-FP variants qualify. Require both eyes of the previous pair
+// to agree, and independently check this producer before preserving a row.
+bool KeepWorldRow(const uint8_t* row) noexcept {
+    using halo3_chest::BodyMode;
+    const auto slot=regionScope.submitFlags;
+    const bool shape=regionScope.path==1 && regionScope.info==row &&
+        ((slot==2 && regionScope.arguments==0) ||
+         (slot==3 && (regionScope.arguments==1 || regionScope.arguments==0x101)));
+    if(!shape || !SameWorldProducer(row)) {
+        runtime.unclassified.fetch_add(1,std::memory_order_relaxed);
+        return false;
+    }
+    auto& v=pair.visibility;
+    if(!v.nonce) v={pair.nonce,pair.seatUnit,pair.seatGeneration,pair.producedTag};
+    if(v.tag!=pair.producedTag) v.ambiguous=true;
+    const unsigned i=unsigned(slot)-2;
+    const unsigned bit=1u<<unsigned(pair.producerEye);
+    auto& seen=pair.addedBody ? v.admitted[i] : v.original[i];
+    if(seen & bit) v.ambiguous=true;
+    seen|=bit;
+    (pair.addedBody ? runtime.admitted[i] : runtime.original[i]).fetch_add(1,std::memory_order_relaxed);
+    const auto& prior=lastVisibility;
+    return pair.bodyMode==BodyMode::Separate && !pair.addedBody && !v.ambiguous &&
+        !v.admitted[i] && !v.original[1-i] && prior.nonce+1==pair.nonce &&
+        prior.generation==pair.seatGeneration && prior.unit==pair.seatUnit &&
+        prior.tag==v.tag && prior.NativeSlot()==slot;
+}
 bool CarriedUpload() noexcept {
     return (pair.chestOnly || pair.carriedWeapon != UINT32_MAX) && SeatBodyCurrent();
 }
@@ -295,6 +356,11 @@ void SelectCarriedMesh(void* mesh) noexcept {
         }
         if(pair.chestOnly && local && halo3_chest::NativePass()) {
             runtime.shadowUploads.fetch_add(1,std::memory_order_relaxed);
+            return;
+        }
+        if(pair.chestOnly && !fp && owner==pair.seatUnit &&
+           (pair.bodyMode==halo3_chest::BodyMode::Native || (pair.keepNative && SameWorldProducer(row)))) {
+            runtime.keptUploads.fetch_add(1,std::memory_order_relaxed);
             return;
         }
         // A cached FP mesh may bypass RegionsHook. Resolve its live render
@@ -336,7 +402,7 @@ void SelectCarriedMesh(void* mesh) noexcept {
                (pair.fpOnly && (!fp || owner!=pair.seatUnit || !(pair.legMask&(1u<<region)))) ||
                uint16_t(meshRegion)==UINT16_MAX) return;
             int16_t permutation=-1;
-            std::memcpy(&permutation,row+0xE+2*region,2);
+            std::memcpy(&permutation,row+0xE + 2*region,2);
             if(permutation<0) return;
             uploadScope.model=tag;
             uploadScope.meshRegion=meshRegion;
@@ -361,6 +427,37 @@ void SelectCarriedMesh(void* mesh) noexcept {
         uploadScope.object=owner;
     } __except(EXCEPTION_EXECUTE_HANDLER) { uploadScope.object=UINT32_MAX; }
 }
+void RecordLegMotion(const halo3_avatar::GpuMatrix& m) noexcept {
+    const int eye=g_stereoEye.load(std::memory_order_relaxed);
+    if(eye!=0 && eye!=1) return;
+    runtime.eyeLegWrites[eye].fetch_add(1,std::memory_order_relaxed);
+    // Compare one identical mesh's first skin matrix per left eye. The
+    // translation includes animation and inverse bind, not a foot marker.
+    if(eye || pair.legSampled || !(pair.upperScale>=.01f && pair.upperScale<=10.f)) return;
+    pair.legSampled=true;
+    struct Sample {
+        uint64_t nonce;
+        uint32_t unit,generation,tag,mesh,bytes;
+        float scale,px,py,x,y;
+    };
+    static thread_local Sample prev{};
+    const Sample now{pair.nonce,pair.seatUnit,pair.seatGeneration,pair.legTag,
+        uploadScope.meshRegion,uploadScope.bytes,pair.upperScale,pair.legs.pivot.x,pair.legs.pivot.y,m[3],m[7]};
+    if(pair.upperDt>0.f && prev.nonce+1==now.nonce && prev.unit==now.unit && prev.generation==now.generation &&
+       prev.tag==now.tag && prev.mesh==now.mesh && prev.bytes==now.bytes && prev.scale==now.scale) {
+        const auto peak=[](std::atomic<unsigned>& dst,float d) {
+            if(!(d>=0.f && d<10000.f)) return;
+            const unsigned mm=unsigned(d+.5f);
+            unsigned old=dst.load(std::memory_order_relaxed);
+            while(old<mm && !dst.compare_exchange_weak(old,mm,std::memory_order_relaxed)) {}
+        };
+        const float mm=1000.f/now.scale;
+        peak(runtime.pivotPeak,std::hypot(now.px-prev.px,now.py-prev.py)*mm);
+        peak(runtime.skinPeak,std::hypot(now.x-prev.x,now.y-prev.y)*mm);
+        runtime.motionSamples.fetch_add(1,std::memory_order_relaxed);
+    }
+    prev=now;
+}
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 void RotateLegUpload() noexcept {
@@ -382,6 +479,7 @@ void RotateLegUpload() noexcept {
         writing=true;
         std::memcpy(u.mapped,corrected.data(),u.bytes);
         runtime.legWrites.fetch_add(1,std::memory_order_relaxed);
+        RecordLegMotion(corrected[0]);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if(writing) {
             __try {std::memcpy(u.mapped,original.data(),u.bytes);}
@@ -653,7 +751,12 @@ uint64_t __fastcall ExcludeHook(int32_t user,uint32_t object) {
                 if(result && !exact && !direct)
                     runtime.chestRejectedCaller.store(caller,std::memory_order_relaxed);
             }
-            if(result && (exact || direct) && !(chest && halo3_chest::NativePass())) result=0;
+            if(result && (exact || direct) &&
+               !(chest && (halo3_chest::NativePass() || pair.bodyMode==halo3_chest::BodyMode::Native))) {
+                if(chest && pair.describe && LocalHeadEye())
+                    pair.overrideEye=g_stereoEye.load(std::memory_order_relaxed);
+                result=0;
+            }
         }
     } __finally {runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);}
     return result;
@@ -661,11 +764,21 @@ uint64_t __fastcall ExcludeHook(int32_t user,uint32_t object) {
 uint8_t __fastcall ProducerHook(uint32_t object,float distance,uint32_t flags,uint32_t user,void* info) {
     runtime.callbacks.fetch_add(1,std::memory_order_acq_rel);uint8_t result=0;
     __try {
+        const bool track=pair.chestOnly && !pair.nestedDepth && user==0 &&
+            object==pair.seatUnit && pair.describe && LocalHeadEye();
+        const int eye=g_stereoEye.load(std::memory_order_relaxed);
+        const bool admitted=track && pair.overrideEye==eye;
+        if(track) {
+            pair.overrideEye=pair.producerEye=-1;
+            pair.keepNative=false;
+            pair.producedDesignator=UINT32_MAX;
+        }
         result=runtime.producer(object,distance,flags,user,info);
-        if(result && info && pair.chestOnly && !pair.nestedDepth && user==0 && object==pair.seatUnit && pair.describe) {
+        if(result && info && track) {
             __try {
                 std::memcpy(&pair.producedDesignator,static_cast<const uint8_t*>(info)+8,4);
                 pair.producerFlags=flags;pair.producedOwner=object;
+                pair.producerEye=eye;pair.addedBody=admitted;
                 std::memcpy(&pair.producedTag,static_cast<const uint8_t*>(info)+4,4);
                 TraceLocalModel(static_cast<const uint8_t*>(info),nullptr,4);
             } __except(EXCEPTION_EXECUTE_HANDLER) {pair.producedDesignator=UINT32_MAX;}
@@ -728,6 +841,22 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
             return;
         }
         uint32_t regions{};std::memcpy(&regions,bytes,4);
+        if(pair.chestOnly && object==pair.seatUnit) {
+            pair.keepNative=false;
+            const bool spartan=checksum==0x1708080Eu && regions==8 && count==51 && !extra;
+            if(pair.bodyMode==halo3_chest::BodyMode::Native ||
+               (spartan && flags==9 && pair.describe && KeepWorldRow(bytes))) {
+                pair.keepNative=true;
+                runtime.keptRows.fetch_add(1,std::memory_order_relaxed);
+#if HALOMCCVR_RUST_IK
+                if(spartan && pair.linkRequested && shoulderRig.nonce!=pair.nonce) {
+                    uint32_t id{};std::memcpy(&id,bytes+4,4);
+                    RememberShoulderRig(tag,id);
+                }
+#endif
+                return;
+            }
+        }
         // SeatBodyRefusal: 1 a skeleton the mod does not know, 2 an instanced model, 3 another region count, 4 the
         // write was not staged.
         const halo3_avatar::SeatBodyModel* known=halo3_avatar::FindSeatBodyModel(checksum,count);
@@ -755,7 +884,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
                     uint16_t visible=0;
                     for(unsigned i=0;i<regions;++i) {
                         int16_t index=-1;
-                        std::memcpy(&index,bytes+0xE+2*i,2);
+                        std::memcpy(&index,bytes+0xE + 2*i,2);
                         if(index>=0) visible|=uint16_t(1u<<i);
                     }
                     if (pair.chestRegion!=-2) {

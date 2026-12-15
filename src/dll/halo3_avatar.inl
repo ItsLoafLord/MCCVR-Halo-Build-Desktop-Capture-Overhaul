@@ -7,9 +7,8 @@ const uint8_t* Block(const void* p,size_t offset) {
     return base&&encoded?base+size_t(encoded)*4:nullptr;
 }
 #include "halo3_linked_arms.inl"
-// A mixed FP rig can share a tag between multiple regions. Never rotate
-// its arms or its undersuit. Require the actual legs name and a verified
-// Spartan model or the authored Chief hierarchy, independent of tag index.
+// Called only for the local first-person biped. Mixed rigs retain their
+// named legs mask. The three-region lower rig submits its body permutation.
 unsigned NamedLegRegion(uint32_t id,unsigned regions) {
     const auto* model=Halo3LoadedTagDefinition(id);
     if(!model || !regions || regions>16 || Read<uint32_t>(model,0x0C)!=regions ||
@@ -29,6 +28,10 @@ unsigned NamedLegRegion(uint32_t id,unsigned regions) {
     if(!nodes) return 0;
     for(unsigned i=0;i<51;++i)
         if(Read<int16_t>(nodes,i*0x60+4)!=halo3_avatar::ChiefParents[i]) return 0;
+    if(regions==3)
+        return halo3_chest::LowerMask(Read<uint32_t>(model,8),mask,
+            Read<uint32_t>(entries),Read<uint32_t>(entries,32),
+            g_halo3BodySid.load(),g_halo3SharedLegsSid.load());
     return mask;
 }
 void DescribeLocalModel(ModelTrace& v,const uint8_t* model) noexcept {
@@ -379,7 +382,10 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 pair.chestOnly=pair.seatBody=pair.headCamera=true;
                 pair.isLegMesh=IsLocalLegModel;
                 pair.legRegion=NamedLegRegion;
-                if(linked) pair.describe=DescribeLocalModel;
+                if(linked) {
+                    pair.describe=DescribeLocalModel;
+                    pair.bodyMode=halo3_chest::bodyMode.load(std::memory_order_relaxed);
+                }
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
@@ -769,6 +775,15 @@ void ReportHalo3Avatar() {
                     "leg speed=%d zone=%d shadow candidate rows/uploads=%llu/%llu",
                     r.legMatches.exchange(0),r.legMeshes.exchange(0),g_config.halo3_leg_speed,
                     g_config.halo3_leg_deadzone_deg,r.shadowRows.exchange(0),r.shadowUploads.exchange(0));
+                LOG("Halo 3 body separation: mode=%u admitted A2/A3=%llu/%llu native A2/A3=%llu/%llu "
+                    "preserved rows/uploads=%llu/%llu unclassified=%llu",
+                    unsigned(halo3_chest::bodyMode.load()),r.admitted[0].exchange(0),r.admitted[1].exchange(0),
+                    r.original[0].exchange(0),r.original[1].exchange(0),r.keptRows.exchange(0),
+                    r.keptUploads.exchange(0),r.unclassified.exchange(0));
+                LOG("Halo 3 leg motion: interpolated/fallback=%llu/%llu samples=%llu peak horizontal step mm "
+                    "pivot/skin=%u/%u writes left/right=%llu/%llu",
+                    r.drawOrigins.exchange(0),r.originFallbacks.exchange(0),r.motionSamples.exchange(0),
+                    r.pivotPeak.exchange(0),r.skinPeak.exchange(0),r.eyeLegWrites[0].exchange(0),r.eyeLegWrites[1].exchange(0));
                 LOG("Halo 3 VR body: legs=%d pairs=%llu FP rows=%llu leg palettes=%llu refused=%llu rear pairs=%llu "
                     "yaw visor/view/hand/native/hips=%d/%d/%d/%d/%d armor=%d forward/up/tilt/down=%d/%d/%d/%d "
                     "armor yaw=%d speed=%d dead zone=%d vertical shift=%d mm",

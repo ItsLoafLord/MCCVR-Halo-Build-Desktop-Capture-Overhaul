@@ -13,6 +13,31 @@ static float Dist(V a,V b) {
     return std::sqrt(x*x+y*y+z*z);
 }
 int main() {
+    {
+        const V axis{1,0,0};
+        for(int hz : {72,90,120}) {
+            ViewTrim view{};
+            V last{};
+            for(int frame=0;frame<2*hz;++frame) {
+                const float tick=float(frame*60/hz)*.05f,render=3.f*frame/hz;
+                const auto sample=InterpolateOrigin({tick,1,0},{tick+.1f,1,1},
+                    {render+.1f,1,1},axis,axis,1);
+                Check(sample.valid && Dist(sample.point,{render,1,0})<.00001f,"render pivot follows drawn locomotion");
+                const auto correction=view.Base({},true,frame ? 1.f/hz : 0.f,
+                    SuitPose::Sub(sample.point,{render,1,1.7f}),1);
+                Check(Dist(correction,{})<.00001f,"no simulation step introduced into tracked camera");
+                if(frame) Check(std::fabs(Dist(last,sample.point)-3.f/hz)<.00001f,"even leg steps across repeated ticks");
+                last=sample.point;
+            }
+        }
+        const auto rotated=InterpolateOrigin({0,0,0},{.1f,0,1},{.08f,.06f,1},axis,{.8f,.6f,0},1);
+        Check(rotated.valid && Dist(rotated.point,{})<1e-6f && std::fabs(rotated.sine-.6f)<1e-6f,
+            "rotation around an offset pelvis does not orbit the camera");
+        Check(!InterpolateOrigin({}, {}, {1,0,0},axis,axis,1).valid &&
+              !InterpolateOrigin({}, {}, {},{},axis,1).valid &&
+              !InterpolateOrigin({}, {}, {std::numeric_limits<float>::quiet_NaN(),0,0},axis,axis,1).valid,
+              "reject teleport, bad basis and invalid bank");
+    }
     BodyInput input{{10,20.25f,3},{10,19.75f,3},{10,20,3.25f},{1,0,0},{},1,0};
     auto level=mccvr_h3_body(input);
     Check(level.valid && level.cosine==1 && level.sine==0,"straight native torso");
