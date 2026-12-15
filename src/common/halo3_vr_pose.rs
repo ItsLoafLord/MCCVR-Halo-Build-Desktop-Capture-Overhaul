@@ -324,6 +324,47 @@ fn cross(a: V, b: V) -> V {
         z: a.x * b.y - a.y * b.x,
     }
 }
+// Use the measured, bind-corrected pelvis frame, not the object's aim yaw.
+// Apply the same rigid transform to every leg bone. Keep the vertical root
+// track (crouch, steps and airborne travel) and every child articulation.
+#[no_mangle]
+pub extern "C" fn mccvr_h3_pelvis(
+    root: V,
+    forward: V,
+    left: V,
+    ground: V,
+    hips: V,
+    scale: f32,
+) -> Suit {
+    let (Some(heading), Some(forward), Some(left)) =
+        (hips.flat().unit(), forward.unit(), left.unit())
+    else {
+        return Suit::default();
+    };
+    let Some(up) = cross(forward, left).unit() else {
+        return Suit::default();
+    };
+    let offset = root - ground;
+    if !(0.01..=10.0).contains(&scale)
+        || !offset.len().is_finite()
+        || offset.flat().len() > 0.65 * scale
+        || !(0.05..2.5).contains(&(offset.z / scale))
+        || forward.dot(left).abs() > 0.03
+        || up.z < 0.35
+    {
+        return Suit::default();
+    }
+    Suit {
+        origin: root,
+        center: V { z: root.z, ..ground },
+        forward,
+        left: cross(up, forward),
+        up,
+        heading,
+        active: 1,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn mccvr_h3_suit(
     origin: V,

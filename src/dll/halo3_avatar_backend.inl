@@ -97,6 +97,30 @@ struct VisibilityPair {
     }
 };
 thread_local VisibilityPair lastVisibility{};
+// Only the report thread formats diagnostics. Each slot is claimed once,
+// with no retry or waiting on either the render or the report thread.
+struct PoseSample {
+    uint64_t nonce{};
+    uint32_t unit{},generation{},writes{};
+    float scale{};
+    h3_upper::V eye{},anchor{},hand{},hips{},source{},target{},skin{};
+    bool pelvis{},sampled{},drawn{},matched{};
+    uint32_t tag{},mesh{},bytes{};
+    uint64_t epoch{};
+};
+struct PoseSlot { std::atomic<unsigned> state{0}; PoseSample value{}; };
+inline PoseSlot poseLog[1024]{};
+inline std::atomic<unsigned> poseIndex{},poseLost{};
+inline void PublishPose(const PoseSample& sample) noexcept {
+    auto& slot=poseLog[poseIndex.fetch_add(1,std::memory_order_relaxed)%1024];
+    unsigned empty=0;
+    if(!slot.state.compare_exchange_strong(empty,1,std::memory_order_acquire)) {
+        poseLost.fetch_add(1,std::memory_order_relaxed);
+        return;
+    }
+    slot.value=sample;
+    slot.state.store(2,std::memory_order_release);
+}
 struct Pair {
     halo3_chest::BodyMode bodyMode=halo3_chest::BodyMode::Separate;
     VisibilityPair visibility{};
@@ -128,6 +152,14 @@ struct Pair {
     uint16_t chestMask{};
     bool linkRequested=false;
     h3_upper::Body upperBody{},legs{};
+    h3_upper::SuitPose pelvis{};
+    PoseSample sample{};
+    h3_upper::ViewTrim view{};
+    h3_upper::DrawOrigin motion{};
+    h3_upper::BodyInput bank{};
+    h3_upper::V root{},rootForward{},rootLeft{};
+    halo3_avatar::Matrix rootSkin{};
+    bool independent=false,bankReady=false,rootReady=false,bindReady=false;
     bool (*isLegMesh)(uint32_t,unsigned,bool)=nullptr;
     uint32_t fpOwners[2]{UINT32_MAX,UINT32_MAX};
     uint32_t legTag=UINT32_MAX;
@@ -186,6 +218,7 @@ bool BeginPairState() noexcept {
 }
 void EndPairState() noexcept {
     if(pair.nestedDepth){--pair.nestedDepth;return;}
+    if(pair.leased && pair.sample.nonce) PublishPose(pair.sample);
     lastVisibility=pair.visibility;
     halo3_chest::target=halo3_chest::Target::Idle;
     const bool leased=pair.leased;pair={};uploadScope={};if(leased)runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
@@ -458,6 +491,16 @@ void RecordLegMotion(const halo3_avatar::GpuMatrix& m) noexcept {
     }
     prev=now;
 }
+// Mesh palettes are compact. Confirm a root by its complete bind-adjusted
+// matrix, never by assuming the first uploaded bone is the pelvis.
+inline bool MatchesPelvis(const halo3_avatar::GpuMatrix& m,const halo3_avatar::Matrix& root,float scale) noexcept {
+    for(unsigned r=0;r<3;++r) {
+        if(!(std::fabs(m[4*r+3]-root.translation[r])<.005f*scale)) return false;
+        for(unsigned c=0;c<3;++c)
+            if(!(std::fabs(m[4*r+c]-root.rotation[3*c+r]*root.scale)<.005f)) return false;
+    }
+    return true;
+}
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 void RotateLegUpload() noexcept {
@@ -471,7 +514,9 @@ void RotateLegUpload() noexcept {
         std::memcpy(original.data(),u.mapped,u.bytes);
         std::memcpy(corrected.data(),original.data(),u.bytes);
         for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i) {
-            if(!h3_upper::RotatePalette(corrected[i].data(),pair.legs)) {
+            const bool ok=pair.pelvis.active ? pair.pelvis.Apply(corrected[i].data()) :
+                h3_upper::RotatePalette(corrected[i].data(),pair.legs);
+            if(!ok) {
                 runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
                 return;
             }
@@ -479,6 +524,23 @@ void RotateLegUpload() noexcept {
         writing=true;
         std::memcpy(u.mapped,corrected.data(),u.bytes);
         runtime.legWrites.fetch_add(1,std::memory_order_relaxed);
+        if(pair.sample.nonce) {
+            ++pair.sample.writes;
+            if(pair.pelvis.active && !pair.sample.matched)
+                for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i)
+                    if(MatchesPelvis(original[i],pair.rootSkin,pair.upperScale)) {
+                        pair.sample.matched=true;
+                        break;
+                    }
+            if(!pair.sample.sampled && g_stereoEye.load(std::memory_order_relaxed)==0) {
+                pair.sample.tag=u.model;
+                pair.sample.mesh=u.meshRegion;
+                pair.sample.bytes=u.bytes;
+                const auto& m=corrected[0];
+                pair.sample.skin={m[3],m[7],m[11]};
+                pair.sample.sampled=true;
+            }
+        }
         RecordLegMotion(corrected[0]);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if(writing) {

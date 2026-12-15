@@ -385,6 +385,17 @@ int main() {
             g_stereoEye.store(eye);UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)==.75f,"Reclaimer body-only upload corrected in both eyes");
         }
+        pair.pelvis={{1,0,1},{2,0,1},{0,1,0},{-1,0,0},{0,0,1},{1,0,0},1};
+        pair.rootSkin.translation[0]=1.25f;
+        pair.upperScale=1;
+        pair.sample.nonce=pair.nonce;
+        for(int eye : {1,0}) {
+            g_stereoEye.store(eye);UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==2.f && Get<float>(submitted.data(),28)==-.25f,
+                  "pelvis transformation replaces rather than doubles yaw in both eyes");
+        }
+        Check(pair.sample.writes==2 && pair.sample.sampled && pair.sample.matched,
+              "pose diagnostics match root and count only private writes");
         Put(fp,0x48,uint32_t(0xD0000001));pair.fpOwners[0]=0xD0000001;
         UploadHook(mesh.data(),0);
         Check(Get<float>(submitted.data(),12)==1.25f,"held item cannot reuse biped leg tag");

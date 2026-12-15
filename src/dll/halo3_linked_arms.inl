@@ -64,6 +64,24 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
             const auto drawn=bank[rig.root];
             *root=h3_upper::Read3(drawn.position);
             haveRoot=true;
+            // The bind inverse maps model axes into root space. Composing it
+            // with the rendered root removes the skeleton's local bone axes.
+            if(g_config.halo3_decoupled_hmd && g_config.halo3_vr_legs && rig.root==0) {
+                const auto* definition=Halo3LoadedTagDefinition(rig.tag);
+                const auto* nodes=definition ? Block(definition,0x34) : nullptr;
+                if(nodes && Read<int16_t>(nodes,4)==-1) {
+                    const auto inv=Read<halo3_avatar::Matrix>(nodes,kHalo3RenderModelNodeInverseOffset);
+                    halo3_avatar::Matrix world{},skin{};
+                    static_assert(sizeof(world)==sizeof(drawn));
+                    std::memcpy(&world,&drawn,sizeof(world));
+                    if(Halo4ComposeFloatingTransforms(world,inv,skin)) {
+                        pair.rootForward=h3_upper::Read3(skin.rotation);
+                        pair.rootLeft=h3_upper::Read3(skin.rotation+3);
+                        pair.rootSkin=skin;
+                        pair.bindReady=true;
+                    }
+                }
+            }
             Halo3Matrix4x3 raw{};
             if(Halo3ReadRawNodeMatrix(const_cast<uint8_t*>(biped),rig.root,raw)) {
                 // Use the same well-conditioned axis from both matrices.
@@ -90,6 +108,68 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
     return true;
 }
 
+// Take one snapshot before asking for arms. A failed shoulder read still
+// leaves any measured locomotion available to the independent eye.
+void PrepareDrawBank(const uint8_t* biped,float scale) noexcept {
+    const auto& rig=shoulderRig;
+    if(!rig.nonce || rig.nonce+1!=pair.nonce || rig.unit!=pair.seatUnit ||
+       rig.generation!=pair.seatGeneration || rig.left<0 || rig.right<0 ||
+       rig.left>=51 || rig.right>=51 || rig.left==rig.right) return;
+    __try {
+        const auto* model=Halo3LoadedTagDefinition(rig.tag);
+        if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
+           Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return;
+        pair.motion.point=Read<h3_upper::V>(biped,kHalo3ObjectPositionOffset);
+        pair.bank.scale=scale;
+        pair.bankReady=ReadShoulderPair(rig,biped,pair.bank,&pair.root,pair.rootReady,pair.motion);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        pair.motion={}; pair.bankReady=pair.rootReady=pair.bindReady=false;
+    }
+}
+
+// Use a separate clock from arm IK. The headset and calibration stay live
+// through a missing model, invalid wrist or failed chest fit.
+bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* output) noexcept {
+    if(!camera || !output || !(scale>=.01f && scale<=10.f)) return false;
+    const auto eye=Read<h3_upper::V>(camera);
+    const auto gaze=Read<h3_upper::V>(camera,0x0C);
+    const auto up=Read<h3_upper::V>(camera,0x18);
+    if(!std::isfinite(eye.x+eye.y+eye.z+gaze.x+gaze.y+gaze.z+up.x+up.y+up.z) ||
+       !(h3_upper::SuitPose::Dot(gaze,gaze)>.5f)) return false;
+    static thread_local h3_upper::History history{};
+    static thread_local h3_upper::ViewTrim trim{};
+    static thread_local h3_upper::EyeAnchor anchor{};
+    static thread_local float units{};
+    const auto epoch=g_fpStereoSolveScope.anatomicalTracking.referenceEpoch;
+    const int64_t now=int64_t(Sight_NowUs())*1000;
+    const float dt=units==scale ?
+        history.Interval(pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now) : 0.f;
+    if(!dt) trim={};
+    units=scale;
+    history={pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now,{},{},{}};
+    PrepareDrawBank(biped,scale);
+    const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
+    auto motion=pair.motion;
+    motion.valid=motion.valid && g_baseCamValid.load(std::memory_order_acquire);
+    trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
+              g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
+    trim.correction=anchor.Step(motion,base,scale,dt);
+    const auto point=h3_upper::EyePoint(eye,trim.correction,trim.offset);
+    if(!std::isfinite(point.x+point.y+point.z)) return false;
+    pair.view=trim;
+    pair.independent=true;
+    pair.sample.nonce=pair.nonce;
+    pair.sample.unit=pair.seatUnit;
+    pair.sample.generation=pair.seatGeneration;
+    pair.sample.scale=scale;
+    pair.sample.epoch=epoch;
+    pair.sample.eye=point;
+    pair.sample.anchor=trim.correction;
+    pair.sample.drawn=motion.valid;
+    h3_upper::Write3(output,point);
+    return true;
+}
+
 const char* const upperReasons[]{"ready","waiting for local model","missing shoulder names",
     "tracking unavailable","model changed","missing live joints","invalid pose","joint read fault"};
 
@@ -113,8 +193,16 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
-        std::memcpy(&motion.point,biped+kHalo3ObjectPositionOffset,sizeof(motion.point));
-        if(!ReadShoulderPair(rig,biped,input,(upright || g_config.halo3_decoupled_hmd) ? &root : nullptr,haveRoot,motion)) return 5;
+        if(pair.independent) {
+            if(!pair.bankReady) return 5;
+            motion=pair.motion;
+            input=pair.bank;
+            root=pair.root;
+            haveRoot=pair.rootReady;
+        } else {
+            std::memcpy(&motion.point,biped+kHalo3ObjectPositionOffset,sizeof(motion.point));
+            if(!ReadShoulderPair(rig,biped,input,upright ? &root : nullptr,haveRoot,motion)) return 5;
+        }
         std::memcpy(&input.eye,camera,sizeof(input.eye));
         // Same center forward vector as the stereo render loop, before IPD.
         std::memcpy(&gaze,static_cast<const uint8_t*>(camera)+0x0C,sizeof(gaze));
@@ -141,17 +229,17 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     const bool decoupled=g_config.halo3_decoupled_hmd;
     const auto fitted=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
         {g_config.halo3_follow_head && !decoupled,g_config.halo3_head_smoothing,g_config.halo3_head_bob});
-    static thread_local h3_upper::ViewTrim viewTrim{};
+    static thread_local h3_upper::ViewTrim followTrim{};
+    auto& viewTrim=pair.independent ? pair.view : followTrim;
     const auto relative=h3_upper::SuitPose::Sub(origin,base);
     const bool anchorValid=baseValid && std::isfinite(relative.z) && std::hypot(relative.x,relative.y)<.40f*scale;
-    // A missing bank fades the residual to zero instead of mixing raw
-    // simulation steps into the decoupled eye. Preserve tracked lean and trim.
-    const auto delta=viewTrim.Base(fitted,decoupled,input.dt,
-        motion.valid && anchorValid ? relative : h3_upper::V{},scale);
+    const auto delta=pair.independent ? viewTrim.correction :
+        viewTrim.Base(fitted,false,input.dt,{},scale);
     if(lower || decoupled)
         (motion.valid && anchorValid ? runtime.drawOrigins : runtime.originFallbacks)
             .fetch_add(1,std::memory_order_relaxed);
-    const auto trim=viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
+    const auto trim=pair.independent ? viewTrim.offset :
+        viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
                                   g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     float radius=.035f;
     for(int eye=0;eye<2;++eye) {
@@ -163,8 +251,9 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     // Only the local render palette and arm anchors consume suit heading.
     const auto nativeHeading=pose.forward;
     static thread_local h3_upper::SuitHeading suitHeading{};
-    static thread_local bool wasUpright=false,wasLower=false;
-    const bool continuous=input.dt>0.f && upright==wasUpright && lower==wasLower;
+    static thread_local bool wasUpright=false,wasLower=false,wasIndependent=false;
+    const bool continuous=input.dt>0.f && upright==wasUpright && lower==wasLower && wasIndependent==decoupled;
+    wasIndependent=decoupled;
     if(!continuous) {
         suitHeading={};
         pair.previousBend[0]=pair.previousBend[1]={};
@@ -198,7 +287,10 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     const h3_upper::V legForward{motion.cosine*x-motion.sine*y,motion.sine*x+motion.cosine*y,0.f};
     const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,legForward,lower,decoupled,
         g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,
-        velocity,g_config.halo3_leg_speed,g_config.halo3_leg_deadzone_deg);
+        velocity,g_config.halo3_leg_speed,decoupled ? g_config.halo3_decoupled_leg_deadzone_deg :
+                                                   g_config.halo3_leg_deadzone_deg);
+    pair.sample.hand=hand;
+    pair.sample.hips=suitHeading.hips;
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
         if(lower && suitHeading.valid && anchorValid) {
@@ -206,6 +298,13 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             pair.legs.cosine=suitHeading.cosine;
             pair.legs.sine=suitHeading.sine;
             pair.legs.valid=1;
+            if(pair.independent && pair.bindReady && haveRoot && drawn) {
+                pair.pelvis=h3_upper::mccvr_h3_pelvis(root,pair.rootForward,pair.rootLeft,
+                                                    origin,suitHeading.hips,scale);
+                pair.sample.pelvis=pair.pelvis.active!=0;
+                pair.sample.source=root;
+                pair.sample.target=pair.pelvis.center;
+            }
             runtime.legPairs.fetch_add(1,std::memory_order_relaxed);
         } else if(lower) runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
     } else if(lower) runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
@@ -224,7 +323,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,uint32_t(g_config.halo3_armor_calibration)};
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
                                       g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor);
-    if(!pair.alignment.active) {pair.legs={};return 6;}
+    if(!pair.alignment.active) {pair.legs={};pair.pelvis={};pair.sample.pelvis=false;return 6;}
     runtime.armorShiftMm.store(int(pair.alignment.shift.z*1000.f/scale),std::memory_order_relaxed);
     blocked=pair.alignment.frontBlocked!=0;
     if(blocked) runtime.frontHidden.fetch_add(1,std::memory_order_relaxed);

@@ -3596,7 +3596,10 @@ namespace
                 }
                 if (g_config.halo3_vr_legs) {
                     changed |= vr_menu::SliderInt("Leg rotation speed", &g_config.halo3_leg_speed, 0, 100, "%d%%");
-                    changed |= vr_menu::SliderInt("Leg turn dead zone", &g_config.halo3_leg_deadzone_deg, 0, 60, "%d deg");
+                    if (g_config.halo3_decoupled_hmd)
+                        changed |= vr_menu::SliderInt("Decoupled leg dead zone", &g_config.halo3_decoupled_leg_deadzone_deg, 0, 60, "%d deg");
+                    else
+                        changed |= vr_menu::SliderInt("Leg turn dead zone", &g_config.halo3_leg_deadzone_deg, 0, 60, "%d deg");
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("How far you can look around before your hips follow. Walking reduces the zone.");
                 }
@@ -3625,7 +3628,7 @@ namespace
                     changed=true;
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Start from your tracked view. Ignore animated head offsets and character facing. Gameplay aim stays unchanged.");
+                    ImGui::SetTooltip("Anchor to movement and keep headset lean even when arm tracking drops. L3+R3 still recenters. F1 only toggles the menu.");
                 bool follow=g_config.halo3_follow_head && !g_config.halo3_decoupled_hmd;
                 if (ImGui::Checkbox("Follow Spartan head position (camera only)", &follow)) {
                     g_config.halo3_follow_head=follow;

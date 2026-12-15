@@ -13,6 +13,45 @@ static float Dist(V a,V b) {
     return std::sqrt(x*x+y*y+z*z);
 }
 int main() {
+    for(int hz : {72,90,120}) {
+        EyeAnchor anchor{};
+        const float dt=1.f/hz;
+        for(int i=0;i<hz;++i) {
+            const float travel=3.f*i/hz;
+            const float yaw=6.2831853f*i/hz;
+            const V base{travel+.16f*std::cos(yaw),.16f*std::sin(yaw),1.62f};
+            const V tracked{base.x+.03f,base.y-.04f,base.z+.07f};
+            const auto delta=anchor.Step({{travel,0,0},1,0,true},base,1,i?dt:0);
+            Check(Dist(EyePoint(tracked,delta,{0,0,.05f}),{travel+.03f,-.04f,1.74f})<.00001f,
+                "cancel changing native eye without filtering travel, height or lean");
+        }
+        const auto prior=anchor.correction;
+        Check(!Dist(anchor.Step({}, {},1,dt),prior),"one missed bank retains eye correction");
+        for(int i=0;i<hz;++i) anchor.Step({}, {},1,dt);
+        Check(Dist(anchor.correction,{})<.00001f,"long bank loss releases offset");
+        anchor.Step({{.1f,0,0},1,0,true},{},1,dt);
+        Check(!Dist(anchor.Step({}, {},1,0),{}),"reset camera correction on a new owner");
+    }
+    for(float scale : {.33f,1.f,2.f}) for(float z : {.55f,1.f,1.5f}) {
+        const V ground{10,20,3};
+        const V root{10+.15f*scale,20-.06f*scale,3+z*scale};
+        const V heading{0,-1,0};
+        for(int i=-180;i<=180;i+=5) {
+            const float yaw=i*.017453293f,pitch=.8f*std::sin(yaw*2);
+            const float c=std::cos(yaw),s=std::sin(yaw);
+            const V f{c*std::cos(pitch),s*std::cos(pitch),std::sin(pitch)},left{-s,c,0};
+            const auto pelvis=mccvr_h3_pelvis(root,f,left,ground,heading,scale);
+            const V planted{10,20,root.z};
+            Check(pelvis.active && Dist(pelvis.Transform(root,true),planted)<.00001f &&
+                  Dist(pelvis.Transform(f,false),heading)<.00001f,"remove aim yaw, pitch and lateral pelvis drift");
+            const V stride{root.x+.2f*f.x,root.y+.2f*f.y,root.z+.2f*f.z};
+            Check(Dist(pelvis.Transform(stride,true),{10,19.8f,root.z})<.00001f,
+                "retain stride, crouch and airborne height");
+        }
+        Check(!mccvr_h3_pelvis(root,heading,heading,ground,heading,scale).active &&
+              !mccvr_h3_pelvis(root,{1,0,0},{0,1,0},{50,50,50},heading,scale).active,
+              "refuse degenerate or unrelated skeleton");
+    }
     {
         const V axis{1,0,0};
         for(int hz : {72,90,120}) {

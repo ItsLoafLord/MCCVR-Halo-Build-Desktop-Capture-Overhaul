@@ -58,6 +58,67 @@ void DescribeLocalModel(ModelTrace& v,const uint8_t* model) noexcept {
         v.resolved=true;
     } __except(EXCEPTION_EXECUTE_HANDLER) {v.resolved=false;}
 }
+// Drain outside render. Compare consecutive samples only. Emit short,
+// synchronized windows around peaks instead of logging every frame.
+void ReportIndependentPose() {
+    static PoseSample frames[1024]{};
+    unsigned n=0,drawn=0,reconstructed=0,matched=0,uploads=0;
+    for(auto& slot:poseLog) {
+        if(slot.state.load(std::memory_order_acquire)!=2) continue;
+        frames[n++]=slot.value;
+        slot.state.store(0,std::memory_order_release);
+    }
+    if(!n) return;
+    std::sort(frames,frames+n,[](const PoseSample& a,const PoseSample& b){return a.nonce<b.nonce;});
+    struct Step {float eye,anchor,hand,source,target,skin;};
+    static Step steps[1024]{};
+    unsigned peaks[3]{};
+    auto length=[](h3_upper::V a,h3_upper::V b) {
+        auto d=h3_upper::SuitPose::Sub(a,b);
+        return std::sqrt(h3_upper::SuitPose::Dot(d,d));
+    };
+    static PoseSample last{};
+    for(unsigned i=0;i<n;++i) {
+        const auto& f=frames[i];
+        auto& s=steps[i];
+        s={-1,-1,-1,-1,-1,-1};
+        drawn+=f.drawn;
+        reconstructed+=f.pelvis;
+        matched+=f.matched;
+        uploads+=f.writes!=0;
+        if(f.nonce==last.nonce+1 && f.unit==last.unit && f.generation==last.generation &&
+           f.epoch==last.epoch && f.scale==last.scale && f.scale>0) {
+            const float mm=1000.f/f.scale;
+            s.eye=length(f.eye,last.eye)*mm;
+            s.anchor=length(f.anchor,last.anchor)*mm;
+            if(length(f.hand,{})>.5f && length(last.hand,{})>.5f)
+                s.hand=114.59156f*std::asin((std::min)(1.f,.5f*length(f.hand,last.hand)));
+            if(f.pelvis && last.pelvis) {
+                s.source=length(f.source,last.source)*mm;
+                s.target=length(f.target,last.target)*mm;
+            }
+            if(f.sampled && last.sampled && f.mesh==last.mesh && f.tag==last.tag && f.bytes==last.bytes)
+                s.skin=length(f.skin,last.skin)*mm;
+        }
+        if(s.hand>steps[peaks[0]].hand) peaks[0]=i;
+        if(s.eye>steps[peaks[1]].eye) peaks[1]=i;
+        if(s.skin>steps[peaks[2]].skin) peaks[2]=i;
+        last=f;
+    }
+    LOG("Halo 3 independent view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
+        n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
+    for(unsigned i=0;i<n;++i) {
+        bool nearPeak=false;
+        for(auto p:peaks) if(i+2>=p && i<=p+2) nearPeak=true;
+        if(!nearPeak) continue;
+        const auto& f=frames[i];
+        const auto& s=steps[i];
+        LOG("Halo 3 pose step: pair=%llu unit=%08X drawn/pelvis/match=%d/%d/%d writes=%u "
+            "controller deg=%.2f hip yaw=%.1f mm eye/anchor/root/corrected/skin=%.2f/%.2f/%.2f/%.2f/%.2f",
+            f.nonce,f.unit,int(f.drawn),int(f.pelvis),int(f.matched),f.writes,s.hand,
+            57.29578f*std::atan2(f.hips.y,f.hips.x),s.eye,s.anchor,s.source,s.target,s.skin);
+    }
+}
 void ReportLocalModels() {
     struct Seen {uint32_t generation{},id{},checksum{},hierarchy{};uint64_t map{};};
     static Seen seen[128]{};
@@ -389,6 +450,8 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
+                const bool independent=linked && g_config.halo3_decoupled_hmd &&
+                    IndependentEye(biped,centerCamera,scale,carriedOrigin);
                 if(linked && g_config.arm_ik && !g_config.floating_hands) {
                     const auto start=Sight_NowUs();
                     pair.linkRequested=true;
@@ -399,6 +462,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     if(!why && pair.legs.valid) RememberLocalFpOwners(unit);
                     if(!why) {
                         runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
+                        if(independent) return true;
                         float delta[3]{};
                         h3_upper::Write3(delta,pair.alignment.eyeDelta);
                         std::memcpy(carriedOrigin,centerCamera,3*sizeof(float));
@@ -407,6 +471,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     }
                     else runtime.linkedReason.store(why,std::memory_order_relaxed);
                 }
+                if(independent) return true;
 #endif
                 return false; // add the chest to the pair; keep the game camera
             }
@@ -746,6 +811,7 @@ void ReportHalo3Avatar() {
     if (clock-carriedLog>=5000) {
         carriedLog=clock;
         ReportLocalModels();
+        ReportIndependentPose();
         const auto chestPairs=r.chestPairs.exchange(0,std::memory_order_relaxed);
         const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
         const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);
@@ -774,7 +840,8 @@ void ReportHalo3Avatar() {
                 LOG("Halo 3 local rendering: upload leg matches=%llu selected leg meshes=%llu "
                     "leg speed=%d zone=%d shadow candidate rows/uploads=%llu/%llu",
                     r.legMatches.exchange(0),r.legMeshes.exchange(0),g_config.halo3_leg_speed,
-                    g_config.halo3_leg_deadzone_deg,r.shadowRows.exchange(0),r.shadowUploads.exchange(0));
+                    g_config.halo3_decoupled_hmd ? g_config.halo3_decoupled_leg_deadzone_deg :
+                        g_config.halo3_leg_deadzone_deg,r.shadowRows.exchange(0),r.shadowUploads.exchange(0));
                 LOG("Halo 3 body separation: mode=%u admitted A2/A3=%llu/%llu native A2/A3=%llu/%llu "
                     "preserved rows/uploads=%llu/%llu unclassified=%llu",
                     unsigned(halo3_chest::bodyMode.load()),r.admitted[0].exchange(0),r.admitted[1].exchange(0),

@@ -32,6 +32,29 @@ inline DrawOrigin InterpolateOrigin(V origin,V raw,V drawn,V rawAxis,V drawnAxis
     return {point,c,s,true};
 }
 
+// The render camera already contains room-scale movement. Cancel the stock
+// horizontal eye offset at this instant, without delaying tracking or travel.
+// Keep only the last correction over short bank gaps, never an absolute eye.
+struct EyeAnchor {
+    V correction{};
+    float missing{};
+    V Step(DrawOrigin drawn,V base,float scale,float dt) noexcept {
+        if(!(dt>0.f && dt<=.075f)) *this={};
+        const float x=drawn.point.x-base.x,y=drawn.point.y-base.y;
+        if(drawn.valid && scale>=.01f && scale<=10.f && std::hypot(x,y)<.4f*scale) {
+            correction={x,y,0};
+            missing=0;
+        } else if((missing+=dt)>.075f) {
+            const float gain=.045f/(.045f+dt);
+            correction={correction.x*gain,correction.y*gain,0};
+        }
+        return correction;
+    }
+};
+inline V EyePoint(V tracked,V delta,V trim) noexcept {
+    return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+trim.z};
+}
+
 struct BodyInput {
     V left,right,eye,forward,lastForward;
     float scale,dt;
@@ -158,6 +181,7 @@ extern "C" HeadFollow mccvr_h3_follow(HeadFollow,V,V,uint32_t,V,float,float,uint
 extern "C" ViewTrim mccvr_h3_view(ViewTrim,V,V,float,float,int,int,int) noexcept;
 extern "C" ViewTrim mccvr_h3_anchor(ViewTrim,V,uint32_t,float,V,float) noexcept;
 extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int,V,int,int) noexcept;
+extern "C" SuitPose mccvr_h3_pelvis(V,V,V,V,V,float) noexcept;
 extern "C" SuitPose mccvr_h3_suit(V,V,V,V,V,float) noexcept;
 extern "C" Alignment mccvr_h3_fit(V,V,V,V,float,float,float,uint32_t,uint32_t,uint32_t,V,Armor) noexcept;
 inline V HeadFollow::Step(V base,V marker,bool measured,V heading,float scale,float dt,FollowOptions opt) noexcept {
