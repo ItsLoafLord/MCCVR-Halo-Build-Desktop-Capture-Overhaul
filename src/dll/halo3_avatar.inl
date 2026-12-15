@@ -70,9 +70,12 @@ void ReportIndependentPose() {
     }
     if(!n) return;
     std::sort(frames,frames+n,[](const PoseSample& a,const PoseSample& b){return a.nonce<b.nonce;});
-    struct Step {float eye,anchor,hand,source,target,skin;};
+    struct Step {float eye,anchor,hand,source,target,skin;
+        float tracked=-1,trim=-1,travel=-1,relative=-1,residual=-1,stereo=-1,rootError=-1;
+        float joint[jointCount]{-1,-1,-1,-1,-1,-1,-1};};
     static Step steps[1024]{};
-    unsigned peaks[3]{};
+    unsigned peaks[5]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
+    float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
         auto d=h3_upper::SuitPose::Sub(a,b);
         return std::sqrt(h3_upper::SuitPose::Dot(d,d));
@@ -86,9 +89,37 @@ void ReportIndependentPose() {
         reconstructed+=f.pelvis;
         matched+=f.matched;
         uploads+=f.writes!=0;
-        if(f.nonce==last.nonce+1 && f.unit==last.unit && f.generation==last.generation &&
+        const unsigned shared=f.seen[0]&f.seen[1];
+        ready+=f.available==((1u<<jointCount)-1);
+        oneEye+=f.seen[0]!=f.seen[1];
+        ambiguous+=f.ambiguous!=0;
+        for(unsigned j=0;j<jointCount;++j) if(shared&(1u<<j)) {
+            ++both[j];
+            s.stereo=(std::max)(s.stereo,length(f.joints[0][j],f.joints[1][j])*1000.f/f.scale);
+        }
+        if(f.pelvis && (shared&1))
+            s.rootError=1000.f/f.scale*(std::max)(length(f.joints[0][0],f.target),length(f.joints[1][0],f.target));
+        maxStereo=(std::max)(maxStereo,s.stereo);
+        maxError=(std::max)(maxError,s.rootError);
+        if(f.dt>0 && f.nonce==last.nonce+1 && f.unit==last.unit && f.generation==last.generation &&
            f.epoch==last.epoch && f.scale==last.scale && f.scale>0) {
             const float mm=1000.f/f.scale;
+            const auto sub=h3_upper::SuitPose::Sub;
+            s.trim=length(f.trim,last.trim)*mm;
+            if(f.drawn && last.drawn) {
+                const auto head=sub(f.tracked,f.base),prevHead=sub(last.tracked,last.base);
+                const auto view=sub(f.eye,f.origin),prevView=sub(last.eye,last.origin);
+                s.travel=length(f.origin,last.origin)*mm;
+                s.tracked=length(head,prevHead)*mm;
+                s.relative=length(view,prevView)*mm;
+                // Horizontal only. Vertical motion intentionally bypasses EyeAnchor.
+                const auto drift=sub(sub(view,head),f.trim);
+                const auto prior=sub(sub(prevView,prevHead),last.trim);
+                s.residual=std::hypot(drift.x-prior.x,drift.y-prior.y)*mm;
+            }
+            for(unsigned j=0;j<jointCount;++j)
+                if((shared&last.seen[0]&last.seen[1])&(1u<<j))
+                    s.joint[j]=length(sub(f.joints[0][j],f.eye),sub(last.joints[0][j],last.eye))*mm;
             s.eye=length(f.eye,last.eye)*mm;
             s.anchor=length(f.anchor,last.anchor)*mm;
             if(length(f.hand,{})>.5f && length(last.hand,{})>.5f)
@@ -103,10 +134,15 @@ void ReportIndependentPose() {
         if(s.hand>steps[peaks[0]].hand) peaks[0]=i;
         if(s.eye>steps[peaks[1]].eye) peaks[1]=i;
         if(s.skin>steps[peaks[2]].skin) peaks[2]=i;
+        if(s.joint[0]>steps[peaks[3]].joint[0]) peaks[3]=i;
+        if(s.residual>steps[peaks[4]].residual) peaks[4]=i;
         last=f;
     }
     LOG("Halo 3 independent view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
         n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
+    LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
+        "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
+        ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
     for(unsigned i=0;i<n;++i) {
         bool nearPeak=false;
         for(auto p:peaks) if(i+2>=p && i<=p+2) nearPeak=true;
@@ -117,6 +153,16 @@ void ReportIndependentPose() {
             "controller deg=%.2f hip yaw=%.1f mm eye/anchor/root/corrected/skin=%.2f/%.2f/%.2f/%.2f/%.2f",
             f.nonce,f.unit,int(f.drawn),int(f.pelvis),int(f.matched),f.writes,s.hand,
             57.29578f*std::atan2(f.hips.y,f.hips.x),s.eye,s.anchor,s.source,s.target,s.skin);
+        const auto delay=[&](unsigned eye) {
+            return f.viewUs && f.firstWriteUs[eye]>=f.viewUs ?
+                .001*double(f.firstWriteUs[eye]-f.viewUs) : -1.;
+        };
+        LOG("Halo 3 view balance: pair=%llu dt ms=%.2f view to upload ms L/R=%.3f/%.3f mm head-local/trim/travel/view-local/XY residual="
+            "%.2f/%.2f/%.2f/%.2f/%.2f masks L/R=%02X/%02X stereo/root error=%.2f/%.2f "
+            "eye-relative mm nodes 0/1/2/4/5/7/8=%.2f/%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",
+            f.nonce,1000.f*f.dt,delay(0),delay(1),s.tracked,s.trim,s.travel,s.relative,s.residual,
+            f.seen[0],f.seen[1],s.stereo,s.rootError,
+            s.joint[0],s.joint[1],s.joint[2],s.joint[3],s.joint[4],s.joint[5],s.joint[6]);
     }
 }
 void ReportLocalModels() {

@@ -99,7 +99,19 @@ struct VisibilityPair {
 thread_local VisibilityPair lastVisibility{};
 // Only the report thread formats diagnostics. Each slot is claimed once,
 // with no retry or waiting on either the render or the report thread.
+// Root, paired upper legs, lower legs and feet on the verified 51-node rig.
+inline constexpr unsigned legNodes[]{0,1,2,4,5,7,8};
+inline constexpr unsigned jointCount=7;
+struct JointProbe {
+    halo3_avatar::Matrix skin{};
+    h3_upper::V bind{};
+};
 struct PoseSample {
+    h3_upper::V tracked{},trim{},origin{},base{};
+    float dt{};
+    uint64_t viewUs{},firstWriteUs[2]{};
+    unsigned available{},seen[2]{},ambiguous{};
+    h3_upper::V joints[2][jointCount]{};
     uint64_t nonce{};
     uint32_t unit{},generation{},writes{};
     float scale{};
@@ -154,6 +166,8 @@ struct Pair {
     h3_upper::Body upperBody{},legs{};
     h3_upper::SuitPose pelvis{};
     PoseSample sample{};
+    JointProbe probes[jointCount]{};
+    uint64_t (*poseClock)()=nullptr;
     h3_upper::ViewTrim view{};
     h3_upper::DrawOrigin motion{};
     h3_upper::BodyInput bank{};
@@ -501,6 +515,32 @@ inline bool MatchesPelvis(const halo3_avatar::GpuMatrix& m,const halo3_avatar::M
     }
     return true;
 }
+// Match against the unmodified palette. Recover the joint in world space
+// from the outgoing matrix and its bind point, independent of mesh order.
+inline void ObserveLegMatrix(const halo3_avatar::GpuMatrix& before,
+                             const halo3_avatar::GpuMatrix& after,unsigned eye) noexcept {
+    auto& f=pair.sample;
+    if(eye>1) return;
+    unsigned hits=0,index=0;
+    for(unsigned j=0;j<jointCount;++j) {
+        if(!(f.available&(1u<<j))) continue;
+        if(MatchesPelvis(before,pair.probes[j].skin,pair.upperScale)) {
+            hits|=1u<<j;
+            index=j;
+        }
+    }
+    if(!hits) return;
+    if(hits&(hits-1)) {f.ambiguous|=hits;return;}
+    if(hits&f.seen[eye]) return;
+    const auto b=pair.probes[index].bind;
+    const auto row=[&](unsigned k) {
+        return after[k]*b.x+after[k+1]*b.y+after[k+2]*b.z+after[k+3];
+    };
+    const h3_upper::V point{row(0),row(4),row(8)};
+    if(!std::isfinite(point.x+point.y+point.z)) return;
+    f.seen[eye]|=hits;
+    f.joints[eye][index]=point;
+}
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 void RotateLegUpload() noexcept {
@@ -526,6 +566,13 @@ void RotateLegUpload() noexcept {
         runtime.legWrites.fetch_add(1,std::memory_order_relaxed);
         if(pair.sample.nonce) {
             ++pair.sample.writes;
+            const unsigned eye=unsigned(g_stereoEye.load(std::memory_order_relaxed));
+            if(eye<2 && pair.poseClock && !pair.sample.firstWriteUs[eye])
+                pair.sample.firstWriteUs[eye]=pair.poseClock();
+            if(pair.pelvis.active && eye<2 && pair.sample.available)
+                for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix) &&
+                    pair.sample.seen[eye]!=pair.sample.available;++i)
+                    ObserveLegMatrix(original[i],corrected[i],eye);
             if(pair.pelvis.active && !pair.sample.matched)
                 for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i)
                     if(MatchesPelvis(original[i],pair.rootSkin,pair.upperScale)) {

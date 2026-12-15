@@ -389,6 +389,17 @@ int main() {
         pair.rootSkin.translation[0]=1.25f;
         pair.upperScale=1;
         pair.sample.nonce=pair.nonce;
+        pair.sample.available=3;
+        pair.probes[0].skin=pair.rootSkin;
+        pair.probes[0].bind={.25f,0,0};
+        pair.probes[1].skin.translation[0]=3;
+        halo3_avatar::GpuMatrix limb{1,0,0,3,0,1,0,0,0,0,1,0};
+        ObserveLegMatrix(limb,limb,0);
+        Check(pair.sample.seen[0]==2 && !pair.sample.seen[1],"leg before root, left eye only");
+        pair.sample.available|=4;
+        pair.probes[2]=pair.probes[1];
+        ObserveLegMatrix(limb,limb,1);
+        Check(pair.sample.ambiguous==6 && !pair.sample.seen[1],"ambiguous limb is never assigned");
         for(int eye : {1,0}) {
             g_stereoEye.store(eye);UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)==2.f && Get<float>(submitted.data(),28)==-.25f,
@@ -396,6 +407,9 @@ int main() {
         }
         Check(pair.sample.writes==2 && pair.sample.sampled && pair.sample.matched,
               "pose diagnostics match root and count only private writes");
+        Check(pair.sample.seen[0]==3 && pair.sample.seen[1]==1 &&
+              pair.sample.joints[0][0].x==2.f && pair.sample.joints[1][0].y==-.5f,
+              "recover post-correction joint from bind position in both eyes");
         Put(fp,0x48,uint32_t(0xD0000001));pair.fpOwners[0]=0xD0000001;
         UploadHook(mesh.data(),0);
         Check(Get<float>(submitted.data(),12)==1.25f,"held item cannot reuse biped leg tag");

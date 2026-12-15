@@ -49,6 +49,26 @@ void RememberShoulderRig(const uint8_t* model,uint32_t tag) {
     shoulderRig=next;
 }
 
+// Diagnostic reads have their own fault boundary. A missing probe cannot
+// invalidate the eye, the arm solve or the normal leg correction.
+static void CaptureLegProbes(const uint8_t* nodes,const Halo3Matrix4x3* bank) noexcept {
+    __try {
+        for(unsigned i=0;i<51;++i)
+            if(Read<int16_t>(nodes,i*0x60+4)!=halo3_avatar::ChiefParents[i]) return;
+        for(unsigned j=0;j<jointCount;++j) {
+            const unsigned node=legNodes[j];
+            const auto inv=Read<halo3_avatar::Matrix>(nodes,node*0x60+kHalo3RenderModelNodeInverseOffset);
+            halo3_avatar::Matrix world{},bind{};
+            std::memcpy(&world,&bank[node],sizeof(world));
+            auto& probe=pair.probes[j];
+            if(!Halo4InvertFloatingTransform(inv,bind) ||
+               !Halo4ComposeFloatingTransforms(world,inv,probe.skin)) continue;
+            probe.bind=h3_upper::Read3(bind.translation);
+            pair.sample.available|=1u<<j;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { pair.sample.available=0; }
+}
+
 bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::BodyInput& input,
                       h3_upper::V* root,bool& haveRoot,h3_upper::DrawOrigin& motion) {
     Halo3Matrix4x3 left{},right{};
@@ -79,6 +99,7 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
                         pair.rootLeft=h3_upper::Read3(skin.rotation+3);
                         pair.rootSkin=skin;
                         pair.bindReady=true;
+                        CaptureLegProbes(nodes,bank);
                     }
                 }
             }
@@ -164,6 +185,13 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
     pair.sample.scale=scale;
     pair.sample.epoch=epoch;
     pair.sample.eye=point;
+    pair.poseClock=[]() -> uint64_t {return Sight_NowUs();};
+    pair.sample.viewUs=pair.poseClock();
+    pair.sample.dt=dt;
+    pair.sample.tracked=eye;
+    pair.sample.base=base;
+    pair.sample.origin=motion.point;
+    pair.sample.trim=trim.offset;
     pair.sample.anchor=trim.correction;
     pair.sample.drawn=motion.valid;
     h3_upper::Write3(output,point);
