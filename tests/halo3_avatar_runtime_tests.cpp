@@ -402,6 +402,41 @@ int main() {
         advance(7);
         Check(!slot.hits,"ambiguous roots cannot train the mapping");
     }
+    {
+        SeatReset();
+        pair.upperScale=1;
+        pair.sample.dt=.014f;
+        pair.sample.available=0x7f;
+        pair.elevation.live=1;
+        pair.bankPelvis={{},{},{1,0,0},{0,1,0},{0,0,1},{1,0,0},1};
+        UploadScope u{};
+        u.object=pair.seatUnit;u.model=89;u.bytes=7*48;
+        halo3_avatar::GpuPose m{};
+        for(unsigned j=0;j<jointCount;++j) {
+            const float z=1.f-.1f*j;
+            pair.probes[j].skin.translation[2]=z;
+            m[6-j]={1,0,0,0,0,1,0,0,0,0,1,z};
+        }
+        for(unsigned frame=10;frame<=12;++frame) {
+            pair.nonce=frame;
+            LearnLegLayout(m.data(),7,u);
+            const auto& l=LearnLegLayout(m.data(),7,u);
+            Check(l.index[3]==3 && l.hits[3]==frame-9,"learn once per stereo pair");
+        }
+        pair.nonce=13;
+        pair.elevation.phase=2;
+        for(auto& bone:m) bone[3]=.12f;
+        pair.probes[3].skin.translation[0]=.04f;
+        const auto& layout=LearnLegLayout(m.data(),7,u);
+        auto out=m;
+        Check(RebaseAirJoints(layout,m,out,7)==0x7f && out[3][3]==.04f && !out[0][3] &&
+              m[0][3]==.12f,"air pose removes FP drift and keeps independent knee bend");
+        m[0][3]=2.f;out=m;
+        Check(!RebaseAirJoints(layout,m,out,7) && out==m,"reject implausible foot atomically");
+        ++pair.sample.epoch;++pair.nonce;
+        const auto& fresh=LearnLegLayout(m.data(),7,u);
+        Check(!RebaseAirJoints(fresh,m,out,7),"no stale limb indices after recenter");
+    }
     for(const uint32_t shared : {0x1AACu,0x1FA5u}) {
         SeatReset();
         pair.chestOnly=pair.headCamera=pair.leased=true;pair.nonce=910;
@@ -514,6 +549,26 @@ int main() {
                     pair.carriedOffset[0]=.125f;carriedFixture=true;carriedX=.25f;
                     UploadHook(mesh.data(),0);
                     Check(Get<float>(submitted.data(),12)==(keep ? .25f : .375f),"native skin bypasses chest correction");
+                    if(keep && run==1) {
+                        pair.linkRequested=true;
+                        pair.upperBody.valid=1;
+                        pair.linkedTag=pair.chestTag;
+                        pair.suit={{},{.5f,0,0},{1,0,0},{0,1,0},{0,0,1},{1,0,0},1};
+                        pair.alignment.active=1;
+                        for(auto target : {halo3_chest::Target::Color,halo3_chest::Target::DepthOnly,
+                                           halo3_chest::Target::ShadowCandidate,halo3_chest::Target::Unknown}) {
+                            halo3_chest::target=target;
+                            UploadHook(mesh.data(),0);
+                            Check(Get<float>(submitted.data(),12)==(target==halo3_chest::Target::Color ? .75f : .25f),
+                                  "only linked secondary color follows chest");
+                        }
+                        halo3_chest::target=halo3_chest::Target::Color;
+                        Put(mesh,0x1C,uint16_t(1));
+                        UploadHook(mesh.data(),0);
+                        Check(Get<float>(submitted.data(),12)==.25f,"secondary body remains native");
+                        halo3_chest::target=halo3_chest::Target::Idle;
+                        pair.linkRequested=false;pair.suit={};pair.upperBody={};pair.alignment={};
+                    }
                     carriedFixture=false;RestoreRegions();Check(body==source,"restore after split");
                 }
             }

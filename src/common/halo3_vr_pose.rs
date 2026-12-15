@@ -473,6 +473,7 @@ pub extern "C" fn mccvr_h3_fit(
     rigid: u32,
     trim: V,
     armor: Armor,
+    stance_drop: f32,
 ) -> Alignment {
     let mut a = Alignment::default();
     let Some(h) = heading.flat().unit() else {
@@ -551,6 +552,27 @@ pub extern "C" fn mccvr_h3_fit(
         a.shift.z += lift * scale;
         a.clearance -= lift;
     }
+    // Full crouch was 515 mm on the measured Spartan. If the collar
+    // already sits at the clearance limit, tip the lower plate forward
+    // around the shoulder line instead of pushing the collar into the eye.
+    if rigid != 0 && a.hide == 0 && (0.0..=1.2).contains(&(stance_drop / scale)) {
+        let travel = 0.05 * smooth(stance_drop / (0.515 * scale));
+        let margin = (a.front - (required + 0.012).max(0.035)).max(0.0);
+        let slide = travel.min(margin);
+        if slide > 0.0 {
+            a.shift = a.shift + h * (slide * scale);
+            a.front -= slide;
+        }
+        if travel > slide {
+            let room = ((a.clearance - 0.09) / 0.05).clamp(0.0, 1.0);
+            let tilt = a.sine.atan2(a.cosine);
+            let extra = ((travel - slide) / 0.40) * room;
+            let adjusted = (tilt - extra).max((-22.0_f32).to_radians());
+            a.cosine = adjusted.cos();
+            a.sine = adjusted.sin();
+            a.clearance -= 0.12 * (a.sine.abs() - tilt.sin().abs());
+        }
+    }
     a.active = 1;
     a
 }
@@ -564,11 +586,10 @@ const _: () = {
     assert!(size_of::<Armor>() == 20);
     assert!(size_of::<Suit>() == 76);
     assert!(size_of::<Alignment>() == 88);
-    assert!(size_of::<Elevation>() == 40);
+    assert!(size_of::<Elevation>() == 48);
 };
-// Ground elevation is sampled at simulation time. The root supplies a
-// bounded render-time interpolation delta during vertical travel only.
-// Never filter room-scale tracking, which the host adds after this solve.
+// Reconstruct tick travel using only the biped origin. Pelvis animation
+// and controller pitch must never enter the eye's vertical reference.
 #[repr(C)]
 #[derive(Default)]
 pub struct Elevation {
@@ -579,6 +600,8 @@ pub struct Elevation {
     weight: f32,
     correction: f32,
     rendered: f32,
+    elapsed: f32,
+    period: f32,
     phase: u32, // 0 planted, 1 takeoff, 2 airborne, 3 settling
     live: u32,
     stance: u32,
@@ -586,20 +609,28 @@ pub struct Elevation {
 
 #[no_mangle]
 pub extern "C" fn mccvr_h3_elevation(
-    mut e: Elevation, floor: f32, interpolation: f32, base: f32,
+    mut e: Elevation, floor: f32, base: f32,
     drop: f32, scale: f32, dt: f32,
 ) -> Elevation {
-    if !(0.01..=10.0).contains(&scale) || !floor.is_finite() || !base.is_finite()
-        || !interpolation.is_finite() || interpolation.abs() > 0.4 * scale {
+    if !(0.01..=10.0).contains(&scale) || !floor.is_finite() || !base.is_finite() {
         return Elevation::default();
     }
     let step = (floor - e.floor) / scale;
     let reset = !valid_dt(dt) || e.live == 0 || step.abs() > 0.65;
     if reset {
         e = Elevation::default();
+        e.rendered = floor;
+        e.period = 1.0 / 30.0;
     } else {
         // A repeated simulation tick or the apex of a jump is not a landing.
         e.age += dt;
+        e.elapsed += dt;
+        if step.abs() > 0.0001 {
+            if (0.008..=0.050).contains(&e.elapsed) {
+                e.period += 0.25 * (e.elapsed - e.period);
+            }
+            e.elapsed = 0.0;
+        }
         let traveling = step.abs() > 0.024 && step.abs() > 1.25 * dt;
         if step.abs() > 0.003 {
             e.quiet = 0.0;
@@ -624,7 +655,14 @@ pub extern "C" fn mccvr_h3_elevation(
     }
     e.live = 1;
     e.floor = floor;
-    e.rendered = floor + interpolation * e.weight;
+    if e.phase == 0 {
+        e.rendered = floor;
+    } else {
+        // Complete each simulation step in a tick, including repeated
+        // samples at the apex. No smoothing of head motion or stance.
+        let remaining = (e.period - e.elapsed).max(dt);
+        e.rendered += (floor - e.rendered) * (dt / remaining);
+    }
     // Calibrate once per continuous owner, including a crouched start.
     // If the verified native stance reader drops out, retain native height.
     let height = (base - e.rendered + drop) / scale;
@@ -634,12 +672,14 @@ pub extern "C" fn mccvr_h3_elevation(
             e.stance = 1;
         }
         let target = (e.standing - height) * scale;
-        if target.abs() <= 0.35 * scale {
-            e.correction = target;
+        // Never discard calibration mid-swing. Cancel the full native
+        // offset through 55 cm and approach a finite bound continuously.
+        let extra = (target.abs() / scale - 0.55).max(0.0);
+        e.correction = if extra == 0.0 {
+            target
         } else {
-            e.stance = 0;
-            e.correction = 0.0;
-        }
+            target.signum() * scale * (0.55 + 0.15 * extra / (0.15 + extra))
+        };
     } else {
         e.correction = approach(e.correction, 0.0, 1.0, 1.5 * scale * dt.max(0.0));
     }

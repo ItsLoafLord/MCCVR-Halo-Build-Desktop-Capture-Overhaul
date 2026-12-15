@@ -75,7 +75,8 @@ void ReportIndependentPose() {
         float joint[jointCount]{-1,-1,-1,-1,-1,-1,-1};};
     static Step steps[1024]{};
     unsigned phases[4]{},stance=0,learned=0,submitted=0;
-    float peakZ=0.f;
+    float peakZ=0.f,peakView=-1.f,peakKnee=-1.f,peakFoot=-1.f;
+    unsigned fullAir=0,airSeen=0,airPartial=0;
     unsigned peaks[6]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
     float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
@@ -96,6 +97,12 @@ void ReportIndependentPose() {
         matched+=f.matched;
         uploads+=f.writes!=0;
         const unsigned shared=f.seen[0]&f.seen[1];
+        if(f.phase==1 || f.phase==2) {
+            const unsigned restored=f.rebased[0]&f.rebased[1];
+            fullAir+=restored==0x7f;
+            airPartial+=restored && restored!=0x7f;
+            airSeen+=shared==0x7f;
+        }
         ready+=f.available==((1u<<jointCount)-1);
         oneEye+=f.seen[0]!=f.seen[1];
         ambiguous+=f.ambiguous!=0;
@@ -118,6 +125,18 @@ void ReportIndependentPose() {
                 s.travel=length(f.origin,last.origin)*mm;
                 s.tracked=length(head,prevHead)*mm;
                 s.relative=length(view,prevView)*mm;
+                peakView=(std::max)(peakView,s.relative);
+                // Measure outgoing joints relative to the actual uploaded
+                // root. Keep eye jumps visible even when stance is invalid.
+                if((f.phase==1 || f.phase==2) && last.phase && shared==0x7f &&
+                   (last.seen[0]&last.seen[1])==0x7f) {
+                    for(unsigned eye=0;eye<2;++eye) for(unsigned j=3;j<jointCount;++j) {
+                        const auto now=sub(f.joints[eye][j],f.joints[eye][0]);
+                        const auto prev=sub(last.joints[eye][j],last.joints[eye][0]);
+                        auto& peak=j<5 ? peakKnee : peakFoot;
+                        peak=(std::max)(peak,length(now,prev)*mm);
+                    }
+                }
                 // Compare the corrected camera against render elevation and
                 // stance after removing the tracked displacement and trim.
                 if(f.stance && last.stance) {
@@ -157,6 +176,9 @@ void ReportIndependentPose() {
     LOG("Halo 3 elevation: planted/takeoff/air/landing=%u/%u/%u/%u verified stance=%u "
         "learned root=%u submitted root pairs=%u peak compensated Z step mm=%.2f",
         phases[0],phases[1],phases[2],phases[3],stance,learned,submitted,peakZ);
+    LOG("Halo 3 air joints: both eyes observed/full rebase/partial=%u/%u/%u "
+        "peak mm knee/foot relative to hips=%.2f/%.2f all-phase view-local=%.2f",
+        airSeen,fullAir,airPartial,peakKnee,peakFoot,peakView);
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
@@ -950,6 +972,8 @@ void ReportHalo3Avatar() {
                     "rejected=%llu last rejected=0x%llX",
                     r.chestAllowed.exchange(0),r.chestExact.exchange(0),r.chestDirect.exchange(0),
                     r.chestRejected.exchange(0),static_cast<unsigned long long>(r.chestRejectedCaller.exchange(0)));
+                LOG("Halo 3 secondary armor color: candidates/aligned=%llu/%llu",
+                    r.secondaryChest.exchange(0),r.secondaryWrites.exchange(0));
                 LOG("Halo 3 chest palette: local meshes=%llu accepted maps=%llu zero-caller maps/commits=%llu/%llu "
                     "last map/commit callers=0x%llX/0x%llX last bound targets at upload color/depth-only/unknown=%llu/%llu/%llu",
                     r.chestMeshes.exchange(0),r.chestMaps.exchange(0),r.chestDirectMaps.exchange(0),

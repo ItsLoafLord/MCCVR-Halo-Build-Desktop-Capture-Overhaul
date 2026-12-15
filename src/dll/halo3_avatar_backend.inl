@@ -31,6 +31,7 @@ struct Runtime {
     std::atomic<uint64_t> chestAllowed{0}, chestExact{0}, chestDirect{0}, chestRejected{0};
     std::atomic<uintptr_t> chestRejectedCaller{0}, lastMapCaller{0}, lastCommitCaller{0};
     std::atomic<uint64_t> chestMaps{0}, chestDirectMaps{0}, chestDirectCommits{0};
+    std::atomic<uint64_t> secondaryChest{0},secondaryWrites{0};
     std::atomic<uint64_t> chestColor{0}, chestDepth{0}, chestUnclassified{0};
     std::atomic<uint64_t> chestLeft{0}, chestRight{0};
     std::atomic<uint32_t> chestIds[halo3_avatar::RegionCapacity]{};
@@ -110,6 +111,7 @@ struct PoseSample {
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
     bool submittedRoot{},learnedRoot{};
+    unsigned rebased[2]{};
     h3_upper::V tracked{},trim{},origin{},base{};
     float dt{};
     uint64_t viewUs{},firstWriteUs[2]{};
@@ -170,8 +172,8 @@ struct Pair {
     h3_upper::SuitPose pelvis{};
     PoseSample sample{};
     h3_upper::Elevation elevation{};
-    float renderDeltaZ{};
-    bool rootChosen=false;
+    bool rootChosen=false,floorReady=false;
+    h3_upper::SuitPose bankPelvis{};
     JointProbe probes[jointCount]{};
     uint64_t (*poseClock)()=nullptr;
     h3_upper::ViewTrim view{};
@@ -227,7 +229,7 @@ void AdoptReceipt(const FpReceipt& receipt) {
 struct UploadScope {Candidate* candidate{};unsigned first{},count{};void* mapped{};uint32_t bytes{};
     uint32_t object=UINT32_MAX, model{}, meshRegion{};
     uint64_t nonce{};
-    bool ambiguous=false,legs=false;
+    bool ambiguous=false,legs=false,secondary=false;
 };
 thread_local UploadScope uploadScope;
 bool BeginPairState() noexcept {
@@ -413,8 +415,23 @@ void SelectCarriedMesh(void* mesh) noexcept {
         }
         if(pair.chestOnly && !fp && owner==pair.seatUnit &&
            (pair.bodyMode==halo3_chest::BodyMode::Native || (pair.keepNative && SameWorldProducer(row)))) {
-            runtime.keptUploads.fetch_add(1,std::memory_order_relaxed);
-            return;
+            // Preserve the native submission, including material parameters.
+            // Only its visible armor color upload may follow the linked suit.
+            // Never move depth, shadow, helmet or full-body geometry here.
+            uint16_t region{};
+            std::memcpy(&region,m+0x1C,2);
+            const bool plate=region==2 || region==3;
+            if(pair.bodyMode!=halo3_chest::BodyMode::Separate ||
+               halo3_chest::target!=halo3_chest::Target::Color || flags!=9 ||
+               !pair.linkRequested || !pair.suit.active || !pair.upperBody.valid ||
+               !pair.alignment.active || pair.alignment.hide || !plate ||
+               !pair.chestModelValid || pair.chestTag!=pair.linkedTag ||
+               pair.chestTag!=pair.producedTag || !(pair.chestMask&(1u<<region))) {
+                runtime.keptUploads.fetch_add(1,std::memory_order_relaxed);
+                return;
+            }
+            uploadScope.secondary=true;
+            runtime.secondaryChest.fetch_add(1,std::memory_order_relaxed);
         }
         // A cached FP mesh may bypass RegionsHook. Resolve its live render
         // model here, still requiring the salted local owner and this eye.
@@ -548,7 +565,7 @@ inline void ObserveLegMatrix(const halo3_avatar::GpuMatrix& before,
     f.joints[eye][index]=point;
 }
 // Learn the compact palette index only on consecutive, unambiguous
-// ground observations. Never infer the pelvis from the first bone or from
+// exact observations. Never infer the pelvis from the first bone or from
 // proximity while airborne. Freeze one transform for all meshes and eyes.
 struct LegRootSlot {
     uint64_t nonce{},epoch{};
@@ -561,6 +578,7 @@ inline void ResolveSubmittedRoot(const halo3_avatar::GpuMatrix* matrices,unsigne
        !(pair.sample.available&1) || !pair.sample.nonce || !count ||
        u.object!=pair.seatUnit || !pair.fpOnly || !pair.elevation.live) return;
     pair.rootChosen=true;
+    pair.bankPelvis=pair.pelvis;
     const auto scale=pair.upperScale;
     const bool continuous=slot.nonce+1==pair.nonce && slot.epoch==pair.sample.epoch &&
         slot.unit==pair.seatUnit && slot.generation==pair.seatGeneration &&
@@ -584,7 +602,7 @@ inline void ResolveSubmittedRoot(const halo3_avatar::GpuMatrix* matrices,unsigne
     if(found!=count) {
         if(slot.index!=found) slot.hits=0;
         slot.index=found;
-        if(!pair.elevation.phase && slot.hits<3) ++slot.hits;
+        if(slot.hits<3) ++slot.hits;
         pair.sample.learnedRoot=slot.hits>=3;
         return;
     }
@@ -622,6 +640,99 @@ inline void ResolveSubmittedRoot(const halo3_avatar::GpuMatrix* matrices,unsigne
     pair.sample.submittedRoot=true;
 }
 
+// The FP mesh can carry a different pose from the world bank in flight.
+// Learn compact indices from full matrix matches, per mesh and owner.
+// Reuse only verified indices. Never train on our own corrected palette.
+struct LegLayout {
+    uint64_t nonce{},epoch{};
+    uint32_t generation{},unit{},model{},mesh{},bytes{};
+    float scale{};
+    unsigned index[jointCount]{},hits[jointCount]{};
+};
+inline LegLayout& LearnLegLayout(const halo3_avatar::GpuMatrix* original,unsigned count,
+                                 const UploadScope& u) noexcept {
+    static thread_local LegLayout layouts[16]{};
+    auto* slot=layouts;
+    for(auto& entry:layouts) {
+        if(entry.model==u.model && entry.mesh==u.meshRegion && entry.bytes==u.bytes &&
+           entry.unit==u.object && entry.generation==pair.seatGeneration &&
+           entry.scale==pair.upperScale && entry.epoch==pair.sample.epoch) {
+            slot=&entry;
+            if(entry.nonce==pair.nonce) return entry;
+            break;
+        }
+        if(entry.nonce<slot->nonce) slot=&entry;
+    }
+    auto& l=*slot;
+    if(l.nonce+1!=pair.nonce || !(pair.sample.dt>0) || l.model!=u.model ||
+       l.mesh!=u.meshRegion || l.bytes!=u.bytes || l.unit!=u.object ||
+       l.generation!=pair.seatGeneration || l.scale!=pair.upperScale ||
+       l.epoch!=pair.sample.epoch) l={};
+    l.nonce=pair.nonce;l.epoch=pair.sample.epoch;l.scale=pair.upperScale;
+    l.unit=u.object;l.generation=pair.seatGeneration;
+    l.model=u.model;l.mesh=u.meshRegion;l.bytes=u.bytes;
+    for(unsigned j=0;j<jointCount;++j) {
+        if(!(pair.sample.available&(1u<<j))) {l.hits[j]=0;continue;}
+        unsigned found=count;
+        for(unsigned i=0;i<count;++i) {
+            if(!MatchesPelvis(original[i],pair.probes[j].skin,pair.upperScale)) continue;
+            if(found!=count) {found=count+1;break;}
+            found=i;
+        }
+        if(found<count) {
+            if(l.index[j]!=found) l.hits[j]=0;
+            l.index[j]=found;
+            if(l.hits[j]<3) ++l.hits[j];
+        } else if(found>count || !pair.elevation.phase || l.hits[j]<3) l.hits[j]=0;
+    }
+    for(unsigned j=0;j<jointCount;++j) for(unsigned k=0;k<j;++k)
+        if(l.hits[j] && l.hits[k] && l.index[j]==l.index[k]) {
+            l.hits[j]=l.hits[k]=0;
+            pair.sample.ambiguous|=(1u<<j)|(1u<<k);
+        }
+    return l;
+}
+inline h3_upper::V SkinPoint(const halo3_avatar::GpuMatrix& m,h3_upper::V b) noexcept {
+    return {m[0]*b.x+m[1]*b.y+m[2]*b.z+m[3],
+            m[4]*b.x+m[5]*b.y+m[6]*b.z+m[7],
+            m[8]*b.x+m[9]*b.y+m[10]*b.z+m[11]};
+}
+// Restore the articulated bank in the independent hip frame. Comparing
+// bind points after the ordinary correction bounds a stale slot or LOD
+// switch. Reject the whole mesh on disagreement, never half a chain.
+inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& original,
+                                 halo3_avatar::GpuPose& out,unsigned count) noexcept {
+    if(!pair.bankPelvis.active || !pair.elevation.phase || !pair.elevation.live) return 0;
+    using Pose=h3_upper::SuitPose;
+    unsigned mask=0;
+    halo3_avatar::GpuMatrix next[jointCount]{};
+    for(unsigned j=0;j<jointCount;++j) {
+        if(l.hits[j]<3 || l.index[j]>=count || !(pair.sample.available&(1u<<j))) continue;
+        const unsigned i=l.index[j];
+        const auto& probe=pair.probes[j];
+        const auto& skin=probe.skin;
+        if(!Halo4FloatingTransformValid(skin)) return 0;
+        float axes[9]{},basis[9]{};
+        for(unsigned r=0;r<3;++r) {
+            for(unsigned c=0;c<3;++c) {
+                axes[c*3+r]=original[i][4*r+c];
+                next[j][4*r+c]=skin.rotation[c*3+r]*skin.scale;
+            }
+            next[j][4*r+3]=skin.translation[r];
+        }
+        if(!Halo4NormalizeFloatingBasis(axes,basis) || !pair.bankPelvis.Apply(next[j].data())) return 0;
+        for(unsigned c=0;c<3;++c) {
+            const auto v=h3_upper::Read3(axes+3*c);
+            if(!(std::fabs(Pose::Dot(v,v)-skin.scale*skin.scale)<.04f*skin.scale*skin.scale)) return 0;
+        }
+        const auto d=Pose::Sub(SkinPoint(next[j],probe.bind),SkinPoint(out[i],probe.bind));
+        if(!(Pose::Dot(d,d)<.45f*.45f*pair.upperScale*pair.upperScale)) return 0;
+        mask|=1u<<j;
+    }
+    for(unsigned j=0;j<jointCount;++j) if(mask&(1u<<j)) out[l.index[j]]=next[j];
+    return mask;
+}
+
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 void RotateLegUpload() noexcept {
@@ -644,12 +755,26 @@ void RotateLegUpload() noexcept {
                 return;
             }
         }
+        const unsigned count=unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix));
+        LegLayout* layout=nullptr;
+        unsigned rebased=0;
+        if(pair.independent && pair.fpOnly && u.object==pair.seatUnit && pair.pelvis.active &&
+           pair.legRegions==3 && pair.legMask==3 && pair.sample.nonce && pair.sample.available) {
+            layout=&LearnLegLayout(original.data(),count,u);
+            rebased=RebaseAirJoints(*layout,original,corrected,count);
+        }
         writing=true;
         std::memcpy(u.mapped,corrected.data(),u.bytes);
         runtime.legWrites.fetch_add(1,std::memory_order_relaxed);
         if(pair.sample.nonce) {
             ++pair.sample.writes;
             const unsigned eye=unsigned(g_stereoEye.load(std::memory_order_relaxed));
+            if(eye<2 && rebased && layout) {
+                pair.sample.rebased[eye]|=rebased;
+                pair.sample.seen[eye]|=rebased;
+                for(unsigned j=0;j<jointCount;++j) if(rebased&(1u<<j))
+                    pair.sample.joints[eye][j]=SkinPoint(corrected[layout->index[j]],pair.probes[j].bind);
+            }
             if(eye<2 && pair.poseClock && !pair.sample.firstWriteUs[eye])
                 pair.sample.firstWriteUs[eye]=pair.poseClock();
             if(pair.pelvis.active && eye<2 && pair.sample.available)
@@ -685,6 +810,8 @@ void OffsetChestUpload() noexcept {
     const auto& u = uploadScope;
     if (!u.mapped || !u.bytes || u.bytes % sizeof(halo3_avatar::GpuMatrix) ||
         u.bytes > sizeof(halo3_avatar::GpuPose)) return;
+    if(u.secondary && (halo3_chest::target!=halo3_chest::Target::Color ||
+       !LocalHeadEye() || !pair.keepNative || pair.alignment.hide)) return;
     runtime.chestUploads.fetch_add(1, std::memory_order_relaxed);
     using halo3_chest::Target;
     auto& targetCount = halo3_chest::target==Target::Color ? runtime.chestColor :
@@ -707,6 +834,7 @@ void OffsetChestUpload() noexcept {
                      h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) ||
                    !pair.alignment.Apply(corrected[bone].data())) return;
             std::memcpy(u.mapped,corrected.data(),u.bytes);
+            if(u.secondary) runtime.secondaryWrites.fetch_add(1,std::memory_order_relaxed);
             runtime.linkedWrites.fetch_add(1,std::memory_order_relaxed);
             return;
         }

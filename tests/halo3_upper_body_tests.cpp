@@ -16,37 +16,44 @@ int main() {
     for(int hz : {72,90,120}) {
         const float step=1.f/hz;
         for(float units : {.33f,1.f,2.f}) {
-            Elevation e=mccvr_h3_elevation({},0,0,1.7f*units,0,units,0);
+            Elevation e=mccvr_h3_elevation({},0,1.7f*units,0,units,0);
             Check(e.stance && !e.phase && std::fabs(e.correction)<1e-6f,"initial native height");
+            for(float swing : {-.34134f,-.35537f,-.41f,.36f,.45f,0.f}) {
+                const float base=(1.7f-swing)*units;
+                e=mccvr_h3_elevation(e,0,base,0,units,step);
+                Check(e.stance && std::fabs(base+e.correction-1.7f*units)<1e-5f,
+                      "arm swing across old 35 cm boundary keeps standing reference");
+            }
             for(int i=0;i<hz;++i) {
                 const float pitch=.12f*std::sin(12.f*i*step);
                 const float drop=.3f*i*step*units;
                 const float base=(1.7f+pitch)*units-drop;
-                e=mccvr_h3_elevation(e,0,0,base,drop,units,step);
+                e=mccvr_h3_elevation(e,0,base,drop,units,step);
                 const auto eye=EyePoint({0,0,base+.07f*units},{0,0,e.correction},{0,0,.1f*units});
                 Check(std::fabs(eye.z-(1.87f*units-drop))<.00001f,
                     "cancel native height drift while retaining tracked lift, crouch and trim");
             }
-            e=mccvr_h3_elevation(e,.15f*units,-.06f*units,1.85f*units,0,units,step);
-            Check(e.phase==1 && std::fabs(e.correction+.06f*units)<.00001f,
-                  "use rendered takeoff elevation");
+            e=mccvr_h3_elevation(e,.15f*units,1.85f*units,0,units,step);
+            Check(e.phase==1 && e.rendered>0 && e.rendered<.15f*units &&
+                  std::fabs(e.correction+.15f*units-e.rendered)<.00001f,
+                  "smooth the first simulation step without sampling pelvis animation");
             for(int i=0;i<hz/5;++i)
-                e=mccvr_h3_elevation(e,.15f*units+.04f*units*i,0,1.85f*units+.04f*units*i,0,units,step);
+                e=mccvr_h3_elevation(e,.15f*units+.04f*units*i,1.85f*units+.04f*units*i,0,units,step);
             Check(e.phase==2 && e.weight==1,"airborne removes walking bias");
             const float floor=e.floor;
             for(int i=0;i<hz/9;++i)
-                e=mccvr_h3_elevation(e,floor,0,floor+1.7f*units,0,units,step);
+                e=mccvr_h3_elevation(e,floor,floor+1.7f*units,0,units,step);
             Check(e.phase==3 && e.weight<1 && e.weight>0,"landing eases walking bias back in");
             for(int i=0;i<hz/4;++i)
-                e=mccvr_h3_elevation(e,floor,0,floor+1.7f*units,0,units,step);
+                e=mccvr_h3_elevation(e,floor,floor+1.7f*units,0,units,step);
             Check(e.phase==0 && e.weight==0,"settle after landing");
-            e=mccvr_h3_elevation(e,floor-3.f*units,0,floor-1.5f*units,0,units,step);
+            e=mccvr_h3_elevation(e,floor-3.f*units,floor-1.5f*units,0,units,step);
             Check(!e.phase && std::fabs(e.correction)<1e-5f,"teleport resets height");
-            e=mccvr_h3_elevation(e,0,0,1.4f*units,.3f*units,units,0);
+            e=mccvr_h3_elevation(e,0,1.4f*units,.3f*units,units,0);
             Check(e.stance && std::fabs(e.standing-1.7f)<.00001f,"crouched owner reset");
-            Check(!mccvr_h3_elevation(e,0,0,1.6f*units,0,units,0).correction,
+            Check(!mccvr_h3_elevation(e,0,1.6f*units,0,units,0).correction,
                   "new epoch forgets height");
-            Check(!mccvr_h3_elevation(e,0,0,1.6f*units,-1,units,step).correction,
+            Check(!mccvr_h3_elevation(e,0,1.6f*units,-1,units,step).correction,
                   "missing stance never invents a height");
         }
         EyeAnchor anchor{};
@@ -412,6 +419,14 @@ int main() {
                   Dist({m[3],m[7],m[11]},b.left)<1e-5f,
                   "extended armor lift preserves sockets and eye position at the playtest tilt");
         }
+        b=source;
+        const auto standing=FitTorso(b,eye,{},scale,.035f,0,false,true,true,trim,Armor{15,20,-13,15,1});
+        b=source;
+        const auto crouch=FitTorso(b,eye,{},scale,.035f,0,false,true,true,trim,Armor{15,20,-13,15,1},.515f*scale);
+        const V belly{0,0,-.40f*scale};
+        Check(!crouch.hide && !Dist(crouch.eyeDelta,standing.eyeDelta) &&
+              crouch.Bend(belly).x>standing.Bend(belly).x+.025f*scale,
+              "crouch brings lower armor forward even at the collar limit");
         b=source;
         const auto tight=FitTorso(b,eye,{},scale,.035f,0,false,true,true,trim,Armor{15,20,-14,7,1});
         Check(!tight.hide && tight.clearance>.12f,"retract extra lift near the eye plane");

@@ -56,12 +56,12 @@ inline V EyePoint(V tracked,V delta,V trim) noexcept {
 }
 
 struct Elevation {
-    float floor{},standing{},quiet{},age{},weight{},correction{},rendered{};
+    float floor{},standing{},quiet{},age{},weight{},correction{},rendered{},elapsed{},period{};
     uint32_t phase{},live{},stance{};
 };
-static_assert(sizeof(Elevation)==40);
+static_assert(sizeof(Elevation)==48);
 #if HALOMCCVR_RUST_IK
-extern "C" Elevation mccvr_h3_elevation(Elevation,float,float,float,float,float,float) noexcept;
+extern "C" Elevation mccvr_h3_elevation(Elevation,float,float,float,float,float) noexcept;
 #endif
 
 struct BodyInput {
@@ -192,7 +192,7 @@ extern "C" ViewTrim mccvr_h3_anchor(ViewTrim,V,uint32_t,float,V,float) noexcept;
 extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int,V,int,int) noexcept;
 extern "C" SuitPose mccvr_h3_pelvis(V,V,V,V,V,float) noexcept;
 extern "C" SuitPose mccvr_h3_suit(V,V,V,V,V,float) noexcept;
-extern "C" Alignment mccvr_h3_fit(V,V,V,V,float,float,float,uint32_t,uint32_t,uint32_t,V,Armor) noexcept;
+extern "C" Alignment mccvr_h3_fit(V,V,V,V,float,float,float,uint32_t,uint32_t,uint32_t,V,Armor,float) noexcept;
 inline V HeadFollow::Step(V base,V marker,bool measured,V heading,float scale,float dt,FollowOptions opt) noexcept {
     *this=mccvr_h3_follow(*this,base,marker,measured,heading,scale,dt,opt.enabled,opt.smoothing,opt.bob);
     return offset;
@@ -222,9 +222,9 @@ inline bool SuitPose::Build(Body& b,const BodyInput& i,V delta,V facing,const V*
     return true;
 }
 inline Alignment FitTorso(Body& b,V eye,V delta,float scale,float eyeRadius,
-        float viewZ,bool wasBlocked,bool adaptive=false,bool rigid=false,V trim={},Armor armor={}) noexcept {
+        float viewZ,bool wasBlocked,bool adaptive=false,bool rigid=false,V trim={},Armor armor={},float stanceDrop=0.f) noexcept {
     if(!b.valid) return {};
-    auto a=mccvr_h3_fit(b.pivot,b.forward,eye,delta,scale,eyeRadius,viewZ,wasBlocked,adaptive,rigid,trim,armor);
+    auto a=mccvr_h3_fit(b.pivot,b.forward,eye,delta,scale,eyeRadius,viewZ,wasBlocked,adaptive,rigid,trim,armor,stanceDrop);
     if(a.active) {
         b.left=a.Bend(b.left);
         b.right=a.Bend(b.right);

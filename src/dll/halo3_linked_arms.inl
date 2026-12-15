@@ -49,7 +49,7 @@ void RememberShoulderRig(const uint8_t* model,uint32_t tag) {
     shoulderRig=next;
 }
 
-// Diagnostic reads have their own fault boundary. A missing probe cannot
+// Joint reads have their own fault boundary. A missing probe cannot
 // invalidate the eye, the arm solve or the normal leg correction.
 static void CaptureLegProbes(const uint8_t* nodes,const Halo3Matrix4x3* bank) noexcept {
     __try {
@@ -105,7 +105,6 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
             }
             Halo3Matrix4x3 raw{};
             if(Halo3ReadRawNodeMatrix(const_cast<uint8_t*>(biped),rig.root,raw)) {
-                if(Halo3MatrixValid(raw)) pair.renderDeltaZ=root->z-raw.position[2];
                 // Use the same well-conditioned axis from both matrices.
                 const bool useLeft=std::fabs(raw.left[2])<std::fabs(raw.forward[2]);
                 motion=h3_upper::InterpolateOrigin(motion.point,h3_upper::Read3(raw.position),*root,
@@ -142,10 +141,11 @@ void PrepareDrawBank(const uint8_t* biped,float scale) noexcept {
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return;
         pair.motion.point=Read<h3_upper::V>(biped,kHalo3ObjectPositionOffset);
+        pair.floorReady=std::isfinite(pair.motion.point.z);
         pair.bank.scale=scale;
         pair.bankReady=ReadShoulderPair(rig,biped,pair.bank,&pair.root,pair.rootReady,pair.motion);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
-        pair.motion={}; pair.bankReady=pair.rootReady=pair.bindReady=false;
+        pair.motion={}; pair.floorReady=false; pair.bankReady=pair.rootReady=pair.bindReady=false;
     }
 }
 
@@ -190,9 +190,12 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
               g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     trim.correction=anchor.Step(motion,base,scale,dt);
     static thread_local h3_upper::Elevation elevation{};
-    const float drop=motion.valid ? LocalStanceDrop(biped) : -1.f;
-    elevation=motion.valid ? h3_upper::mccvr_h3_elevation(elevation,motion.point.z,
-        pair.renderDeltaZ,base.z,drop,scale,dt) : h3_upper::Elevation{};
+    // A transient raw vs drawn yaw disagreement only invalidates XY.
+    // The independently sampled simulation floor is still usable.
+    const bool floorReady=pair.floorReady && g_baseCamValid.load(std::memory_order_acquire);
+    const float drop=floorReady ? LocalStanceDrop(biped) : -1.f;
+    elevation=floorReady ? h3_upper::mccvr_h3_elevation(elevation,motion.point.z,
+        base.z,drop,scale,dt) : h3_upper::Elevation{};
     pair.elevation=elevation;
     trim.correction.z=elevation.correction;
     pair.sample.phase=elevation.phase;
@@ -364,21 +367,19 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             if(pair.independent && pair.bindReady && haveRoot && drawn) {
                 pair.pelvis=h3_upper::mccvr_h3_pelvis(root,pair.rootForward,pair.rootLeft,
                                                     origin,suitHeading.hips,scale);
-                // Limit isolated animation spikes relative to the rendered
-                // floor, never limit the floor's own rise or fall.
+                // Carry the takeoff height in the same tick frame as the
+                // eye. Preserve deliberate crouch and blend back to gait.
                 static thread_local uint64_t lastLegPair{};
-                static thread_local float lastHeight{};
+                static thread_local float standingHip{};
                 if(pair.pelvis.active && pair.elevation.live) {
                     const float floorZ=pair.elevation.rendered;
-                    float height=root.z-floorZ;
-                    if(continuous && pair.sample.dt>0 && lastLegPair+1==pair.nonce &&
-                       pair.elevation.phase) {
-                        const float bound=scale*2.5f*pair.sample.dt;
-                        height=std::clamp(height,lastHeight-bound,lastHeight+bound);
-                        pair.pelvis.center.z=floorZ+height;
-                    }
+                    const float drop=pair.sample.stance ? pair.sample.dropZ : 0.f;
+                    const float height=root.z-floorZ+drop;
+                    if(!continuous || !(pair.sample.dt>0) || lastLegPair+1!=pair.nonce ||
+                       !pair.elevation.phase) standingHip=height;
+                    const float target=floorZ+standingHip-drop;
+                    pair.pelvis.center.z=root.z+(target-root.z)*pair.elevation.weight;
                     lastLegPair=pair.nonce;
-                    lastHeight=height;
                 }
                 pair.sample.pelvis=pair.pelvis.active!=0;
                 pair.sample.source=root;
@@ -400,8 +401,9 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     static thread_local bool blocked=false;
     const h3_upper::Armor armor{g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,
         g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,uint32_t(g_config.halo3_armor_calibration)};
+    const float stanceDrop=pair.independent ? pair.sample.dropZ : LocalStanceDrop(biped);
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
-                                      g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor);
+                                      g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor,stanceDrop);
     if(!pair.alignment.active) {pair.legs={};pair.pelvis={};pair.sample.pelvis=false;return 6;}
     runtime.armorShiftMm.store(int(pair.alignment.shift.z*1000.f/scale),std::memory_order_relaxed);
     blocked=pair.alignment.frontBlocked!=0;
