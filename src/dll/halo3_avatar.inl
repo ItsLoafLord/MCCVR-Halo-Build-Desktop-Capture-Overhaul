@@ -71,10 +71,12 @@ void ReportIndependentPose() {
     if(!n) return;
     std::sort(frames,frames+n,[](const PoseSample& a,const PoseSample& b){return a.nonce<b.nonce;});
     struct Step {float eye,anchor,hand,source,target,skin;
-        float tracked=-1,trim=-1,travel=-1,relative=-1,residual=-1,stereo=-1,rootError=-1;
+        float vertical=-1,tracked=-1,trim=-1,travel=-1,relative=-1,residual=-1,stereo=-1,rootError=-1;
         float joint[jointCount]{-1,-1,-1,-1,-1,-1,-1};};
     static Step steps[1024]{};
-    unsigned peaks[5]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
+    unsigned phases[4]{},stance=0,learned=0,submitted=0;
+    float peakZ=0.f;
+    unsigned peaks[6]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
     float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
         auto d=h3_upper::SuitPose::Sub(a,b);
@@ -85,6 +87,10 @@ void ReportIndependentPose() {
         const auto& f=frames[i];
         auto& s=steps[i];
         s={-1,-1,-1,-1,-1,-1};
+        if(f.drawn && f.phase<4) ++phases[f.phase];
+        stance+=f.stance;
+        learned+=f.learnedRoot;
+        submitted+=f.submittedRoot;
         drawn+=f.drawn;
         reconstructed+=f.pelvis;
         matched+=f.matched;
@@ -112,7 +118,14 @@ void ReportIndependentPose() {
                 s.travel=length(f.origin,last.origin)*mm;
                 s.tracked=length(head,prevHead)*mm;
                 s.relative=length(view,prevView)*mm;
-                // Horizontal only. Vertical motion intentionally bypasses EyeAnchor.
+                // Compare the corrected camera against render elevation and
+                // stance after removing the tracked displacement and trim.
+                if(f.stance && last.stance) {
+                    const float z=f.eye.z-head.z-f.trim.z-f.renderZ+f.dropZ;
+                    const float prev=last.eye.z-prevHead.z-last.trim.z-last.renderZ+last.dropZ;
+                    s.vertical=std::fabs(z-prev)*mm;
+                    peakZ=(std::max)(peakZ,s.vertical);
+                }
                 const auto drift=sub(sub(view,head),f.trim);
                 const auto prior=sub(sub(prevView,prevHead),last.trim);
                 s.residual=std::hypot(drift.x-prior.x,drift.y-prior.y)*mm;
@@ -136,10 +149,14 @@ void ReportIndependentPose() {
         if(s.skin>steps[peaks[2]].skin) peaks[2]=i;
         if(s.joint[0]>steps[peaks[3]].joint[0]) peaks[3]=i;
         if(s.residual>steps[peaks[4]].residual) peaks[4]=i;
+        if(std::fabs(f.anchor.z)>std::fabs(frames[peaks[5]].anchor.z)) peaks[5]=i;
         last=f;
     }
     LOG("Halo 3 independent view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
         n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
+    LOG("Halo 3 elevation: planted/takeoff/air/landing=%u/%u/%u/%u verified stance=%u "
+        "learned root=%u submitted root pairs=%u peak compensated Z step mm=%.2f",
+        phases[0],phases[1],phases[2],phases[3],stance,learned,submitted,peakZ);
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
@@ -157,6 +174,14 @@ void ReportIndependentPose() {
             return f.viewUs && f.firstWriteUs[eye]>=f.viewUs ?
                 .001*double(f.firstWriteUs[eye]-f.viewUs) : -1.;
         };
+        if(f.drawn && f.scale>0) {
+            const float mm=1000.f/f.scale;
+            LOG("Halo 3 vertical: pair=%llu phase=%u stance=%u submitted=%u aim Z=%.3f "
+                "mm base-floor/render-floor/head/drop/correction/residual=%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",
+                f.nonce,f.phase,f.stance,unsigned(f.submittedRoot),f.pitch,
+                (f.base.z-f.floorZ)*mm,(f.renderZ-f.floorZ)*mm,(f.tracked.z-f.base.z)*mm,
+                f.dropZ<0 ? -1.f : f.dropZ*mm,f.anchor.z*mm,s.vertical);
+        }
         LOG("Halo 3 view balance: pair=%llu dt ms=%.2f view to upload ms L/R=%.3f/%.3f mm head-local/trim/travel/view-local/XY residual="
             "%.2f/%.2f/%.2f/%.2f/%.2f masks L/R=%02X/%02X stereo/root error=%.2f/%.2f "
             "eye-relative mm nodes 0/1/2/4/5/7/8=%.2f/%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",

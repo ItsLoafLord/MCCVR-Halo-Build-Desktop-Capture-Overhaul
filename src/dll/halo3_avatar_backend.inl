@@ -107,6 +107,9 @@ struct JointProbe {
     h3_upper::V bind{};
 };
 struct PoseSample {
+    unsigned phase{},stance{};
+    float floorZ{},renderZ{},dropZ{},pitch{};
+    bool submittedRoot{},learnedRoot{};
     h3_upper::V tracked{},trim{},origin{},base{};
     float dt{};
     uint64_t viewUs{},firstWriteUs[2]{};
@@ -166,6 +169,9 @@ struct Pair {
     h3_upper::Body upperBody{},legs{};
     h3_upper::SuitPose pelvis{};
     PoseSample sample{};
+    h3_upper::Elevation elevation{};
+    float renderDeltaZ{};
+    bool rootChosen=false;
     JointProbe probes[jointCount]{};
     uint64_t (*poseClock)()=nullptr;
     h3_upper::ViewTrim view{};
@@ -541,6 +547,81 @@ inline void ObserveLegMatrix(const halo3_avatar::GpuMatrix& before,
     f.seen[eye]|=hits;
     f.joints[eye][index]=point;
 }
+// Learn the compact palette index only on consecutive, unambiguous
+// ground observations. Never infer the pelvis from the first bone or from
+// proximity while airborne. Freeze one transform for all meshes and eyes.
+struct LegRootSlot {
+    uint64_t nonce{},epoch{};
+    uint32_t generation{},unit{},model{},mesh{},bytes{},index{},hits{};
+    float scale{};
+};
+inline void ResolveSubmittedRoot(const halo3_avatar::GpuMatrix* matrices,unsigned count,
+                                 const UploadScope& u,LegRootSlot& slot) noexcept {
+    if(pair.rootChosen || !pair.independent || !pair.pelvis.active ||
+       !(pair.sample.available&1) || !pair.sample.nonce || !count ||
+       u.object!=pair.seatUnit || !pair.fpOnly || !pair.elevation.live) return;
+    pair.rootChosen=true;
+    const auto scale=pair.upperScale;
+    const bool continuous=slot.nonce+1==pair.nonce && slot.epoch==pair.sample.epoch &&
+        slot.unit==pair.seatUnit && slot.generation==pair.seatGeneration &&
+        slot.model==u.model && slot.mesh==u.meshRegion && slot.bytes==u.bytes &&
+        slot.scale==scale && pair.sample.dt>0;
+    if(!continuous) slot={};
+    slot.nonce=pair.nonce;
+    slot.epoch=pair.sample.epoch;
+    slot.generation=pair.seatGeneration;
+    slot.unit=pair.seatUnit;
+    slot.model=u.model;
+    slot.mesh=u.meshRegion;
+    slot.bytes=u.bytes;
+    slot.scale=scale;
+    unsigned found=count;
+    for(unsigned i=0;i<count;++i) {
+        if(!MatchesPelvis(matrices[i],pair.rootSkin,scale)) continue;
+        if(found!=count) {slot.hits=0;return;}
+        found=i;
+    }
+    if(found!=count) {
+        if(slot.index!=found) slot.hits=0;
+        slot.index=found;
+        if(!pair.elevation.phase && slot.hits<3) ++slot.hits;
+        pair.sample.learnedRoot=slot.hits>=3;
+        return;
+    }
+    if(!pair.elevation.phase) {slot.hits=0;return;}
+    if(slot.hits<3 || slot.index>=count) return;
+    pair.sample.learnedRoot=true;
+    const auto& m=matrices[slot.index];
+    const auto b=pair.probes[0].bind;
+    float axes[9]{},basis[9]{};
+    h3_upper::V point{};
+    float pos[3]{};
+    for(unsigned r=0;r<3;++r) {
+        const auto k=4*r;
+        pos[r]=m[k]*b.x+m[k+1]*b.y+m[k+2]*b.z+m[k+3];
+        for(unsigned c=0;c<3;++c) axes[3*c+r]=m[k+c];
+    }
+    point=h3_upper::Read3(pos);
+    using Pose=h3_upper::SuitPose;
+    const auto diff=Pose::Sub(point,pair.root);
+    if(!(Pose::Dot(diff,diff)<.45f*.45f*scale*scale) ||
+       !Halo4NormalizeFloatingBasis(axes,basis)) return;
+    for(unsigned c=0;c<3;++c) {
+        const auto axis=h3_upper::Read3(axes+3*c);
+        const auto expected=pair.rootSkin.scale;
+        if(!(std::fabs(Pose::Dot(axis,axis)-expected*expected)<.04f*expected*expected)) return;
+    }
+    const auto f=h3_upper::Read3(basis),l=h3_upper::Read3(basis+3),up=h3_upper::Read3(basis+6);
+    if(!(up.z>.35f && Pose::Dot(up,pair.pelvis.up)>.5f)) return;
+    // The target is already in the stereo pair's origin frame. Replace
+    // only the source so child gait and knee bend travel with the new root.
+    pair.pelvis.origin=point;
+    pair.pelvis.forward=f;
+    pair.pelvis.left=l;
+    pair.pelvis.up=up;
+    pair.sample.submittedRoot=true;
+}
+
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 void RotateLegUpload() noexcept {
@@ -552,6 +633,8 @@ void RotateLegUpload() noexcept {
     volatile bool writing=false;
     __try {
         std::memcpy(original.data(),u.mapped,u.bytes);
+        static thread_local LegRootSlot slot{};
+        ResolveSubmittedRoot(original.data(),unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix)),u,slot);
         std::memcpy(corrected.data(),original.data(),u.bytes);
         for(size_t i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i) {
             const bool ok=pair.pelvis.active ? pair.pelvis.Apply(corrected[i].data()) :

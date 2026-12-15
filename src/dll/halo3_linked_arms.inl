@@ -105,6 +105,7 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
             }
             Halo3Matrix4x3 raw{};
             if(Halo3ReadRawNodeMatrix(const_cast<uint8_t*>(biped),rig.root,raw)) {
+                if(Halo3MatrixValid(raw)) pair.renderDeltaZ=root->z-raw.position[2];
                 // Use the same well-conditioned axis from both matrices.
                 const bool useLeft=std::fabs(raw.left[2])<std::fabs(raw.forward[2]);
                 motion=h3_upper::InterpolateOrigin(motion.point,h3_upper::Read3(raw.position),*root,
@@ -148,6 +149,19 @@ void PrepareDrawBank(const uint8_t* biped,float scale) noexcept {
     }
 }
 
+// Same validated read-only stance source used by physical crouch. A
+// negative result requests native vertical motion for this pair.
+static float LocalStanceDrop(const uint8_t* biped) noexcept {
+    const auto generation=g_halo3RuntimeGeneration.load(std::memory_order_acquire);
+    if(!biped || !generation || g_halo3CrouchCameraGeneration.load()!=generation) return -1.f;
+    __try {
+        float drop=0;
+        const auto* def=Halo3LoadedTagDefinition(Read<uint32_t>(biped));
+        if(Halo3PhysicalCrouchReduction(biped,def,drop)) return drop;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    return -1.f;
+}
+
 // Use a separate clock from arm IK. The headset and calibration stay live
 // through a missing model, invalid wrist or failed chest fit.
 bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* output) noexcept {
@@ -175,6 +189,17 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
     trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
               g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     trim.correction=anchor.Step(motion,base,scale,dt);
+    static thread_local h3_upper::Elevation elevation{};
+    const float drop=motion.valid ? LocalStanceDrop(biped) : -1.f;
+    elevation=motion.valid ? h3_upper::mccvr_h3_elevation(elevation,motion.point.z,
+        pair.renderDeltaZ,base.z,drop,scale,dt) : h3_upper::Elevation{};
+    pair.elevation=elevation;
+    trim.correction.z=elevation.correction;
+    pair.sample.phase=elevation.phase;
+    pair.sample.stance=elevation.stance && drop>=0.f;
+    pair.sample.floorZ=motion.point.z;
+    pair.sample.renderZ=elevation.rendered;
+    pair.sample.dropZ=drop;
     const auto point=h3_upper::EyePoint(eye,trim.correction,trim.offset);
     if(!std::isfinite(point.x+point.y+point.z)) return false;
     pair.view=trim;
@@ -289,7 +314,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     wasUpright=upright;
     wasLower=lower;
     h3_upper::V hand{};
-    if(lower && t.primaryAimValid) {
+    if((lower || pair.independent) && t.primaryAimValid) {
         const auto* q=t.primaryAimOrientation;
         const float dir[]{-2.f*(q[3]*q[1]+q[0]*q[2]), 2.f*(q[3]*q[0]-q[1]*q[2]),
                           2.f*(q[0]*q[0]+q[1]*q[1])-1.f};
@@ -297,6 +322,9 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         if(shot_impact::TrackingDirToWorld(dir,g_gameYawRef,g_headYawRef,g_yawSign.load(),g_pitchSign.load(),world))
             hand=h3_upper::Read3(world);
     }
+    pair.sample.pitch=hand.z;
+    pair.sample.hand=hand;
+    if(!lower) hand={};
     static thread_local h3_upper::V lastOrigin{},velocity{};
     static thread_local bool hadDrawOrigin=false;
     const bool drawn=motion.valid && anchorValid;
@@ -313,11 +341,18 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     lastOrigin=origin;
     hadDrawOrigin=drawn;
     const h3_upper::V legForward{motion.cosine*x-motion.sine*y,motion.sine*x+motion.cosine*y,0.f};
+    // Keep the last hip heading on takeoff. Head rotation still advances
+    // through the normal dead zone. Ease movement bias back on landing.
+    auto bias=velocity;
+    if(pair.independent) {
+        const float grounded=1.f-pair.elevation.weight;
+        bias.x*=grounded;
+        bias.y*=grounded;
+    }
     const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,legForward,lower,decoupled,
         g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,
-        velocity,g_config.halo3_leg_speed,decoupled ? g_config.halo3_decoupled_leg_deadzone_deg :
+        bias,g_config.halo3_leg_speed,decoupled ? g_config.halo3_decoupled_leg_deadzone_deg :
                                                    g_config.halo3_leg_deadzone_deg);
-    pair.sample.hand=hand;
     pair.sample.hips=suitHeading.hips;
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
@@ -329,6 +364,22 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             if(pair.independent && pair.bindReady && haveRoot && drawn) {
                 pair.pelvis=h3_upper::mccvr_h3_pelvis(root,pair.rootForward,pair.rootLeft,
                                                     origin,suitHeading.hips,scale);
+                // Limit isolated animation spikes relative to the rendered
+                // floor, never limit the floor's own rise or fall.
+                static thread_local uint64_t lastLegPair{};
+                static thread_local float lastHeight{};
+                if(pair.pelvis.active && pair.elevation.live) {
+                    const float floorZ=pair.elevation.rendered;
+                    float height=root.z-floorZ;
+                    if(continuous && pair.sample.dt>0 && lastLegPair+1==pair.nonce &&
+                       pair.elevation.phase) {
+                        const float bound=scale*2.5f*pair.sample.dt;
+                        height=std::clamp(height,lastHeight-bound,lastHeight+bound);
+                        pair.pelvis.center.z=floorZ+height;
+                    }
+                    lastLegPair=pair.nonce;
+                    lastHeight=height;
+                }
                 pair.sample.pelvis=pair.pelvis.active!=0;
                 pair.sample.source=root;
                 pair.sample.target=pair.pelvis.center;

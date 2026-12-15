@@ -52,8 +52,17 @@ struct EyeAnchor {
     }
 };
 inline V EyePoint(V tracked,V delta,V trim) noexcept {
-    return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+trim.z};
+    return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+delta.z+trim.z};
 }
+
+struct Elevation {
+    float floor{},standing{},quiet{},age{},weight{},correction{},rendered{};
+    uint32_t phase{},live{},stance{};
+};
+static_assert(sizeof(Elevation)==40);
+#if HALOMCCVR_RUST_IK
+extern "C" Elevation mccvr_h3_elevation(Elevation,float,float,float,float,float,float) noexcept;
+#endif
 
 struct BodyInput {
     V left,right,eye,forward,lastForward;

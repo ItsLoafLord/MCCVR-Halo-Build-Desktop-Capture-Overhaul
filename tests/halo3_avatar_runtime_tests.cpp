@@ -363,6 +363,45 @@ int main() {
         Put(fp,0x58,uint32_t(0x10));
         carriedFixture=false;
     }
+    {
+        SeatReset();
+        pair.independent=pair.fpOnly=true;
+        pair.upperScale=1;
+        pair.elevation.live=1;
+        pair.sample.dt=.014f;
+        pair.sample.available=1;
+        pair.root={0,0,1};
+        pair.rootSkin.translation[2]=1;
+        pair.pelvis={{0,0,1},{0,0,1},{1,0,0},{0,1,0},{0,0,1},{1,0,0},1};
+        UploadScope u{};
+        u.object=pair.seatUnit;u.model=45;u.bytes=96;
+        LegRootSlot slot{};
+        halo3_avatar::GpuMatrix m[2]{{1,0,0,0,0,1,0,0,0,0,1,.5f},{1,0,0,0,0,1,0,0,0,0,1,1}};
+        auto advance=[&](unsigned frame) {
+            pair.nonce=pair.sample.nonce=frame;
+            pair.rootChosen=pair.sample.submittedRoot=false;
+            ResolveSubmittedRoot(m,2,u,slot);
+        };
+        advance(1);advance(2);advance(3);
+        Check(pair.sample.learnedRoot && slot.index==1,"learn stable nonzero pelvis index");
+        pair.elevation.phase=2;
+        m[1]={0,-1,0,.1f,1,0,0,0,0,0,1,1.15f};
+        advance(4);
+        auto out=m[1];
+        Check(pair.sample.submittedRoot && pair.pelvis.Apply(out.data()) &&
+              out[0]==1 && out[3]==0 && out[11]==1,"airborne render root cancels native yaw and drift");
+        m[1][3]=.2f;
+        ResolveSubmittedRoot(m,2,u,slot);
+        Check(pair.pelvis.origin.x==.1f,"one transform for all meshes and both eyes");
+        m[1][3]=5;advance(5);
+        Check(!pair.sample.submittedRoot,"reject implausible palette travel");
+        m[1][3]=.1f;u.meshRegion=1;advance(6);
+        Check(!pair.sample.submittedRoot,"never borrow another mesh's index");
+        pair.elevation.phase=0;
+        m[0]=m[1]={1,0,0,0,0,1,0,0,0,0,1,1};
+        advance(7);
+        Check(!slot.hits,"ambiguous roots cannot train the mapping");
+    }
     for(const uint32_t shared : {0x1AACu,0x1FA5u}) {
         SeatReset();
         pair.chestOnly=pair.headCamera=pair.leased=true;pair.nonce=910;

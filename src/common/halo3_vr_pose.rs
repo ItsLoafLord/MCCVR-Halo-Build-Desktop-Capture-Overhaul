@@ -564,4 +564,84 @@ const _: () = {
     assert!(size_of::<Armor>() == 20);
     assert!(size_of::<Suit>() == 76);
     assert!(size_of::<Alignment>() == 88);
+    assert!(size_of::<Elevation>() == 40);
 };
+// Ground elevation is sampled at simulation time. The root supplies a
+// bounded render-time interpolation delta during vertical travel only.
+// Never filter room-scale tracking, which the host adds after this solve.
+#[repr(C)]
+#[derive(Default)]
+pub struct Elevation {
+    floor: f32,
+    standing: f32,
+    quiet: f32,
+    age: f32,
+    weight: f32,
+    correction: f32,
+    rendered: f32,
+    phase: u32, // 0 planted, 1 takeoff, 2 airborne, 3 settling
+    live: u32,
+    stance: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn mccvr_h3_elevation(
+    mut e: Elevation, floor: f32, interpolation: f32, base: f32,
+    drop: f32, scale: f32, dt: f32,
+) -> Elevation {
+    if !(0.01..=10.0).contains(&scale) || !floor.is_finite() || !base.is_finite()
+        || !interpolation.is_finite() || interpolation.abs() > 0.4 * scale {
+        return Elevation::default();
+    }
+    let step = (floor - e.floor) / scale;
+    let reset = !valid_dt(dt) || e.live == 0 || step.abs() > 0.65;
+    if reset {
+        e = Elevation::default();
+    } else {
+        // A repeated simulation tick or the apex of a jump is not a landing.
+        e.age += dt;
+        let traveling = step.abs() > 0.024 && step.abs() > 1.25 * dt;
+        if step.abs() > 0.003 {
+            e.quiet = 0.0;
+        } else {
+            e.quiet += dt;
+        }
+        if traveling && (e.phase == 0 || e.phase == 3) {
+            e.phase = if step > 0.0 { 1 } else { 2 };
+            e.age = 0.0;
+        }
+        if e.phase == 1 && e.age >= 0.055 { e.phase = 2; }
+        if e.phase == 2 && e.quiet >= 0.085 {
+            e.phase = 3;
+            e.age = 0.0;
+        }
+        if e.phase == 3 && e.age >= 0.12 { e.phase = 0; }
+        if e.phase == 1 || e.phase == 2 {
+            e.weight = 1.0;
+        } else {
+            e.weight = (e.weight - dt / 0.12).max(0.0);
+        }
+    }
+    e.live = 1;
+    e.floor = floor;
+    e.rendered = floor + interpolation * e.weight;
+    // Calibrate once per continuous owner, including a crouched start.
+    // If the verified native stance reader drops out, retain native height.
+    let height = (base - e.rendered + drop) / scale;
+    if (0.0..=1.2).contains(&(drop / scale)) && (0.45..=3.5).contains(&height) {
+        if e.stance == 0 {
+            e.standing = height;
+            e.stance = 1;
+        }
+        let target = (e.standing - height) * scale;
+        if target.abs() <= 0.35 * scale {
+            e.correction = target;
+        } else {
+            e.stance = 0;
+            e.correction = 0.0;
+        }
+    } else {
+        e.correction = approach(e.correction, 0.0, 1.0, 1.5 * scale * dt.max(0.0));
+    }
+    e
+}
