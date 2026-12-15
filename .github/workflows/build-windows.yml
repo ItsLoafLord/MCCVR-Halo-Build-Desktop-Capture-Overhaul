@@ -111,4 +111,4 @@ jobs:
             out/candidates/*.zip
             out/candidates/*-SHA256.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
