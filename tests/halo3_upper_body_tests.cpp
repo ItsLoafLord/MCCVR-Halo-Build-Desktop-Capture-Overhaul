@@ -13,6 +13,9 @@ static float Dist(V a,V b) {
     return std::sqrt(x*x+y*y+z*z);
 }
 int main() {
+    Check(NearEye({}, {-.3f,0,0}, {.3f,0,0}, .15f),"arm crosses eye between joints");
+    Check(!NearEye({}, {.3f,0,0}, {.6f,0,0}, .15f),"distant arm remains visible");
+    Check(NearEye({}, {.1f,0,0}, {.1f,0,0}, .15f),"zero length at the eye");
     for(int hz : {72,90,120}) {
         const float step=1.f/hz;
         for(float units : {.33f,1.f,2.f}) {
@@ -101,6 +104,14 @@ int main() {
         Check(!Dist(anchor.Step({}, {},1,dt),prior),"one missed bank retains eye correction");
         for(int i=0;i<hz;++i) anchor.Step({}, {},1,dt);
         Check(Dist(anchor.correction,{})<.00001f,"long bank loss releases offset");
+        const V recovered{.38f,0,0};
+        auto next=anchor.Step({recovered,1,0,true},{},1,dt);
+        Check(next.x>0 && next.x<=1.81f*dt,"bounded recovery after a missing bank");
+        for(int i=0;i<hz;++i) next=anchor.Step({recovered,1,0,true},{},1,dt);
+        Check(Dist(next,recovered)<1e-5f,"recovery converges");
+        anchor.Step({{.43f,0,0},1,0,true},{},1,dt);
+        next=anchor.Step({{-.3f,0,0},1,0,true},{},1,dt);
+        Check(Dist(next,recovered)<=1.81f*dt,"no single-frame snap across anchor gate");
         anchor.Step({{.1f,0,0},1,0,true},{},1,dt);
         Check(!Dist(anchor.Step({}, {},1,0),{}),"reset camera correction on a new owner");
     }
@@ -358,6 +369,16 @@ int main() {
     };
     for(float hz : {60.f,72.f,90.f,120.f}) for(float sign : {-1.f,1.f}) {
         const float dt=1.f/hz;
+        SuitHeading gun{};
+        gun.Step(north,north,0,north,heading,true,true,100,0,north,100,0,true);
+        Check(!Dist(gun.hips,heading) && !Dist(gun.last,heading),"gun mode initializes from native yaw");
+        gun.Step({0,0,-1},heading,dt,heading,north,true,true,100,0,heading,100,0,true);
+        Check(Dist(gun.last,north)<1e-5f && Dist(gun.hips,north)<1e-5f &&
+              gun.valid && std::fabs(gun.sine)<1e-5f,"native turn follows legs at vertical gaze");
+        gun.Step(heading,heading,dt,heading,heading,true,true,0,0,{},100,0,true);
+        Check(Dist(gun.hips,heading)<1e-5f && gun.last.y>.75f,"gun armor has separate catch-up speed");
+        gun.Step(north,north,dt,north,direction(8),true,true,100,0,{},100,10,true);
+        Check(Dist(gun.hips,heading)<1e-5f,"native leg zone holds small turns");
         SuitHeading moving{},stationary{};
         for(auto* state : {&moving,&stationary}) state->Step(heading,heading,0,{},heading,true,true);
         for(int frame=0;frame<int(hz);++frame) {

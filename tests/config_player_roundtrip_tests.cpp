@@ -108,6 +108,13 @@ int main()
     g_config.visual_weapon_recoil = false;
     g_config.visual_weapon_recoil_strength = 1.45f;
     g_config.scoped_visual_recoil_strength = 0.35f;
+    g_config.halo3_gun_body=true;
+    g_config.halo3_gun_leg_speed=86;
+    g_config.halo3_gun_leg_deadzone_deg=6;
+    g_config.halo3_gun_armor_speed=52;
+    g_config.halo3_gun_armor_deadzone_deg=4;
+    g_config.halo3_decoupled_hmd=true;
+    g_config.halo3_leg_deadzone_deg=19;
     ConfigSave();
 
     g_unknownKeys.clear();
@@ -178,6 +185,10 @@ int main()
     Check(g_config.grenade_throw_pitch_bias_deg > -7.6f && g_config.grenade_throw_pitch_bias_deg < -7.4f,
           "grenade_throw_pitch_bias_deg is remembered");
     Check(g_config.turn_disable_on_foot, "turn_disable_on_foot is remembered");
+    Check(g_config.halo3_gun_body && g_config.halo3_gun_leg_speed==86 &&
+          g_config.halo3_gun_leg_deadzone_deg==6 && g_config.halo3_gun_armor_speed==52 &&
+          g_config.halo3_gun_armor_deadzone_deg==4 && g_config.halo3_leg_deadzone_deg==19,
+          "gun and headset tuning survive independently of camera selection");
     Check(g_config.horizontal_body_lock, "horizontal_body_lock is remembered");
     Check(!g_config.visual_weapon_recoil, "visual_weapon_recoil is remembered");
     Check(g_config.visual_weapon_recoil_strength > 1.44f && g_config.visual_weapon_recoil_strength < 1.46f,
@@ -191,12 +202,17 @@ int main()
     _wfopen_s(&legacy,path,L"wt");
     Check(legacy!=nullptr,"legacy fixture opens");
     if (legacy) {
-        constexpr char legacyText[]="desktop_mirror_level_horizon = 1\ndesktop_mirror_smoothing = 0.61\n"
+        constexpr char legacyText[]="halo3_decoupled_hmd = 1\nhalo3_decoupled_leg_deadzone_deg = 23\n"
+                                    "halo3_armor_speed = 61\nhalo3_armor_deadzone_deg = 3\n"
+                                    "desktop_mirror_level_horizon = 1\ndesktop_mirror_smoothing = 0.61\n"
                                     "left_hand_forward_m = 0.12\nhalo3_left_hand_forward_m = 0.2\n";
         std::fputs(legacyText,legacy);
         std::fclose(legacy);
         ConfigLoad(path);
         Check(g_config.reclaimer_frame_generation==0 && !g_config.mcc_dlssg, "missing FG keys stay off");
+        Check(!g_config.halo3_gun_body && g_config.halo3_leg_deadzone_deg==23 &&
+              g_config.halo3_gun_armor_speed==61 && g_config.halo3_gun_armor_deadzone_deg==3,
+              "old config imports active headset zone and copies armor preferences");
         Check(std::fabs(g_config.desktop_mirror_smoothing-.61f)<.0001f,
               "retired horizon key does not affect rotation smoothing");
         Check(g_config.scoped_visual_recoil_strength == kDefaultScopedRecoilStrength,

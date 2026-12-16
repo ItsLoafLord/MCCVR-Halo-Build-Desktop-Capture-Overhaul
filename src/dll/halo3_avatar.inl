@@ -185,7 +185,7 @@ void ReportIndependentPose() {
         if(std::fabs(f.anchor.z)>std::fabs(frames[peaks[5]].anchor.z)) peaks[5]=i;
         last=f;
     }
-    LOG("Halo 3 independent view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
+    LOG("Halo 3 on-foot view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
         n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
     LOG("Halo 3 elevation: planted/takeoff/air/landing=%u/%u/%u/%u verified stance=%u "
         "learned root=%u submitted root pairs=%u peak compensated Z step mm=%.2f",
@@ -210,10 +210,10 @@ void ReportIndependentPose() {
         const auto& s=steps[i];
         LOG("Halo 3 pose step: pair=%llu unit=%08X drawn/pelvis/match=%d/%d/%d writes=%u "
             "controller deg=%.2f hip yaw=%.1f mm eye/anchor/root/corrected/skin=%.2f/%.2f/%.2f/%.2f/%.2f "
-            "twoHand=%u plan=%u rebased=%02X/%02X",
+            "twoHand=%u plan=%u rebased=%02X/%02X gunBody=%u decoupled=%u",
             f.nonce,f.unit,int(f.drawn),int(f.pelvis),int(f.matched),f.writes,s.hand,
             57.29578f*std::atan2(f.hips.y,f.hips.x),s.eye,s.anchor,s.source,s.target,s.skin,
-            unsigned(f.twoHand),unsigned(f.airPlan),f.rebased[0],f.rebased[1]);
+            unsigned(f.twoHand),unsigned(f.airPlan),f.rebased[0],f.rebased[1],unsigned(f.gunBody),unsigned(f.decoupled));
         const auto delay=[&](unsigned eye) {
             return f.viewUs && f.firstWriteUs[eye]>=f.viewUs ?
                 .001*double(f.firstWriteUs[eye]-f.viewUs) : -1.;
@@ -351,31 +351,38 @@ bool HeadCameraGate() noexcept
         (mode == RuntimeMode::Gameplay || mode == RuntimeMode::Dead);
 }
 
+static uint32_t RejectCarry(unsigned reason) noexcept {
+    runtime.carryReject[reason].fetch_add(1,std::memory_order_relaxed);
+    return UINT32_MAX;
+}
 uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3],const void* camera) noexcept
 {
-    if (!origin || !g_config.halo3_pickup_first_person ||
-        TitleAdapter_GetRuntimeMode() != RuntimeMode::Gameplay || !g_halo3PlayerUnitGetter)
-        return UINT32_MAX;
+    if(!g_config.halo3_pickup_first_person) return UINT32_MAX;
+    if(!origin || TitleAdapter_GetRuntimeMode()!=RuntimeMode::Gameplay || !g_halo3PlayerUnitGetter)
+        return RejectCarry(0);
     __try {
         int32_t directorMode = -1, perspective = -1, scene = -1, shot = -1;
-        if (!ReadHalo3DirectorCamera(generation, directorMode, perspective) || perspective != 1 ||
-            (directorMode != 0 && directorMode != 1) ||
-            ReadCinematicControl(scene, shot) != CinematicControlState::PlayerControlled) return UINT32_MAX;
+        if(!ReadHalo3DirectorCamera(generation,directorMode,perspective)) return RejectCarry(1);
+        if(perspective!=1) return UINT32_MAX; // normal first-person play
+        if((directorMode!=0 && directorMode!=1) ||
+           ReadCinematicControl(scene,shot)!=CinematicControlState::PlayerControlled) return RejectCarry(2);
         const uint32_t unit = static_cast<uint32_t>(g_halo3PlayerUnitGetter(0));
         const auto* body = Halo3MeleeSelectionObject(unit, 0);
         uint32_t held[2]{};
         if (!body || *reinterpret_cast<const int16_t*>(body + kHalo3UnitSeatWordOffset) != -1 ||
-            !Halo3ReadOwnedWeapons(unit, held, false)) return UINT32_MAX;
+            !Halo3ReadOwnedWeapons(unit, held, false)) return RejectCarry(3);
         const auto* weapon = Halo3MeleeSelectionObject(held[0], 2);
-        if (!weapon) return UINT32_MAX;
+        if (!weapon) return RejectCarry(4);
         const uint32_t definition = Read<uint32_t>(weapon);
         const auto* tag = Halo3LoadedTagDefinition(definition);
         const bool supportWeapon = tag && halo3_avatar::IsThirdPersonSupportWeapon(
             Read<uint32_t>(tag, halo3_avatar::kWeaponFlagsOffset));
         // Live support weapons are still identifiable on maps with no
         // validated names. Retain the known paths for custom heavy variants.
-        if ((supportWeapon || Halo3IsCarriedHeavyTag(uint16_t(definition), generation)) &&
-            Halo3HeadlessMarker(unit, generation, origin)) {
+        if (supportWeapon || Halo3IsCarriedHeavyTag(uint16_t(definition), generation)) {
+            float marker[3]{};
+            const bool measured=Halo3HeadlessMarker(unit,generation,marker);
+            if(!measured) RejectCarry(5);
             // Use the biped heading so a head turn alone cannot move the turret across the body.
             float heading[2]{};
             std::memcpy(heading, body+kHalo3ObjectForwardOffset, sizeof(heading));
@@ -388,21 +395,32 @@ uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3],const void* cam
                 pair.carriedOffset[2]=g_config.halo3_carried_up_cm*unitsPerCm;
             }
             pair.hideCarriedChest = !g_config.halo3_carried_chest;
-            pair.carriedWeapon = held[0];
             pair.timeUs = Sight_NowUs();
-            std::memcpy(pair.eyeOrigin, origin, sizeof(pair.eyeOrigin));
+            float point[3]{};
+            if(measured) std::memcpy(point,marker,sizeof(point));
 #if HALOMCCVR_RUST_IK
-            pair.carriedClearance=g_config.halo3_decoupled_hmd && g_config.halo3_linked_arms;
-            if(pair.carriedClearance &&
-               CarriedIndependentEye(body,unit,generation,held[0],camera,origin))
-                runtime.carriedStable.fetch_add(1,std::memory_order_relaxed);
-            else
+            pair.carriedClearance=g_config.halo3_linked_arms;
+            if(pair.carriedClearance) {
+                pair.stableCarry=CarriedIndependentEye(body,unit,generation,held[0],camera,point,measured);
+                if(!pair.stableCarry) RejectCarry(6);
+            }
 #endif
+            if(!pair.stableCarry && !measured) return RejectCarry(7);
+            if(pair.stableCarry) runtime.carriedStable.fetch_add(1,std::memory_order_relaxed);
+            else {
+                std::memcpy(pair.eyeOrigin,marker,sizeof(marker));
                 runtime.carriedMarker.fetch_add(1,std::memory_order_relaxed);
+            }
+            std::memcpy(origin,point,sizeof(point));
+            pair.carriedWeapon=held[0];
+            halo3_chest::target=halo3_chest::Target::Unknown;
+#if HALOMCCVR_RUST_IK
+            if(pair.carriedClearance) CheckCarriedClearance(unit,generation,origin);
+#endif
             return unit;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    return UINT32_MAX;
+        return RejectCarry(4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return RejectCarry(8); }
 }
 
 bool Capture(uint32_t unit,void* info,Candidate& out) {
@@ -501,7 +519,9 @@ __declspec(noinline) void Observe(uint16_t tag,const BoneMatrix* destination) {
 __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) {
     if(!BeginPairState())return false;
     const uint32_t generation = g_halo3RuntimeGeneration.load(std::memory_order_acquire);
-    if (HeadCameraGate() && Halo3HeadlessCameraReady(generation)) {
+    const bool ready=HeadCameraGate() && Halo3HeadlessCameraReady(generation);
+    if(!ready && g_config.halo3_pickup_first_person) RejectCarry(0);
+    if (ready) {
         const uint64_t corpse = g_halo3DeathBodyKey.load(std::memory_order_acquire);
         const bool followBody = g_config.halo3_death_camera == halo3_death_camera::kBody &&
             uint32_t(corpse >> 32) == generation && uint32_t(corpse) != UINT32_MAX;
@@ -573,8 +593,9 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
-                const bool independent=linked && g_config.halo3_decoupled_hmd &&
-                    IndependentEye(biped,centerCamera,scale,carriedOrigin);
+                if(linked && (g_config.halo3_decoupled_hmd || g_config.halo3_vr_legs))
+                    PrepareOnFoot(biped,centerCamera,scale,carriedOrigin,g_config.halo3_decoupled_hmd);
+                const bool independent=pair.independent;
                 if(linked && g_config.arm_ik && !g_config.floating_hands) {
                     const auto start=Sight_NowUs();
                     pair.linkRequested=true;
@@ -585,6 +606,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     if(!why && pair.legs.valid) RememberLocalFpOwners(unit);
                     if(!why) {
                         runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
+                        pair.linkedView=true;
                         if(independent) return true;
                         float delta[3]{};
                         h3_upper::Write3(delta,pair.alignment.eyeDelta);
@@ -935,6 +957,19 @@ void ReportHalo3Avatar() {
         carriedLog=clock;
         ReportLocalModels();
         ReportIndependentPose();
+        constexpr const char* views[]{"native","linked","decoupled","carry-marker","carry-stable","death"};
+        for(unsigned from=0;from<6;++from) for(unsigned to=0;to<6;++to) {
+            const auto changes=r.viewChanges[from][to].exchange(0);
+            if(changes) LOG("Halo 3 view transitions: %s -> %s count=%llu",views[from],views[to],changes);
+        }
+        constexpr const char* reasons[]{"gate","director","perspective/control","unit/seat","item",
+                                         "marker","stable eye","no eye","read fault"};
+        for(unsigned i=0;i<9;++i) {
+            const auto count=r.carryReject[i].exchange(0);
+            if(count) LOG("Halo 3 carry check: %s unavailable=%llu",reasons[i],count);
+        }
+        const auto occluded=r.carryOccluded.exchange(0);
+        if(occluded) LOG("Halo 3 carried eye clearance: protected pairs=%llu",occluded);
         const auto chestPairs=r.chestPairs.exchange(0,std::memory_order_relaxed);
         const auto chestDraws=r.chestDraws.exchange(0,std::memory_order_relaxed);
         const auto missing=r.missingChest.exchange(0,std::memory_order_relaxed);
@@ -960,10 +995,15 @@ void ReportHalo3Avatar() {
                 LOG("Halo 3 leg discovery: local/held FP=%llu/%llu unmatched=%llu last tag=%08X regions=%u world region 6=%llu",
                     r.fpLocal.exchange(0),r.fpHeld.exchange(0),r.fpRejected.exchange(0),r.lastFpModel.exchange(0),
                     r.lastFpRegions.exchange(0),r.worldLegs.exchange(0));
+                const bool gunBody=g_config.halo3_vr_legs && g_config.halo3_gun_body;
+                LOG("Halo 3 continuity: heading=%s anchor rejected/easing=%llu/%llu air retries/recovered=%llu/%llu",
+                    !g_config.halo3_vr_legs ? "stock" : gunBody ? "gun" : "headset",
+                    r.anchorRejected.exchange(0),r.anchorEasing.exchange(0),
+                    r.airRejected.exchange(0),r.airRecovered.exchange(0));
                 LOG("Halo 3 local rendering: upload leg matches=%llu selected leg meshes=%llu "
                     "leg speed=%d zone=%d shadow candidate rows/uploads=%llu/%llu",
-                    r.legMatches.exchange(0),r.legMeshes.exchange(0),g_config.halo3_leg_speed,
-                    g_config.halo3_decoupled_hmd ? g_config.halo3_decoupled_leg_deadzone_deg :
+                    r.legMatches.exchange(0),r.legMeshes.exchange(0),gunBody ? g_config.halo3_gun_leg_speed : g_config.halo3_leg_speed,
+                    gunBody ? g_config.halo3_gun_leg_deadzone_deg :
                         g_config.halo3_leg_deadzone_deg,r.shadowRows.exchange(0),r.shadowUploads.exchange(0));
                 LOG("Halo 3 body separation: mode=%u admitted A2/A3=%llu/%llu native A2/A3=%llu/%llu "
                     "preserved rows/uploads=%llu/%llu unclassified=%llu",
@@ -981,7 +1021,8 @@ void ReportHalo3Avatar() {
                     r.legRefused.exchange(0),r.rearPairs.exchange(0),r.visorYaw.load(),r.viewYaw.load(),
                     r.handYaw.load(),r.nativeYaw.load(),r.hipsYaw.load(),int(g_config.halo3_armor_calibration),
                     g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,
-                    r.armorYaw.load(),g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,r.armorShiftMm.load());
+                    r.armorYaw.load(),gunBody ? g_config.halo3_gun_armor_speed : g_config.halo3_armor_speed,
+                    gunBody ? g_config.halo3_gun_armor_deadzone_deg : g_config.halo3_armor_deadzone_deg,r.armorShiftMm.load());
                 LOG("Halo 3 linked fit: markers=%llu head forward/up=%d/%d mm eye shift=%d/%d mm "
                     "collar clearance=%d mm suppressed pairs=%llu shoulder peak=%u mm support calls=%llu armor only=%d front gap=%d mm front blocked=%llu adaptive=%d follow=%d smoothing=%d bob=%d trim=%d/%d cm upright=%d upright pairs=%llu "
                     "decoupled=%d look-down=%d cm ragdoll=%d cm",

@@ -815,6 +815,11 @@ struct Config
     bool halo3_onfoot_chest = false;
     bool halo3_upright_torso = false; // Local MP Spartan render pose only
     bool halo3_vr_legs = false;
+    bool halo3_gun_body = false;
+    int halo3_gun_leg_speed = 100;
+    int halo3_gun_leg_deadzone_deg = 0;
+    int halo3_gun_armor_speed = 75;
+    int halo3_gun_armor_deadzone_deg = 2;
     int halo3_leg_speed = 60;
     int halo3_leg_deadzone_deg = 25;
     int halo3_decoupled_leg_deadzone_deg = 25;

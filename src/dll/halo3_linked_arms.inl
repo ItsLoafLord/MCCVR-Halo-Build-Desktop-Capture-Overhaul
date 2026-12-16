@@ -86,7 +86,7 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
             haveRoot=true;
             // The bind inverse maps model axes into root space. Composing it
             // with the rendered root removes the skeleton's local bone axes.
-            if(g_config.halo3_decoupled_hmd && g_config.halo3_vr_legs && rig.root==0) {
+            if(g_config.halo3_vr_legs && rig.root==0) {
                 const auto* definition=Halo3LoadedTagDefinition(rig.tag);
                 const auto* nodes=definition ? Block(definition,0x34) : nullptr;
                 if(nodes && Read<int16_t>(nodes,4)==-1) {
@@ -169,18 +169,17 @@ static float LocalStanceDrop(const uint8_t* biped) noexcept {
 // verified on-foot standing height, never the director's chase distance.
 struct LocalHeight {
     uint32_t unit{},generation{};
-    uint64_t epoch{};
     float scale{},metres{};
 };
 static thread_local LocalHeight onFootHeight{};
 
 bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation,
-                           uint32_t item,const void* camera,float* output) noexcept {
+                           uint32_t item,const void* camera,float* output,bool measured) noexcept {
     if(!camera || !g_baseCamValid.load(std::memory_order_acquire)) return false;
     const float scale=g_worldScale.load(std::memory_order_relaxed);
     if(!(scale>=.01f && scale<=10.f)) return false;
     const auto raw=Read<h3_upper::V>(body,kHalo3ObjectPositionOffset);
-    const auto marker=h3_upper::Read3(output);
+    const auto marker=measured ? h3_upper::Read3(output) : h3_upper::V{};
     const auto eye=Read<h3_upper::V>(camera);
     const auto gaze=Read<h3_upper::V>(camera,0x0C);
     const auto up=Read<h3_upper::V>(camera,0x18);
@@ -199,13 +198,14 @@ bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation
     const float dt=units==scale ? history.Interval(unit,generation,item,pair.nonce,epoch,now) : 0.f;
     if(!dt) {
         const auto& h=onFootHeight;
-        const bool same=h.unit==unit && h.generation==generation && h.epoch==epoch && h.scale==scale;
+        // Standing height belongs to the local biped, not the recentered
+        // tracking space. Never carry a world position across the reset.
+        const bool same=h.unit==unit && h.generation==generation && h.scale==scale;
+        if(!same && !measured) return false;
         standing=same ? h.metres : (marker.z-raw.z+drop)/scale;
         if(!(standing>.5f && standing<3.5f)) return false;
         trim={};
     }
-    units=scale;
-    history={unit,generation,item,pair.nonce,epoch,now,{},{},{}};
     travel=h3_upper::mccvr_h3_travel(travel,raw,scale,dt);
     if(!travel.live) return false;
     trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
@@ -216,14 +216,59 @@ bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation
     if(!std::isfinite(point.x+point.y+point.z)) return false;
     // Mesh history follows locomotion only. Looking or leaning must not
     // drag the gun and hands through the eye.
+    units=scale;
+    history={unit,generation,item,pair.nonce,epoch,now,{},{},{}};
     h3_upper::Write3(pair.eyeOrigin,anchor);
     h3_upper::Write3(output,point);
     return true;
 }
 
+// Only consume the verified local MP skeleton from the preceding pair.
+// The carried pose filter spans 33 ms. Hold a clearance decision over
+// that window to keep the native animation from flickering through an eye.
+static void CheckCarriedClearance(uint32_t unit,uint32_t generation,const float* origin) noexcept {
+    const auto& rig=shoulderRig;
+    if(!rig.nonce || rig.nonce+1!=pair.nonce || rig.unit!=unit || rig.generation!=generation ||
+       !g_halo3InterpolatedNodes || g_halo3NodeBinding.load(std::memory_order_acquire)!=
+            static_cast<uint8_t>(Halo3NodeBindingState::Installed)) return;
+    __try {
+        const auto* def=Halo3LoadedTagDefinition(rig.tag);
+        if(!def || Read<uint32_t>(def,8)!=0x1708080Eu || Read<uint32_t>(def,0x30)!=51 ||
+           Read<uint32_t>(def,0x0C)!=8) return;
+        const auto* nodes=Block(def,0x34);
+        if(!nodes) return;
+        for(unsigned i=0;i<51;++i)
+            if(Read<int16_t>(nodes,i*0x60+4)!=halo3_avatar::ChiefParents[i]) return;
+        Halo3Matrix4x3* bank=nullptr;
+        int count=0;
+        if(!g_halo3InterpolatedNodes(int32_t(unit),&bank,&count) || !bank || count!=51) return;
+        const float scale=g_worldScale.load(std::memory_order_relaxed);
+        if(!(scale>=.01f && scale<=10.f)) return;
+        const auto eye=h3_upper::SuitPose::Sub(h3_upper::Read3(origin),h3_upper::Read3(pair.carriedOffset));
+        h3_upper::V chain[2][3]{};
+        for(unsigned side=0;side<2;++side) for(unsigned j=0;j<3;++j) {
+            const auto& node=bank[j==0 ? 14+2*side : j==1 ? 17+side : 19+side];
+            if(!Halo3MatrixValid(node)) return;
+            chain[side][j]=h3_upper::Read3(node.position);
+        }
+        static thread_local uint64_t last{},armUntil{},chestUntil{};
+        static thread_local uint32_t owner{},item{},gen{};
+        if(last+1!=pair.nonce || owner!=unit || gen!=generation || item!=pair.carriedWeapon)
+            armUntil=chestUntil=0;
+        last=pair.nonce;owner=unit;gen=generation;item=pair.carriedWeapon;
+        for(const auto& arm:chain)
+            if(h3_upper::NearEye(eye,arm[0],arm[1],.18f*scale) ||
+               h3_upper::NearEye(eye,arm[1],arm[2],.15f*scale)) armUntil=pair.timeUs+50000;
+        if(h3_upper::NearEye(eye,chain[0][0],chain[1][0],.20f*scale)) chestUntil=pair.timeUs+50000;
+        pair.clipArms=pair.timeUs<armUntil;
+        pair.clipChest=pair.timeUs<chestUntil;
+        if(pair.clipArms || pair.clipChest) runtime.carryOccluded.fetch_add(1,std::memory_order_relaxed);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { runtime.carryReject[8].fetch_add(1,std::memory_order_relaxed); }
+}
+
 // Use a separate clock from arm IK. The headset and calibration stay live
 // through a missing model, invalid wrist or failed chest fit.
-bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* output) noexcept {
+bool PrepareOnFoot(const uint8_t* biped,const void* camera,float scale,float* output,bool decoupled) noexcept {
     if(!camera || !output || !(scale>=.01f && scale<=10.f)) return false;
     const auto eye=Read<h3_upper::V>(camera);
     const auto gaze=Read<h3_upper::V>(camera,0x0C);
@@ -237,31 +282,38 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
     const auto epoch=g_fpStereoSolveScope.anatomicalTracking.referenceEpoch;
     const int64_t now=int64_t(Sight_NowUs())*1000;
     const float dt=units==scale ?
-        history.Interval(pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now) : 0.f;
+        history.Interval(pair.seatUnit,pair.seatGeneration,unsigned(decoupled),pair.nonce,epoch,now) : 0.f;
     if(!dt) trim={};
     units=scale;
-    history={pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now,{},{},{}};
+    history={pair.seatUnit,pair.seatGeneration,unsigned(decoupled),pair.nonce,epoch,now,{},{},{}};
     PrepareDrawBank(biped,scale);
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
     static thread_local h3_upper::Travel travel{};
     const bool ready=pair.floorReady && g_baseCamValid.load(std::memory_order_acquire);
     travel=ready ? h3_upper::mccvr_h3_travel(travel,pair.simulation,scale,dt) : h3_upper::Travel{};
-    // The bank still supplies the native orientation for undoing animation.
-    // Never use its pelvis position as the motion source for a decoupled eye.
+    // InterpolateOrigin already subtracts the raw pelvis offset. Keep its
+    // native XY timing and axes. Filter only floor height for elevation.
     auto& motion=pair.motion;
-    motion.valid=travel.live!=0;
-    if(motion.valid) motion.point=travel.position;
+    const bool native=motion.valid && ready;
+    if(!native) motion=h3_upper::DrawOrigin{pair.simulation};
+    motion.valid=native;
+    if(travel.live) motion.point.z=travel.position.z;
     trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
               g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
-    trim.correction=anchor.Step(motion,base,scale,dt);
+    if(decoupled) {
+        trim.correction=anchor.Step(motion,base,scale,dt);
+        if(!native || anchor.missing>0.f) runtime.anchorRejected.fetch_add(1,std::memory_order_relaxed);
+        if(anchor.recovering && native && !anchor.missing)
+            runtime.anchorEasing.fetch_add(1,std::memory_order_relaxed);
+    } else trim.correction={};
     static thread_local h3_upper::Elevation elevation{};
     const float drop=travel.live ? LocalStanceDrop(biped) : -1.f;
     elevation=travel.live ? h3_upper::mccvr_h3_elevation(elevation,travel.raw.z,
         travel.position.z,base.z,drop,scale,dt) : h3_upper::Elevation{};
     pair.elevation=elevation;
     if(elevation.stance && drop>=0.f)
-        onFootHeight={pair.seatUnit,pair.seatGeneration,epoch,scale,elevation.standing};
-    trim.correction.z=elevation.correction;
+        onFootHeight={pair.seatUnit,pair.seatGeneration,scale,elevation.standing};
+    if(decoupled) trim.correction.z=elevation.correction;
     pair.sample.phase=elevation.phase;
     pair.sample.stance=elevation.stance && drop>=0.f;
     pair.sample.floorZ=travel.raw.z;
@@ -272,23 +324,26 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
     const auto point=h3_upper::EyePoint(eye,trim.correction,trim.offset);
     if(!std::isfinite(point.x+point.y+point.z)) return false;
     pair.view=trim;
-    pair.independent=true;
+    pair.prepared=true;
+    pair.independent=decoupled;
+    pair.sample.decoupled=decoupled;
+    pair.sample.gunBody=g_config.halo3_vr_legs && g_config.halo3_gun_body;
     pair.sample.nonce=pair.nonce;
     pair.sample.unit=pair.seatUnit;
     pair.sample.generation=pair.seatGeneration;
     pair.sample.scale=scale;
     pair.sample.epoch=epoch;
-    pair.sample.eye=point;
+    pair.sample.eye=decoupled ? point : eye;
     pair.poseClock=[]() -> uint64_t {return Sight_NowUs();};
     pair.sample.viewUs=pair.poseClock();
     pair.sample.dt=dt;
     pair.sample.tracked=eye;
     pair.sample.base=base;
     pair.sample.origin=motion.point;
-    pair.sample.trim=trim.offset;
+    pair.sample.trim=decoupled ? trim.offset : h3_upper::V{};
     pair.sample.anchor=trim.correction;
     pair.sample.drawn=motion.valid;
-    h3_upper::Write3(output,point);
+    if(decoupled) h3_upper::Write3(output,point);
     return true;
 }
 
@@ -315,7 +370,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return 4;
-        if(pair.independent) {
+        if(pair.prepared) {
             if(!pair.bankReady) return 5;
             motion=pair.motion;
             input=pair.bank;
@@ -352,15 +407,26 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     const auto fitted=fit.Step(base,h3_upper::Read3(marker),measured,pose.forward,scale,input.dt,
         {g_config.halo3_follow_head && !decoupled,g_config.halo3_head_smoothing,g_config.halo3_head_bob});
     static thread_local h3_upper::ViewTrim followTrim{};
-    auto& viewTrim=pair.independent ? pair.view : followTrim;
+    auto& viewTrim=pair.prepared ? pair.view : followTrim;
     const auto relative=h3_upper::SuitPose::Sub(origin,base);
-    const bool anchorValid=baseValid && std::isfinite(relative.z) && std::hypot(relative.x,relative.y)<.40f*scale;
-    const auto delta=pair.independent ? viewTrim.correction :
+    // Validate the local body separately from the tighter eye correction.
+    // A momentary 40 cm camera mismatch must not remove the leg transform.
+    const bool anchorValid=baseValid && std::isfinite(relative.z) &&
+        std::hypot(relative.x,relative.y)<.8f*scale;
+    auto delta=pair.independent ? viewTrim.correction :
         viewTrim.Base(fitted,false,input.dt,{},scale);
+    if(pair.prepared && !pair.independent) {
+        // Bound jumps in the original camera fit too. Its target remains
+        // the native fit, never the independent player origin.
+        static thread_local h3_upper::EyeAnchor coupledFit{};
+        const auto smooth=coupledFit.Step({delta,1,0,true},{},scale,pair.sample.dt);
+        delta.x=smooth.x;delta.y=smooth.y;
+        if(coupledFit.recovering) runtime.anchorEasing.fetch_add(1,std::memory_order_relaxed);
+    }
     if(lower || decoupled)
         (motion.valid && anchorValid ? runtime.drawOrigins : runtime.originFallbacks)
             .fetch_add(1,std::memory_order_relaxed);
-    const auto trim=pair.independent ? viewTrim.offset :
+    const auto trim=pair.prepared ? pair.view.offset :
         viewTrim.Step(gaze,cameraUp,scale,input.dt,g_config.halo3_head_forward_cm,
                                   g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     float radius=.035f;
@@ -373,8 +439,10 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     // Only the local render palette and arm anchors consume suit heading.
     const auto nativeHeading=pose.forward;
     static thread_local h3_upper::SuitHeading suitHeading{};
-    static thread_local bool wasUpright=false,wasLower=false,wasIndependent=false;
-    const bool continuous=input.dt>0.f && upright==wasUpright && lower==wasLower && wasIndependent==decoupled;
+    const bool gun=lower && g_config.halo3_gun_body;
+    static thread_local bool wasUpright=false,wasLower=false,wasIndependent=false,wasGun=false;
+    const bool continuous=input.dt>0.f && upright==wasUpright && lower==wasLower && wasIndependent==decoupled && wasGun==gun;
+    wasGun=gun;
     wasIndependent=decoupled;
     if(!continuous) {
         suitHeading={};
@@ -393,7 +461,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     }
     pair.sample.pitch=hand.z;
     pair.sample.hand=hand;
-    if(!lower || pair.independent) hand={};
+    // The hand sample is diagnostic only. Camera selection never steers the suit.
     static thread_local h3_upper::V lastOrigin{},velocity{};
     static thread_local bool hadDrawOrigin=false;
     const bool drawn=motion.valid && anchorValid;
@@ -413,15 +481,16 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     // Keep the last hip heading on takeoff. Head rotation still advances
     // through the normal dead zone. Ease movement bias back on landing.
     auto bias=velocity;
-    if(pair.independent) {
+    if(pair.prepared) {
         const float grounded=1.f-pair.elevation.weight;
         bias.x*=grounded;
         bias.y*=grounded;
     }
-    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,hand,legForward,lower,decoupled,
-        g_config.halo3_armor_speed,g_config.halo3_armor_deadzone_deg,
-        bias,g_config.halo3_leg_speed,decoupled ? g_config.halo3_decoupled_leg_deadzone_deg :
-                                                   g_config.halo3_leg_deadzone_deg);
+    const auto facing=suitHeading.Step(gaze,viewTrim.heading,input.dt,{},legForward,lower,true,
+        gun ? g_config.halo3_gun_armor_speed : g_config.halo3_armor_speed,
+        gun ? g_config.halo3_gun_armor_deadzone_deg : g_config.halo3_armor_deadzone_deg,
+        bias,gun ? g_config.halo3_gun_leg_speed : g_config.halo3_leg_speed,
+        gun ? g_config.halo3_gun_leg_deadzone_deg : g_config.halo3_leg_deadzone_deg,gun);
     pair.sample.hips=suitHeading.hips;
     if(upright && pair.suit.Build(pose,input,delta,facing,haveRoot ? &root : nullptr)) {
         runtime.suitPairs.fetch_add(1,std::memory_order_relaxed);
@@ -430,7 +499,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             pair.legs.cosine=suitHeading.cosine;
             pair.legs.sine=suitHeading.sine;
             pair.legs.valid=1;
-            if(pair.independent && pair.bindReady && haveRoot && drawn) {
+            if(pair.prepared && pair.bindReady && haveRoot && (drawn || pair.floorReady)) {
                 pair.pelvis=h3_upper::mccvr_h3_pelvis(root,pair.rootForward,pair.rootLeft,
                                                     origin,suitHeading.hips,scale);
                 // Carry the takeoff height in the same tick frame as the
@@ -467,7 +536,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     static thread_local bool blocked=false;
     const h3_upper::Armor armor{g_config.halo3_armor_forward_cm,g_config.halo3_armor_up_cm,
         g_config.halo3_armor_tilt_deg,g_config.halo3_armor_down_cm,uint32_t(g_config.halo3_armor_calibration)};
-    const float stanceDrop=pair.independent ? pair.sample.dropZ : LocalStanceDrop(biped);
+    const float stanceDrop=pair.prepared ? pair.sample.dropZ : LocalStanceDrop(biped);
     pair.alignment=h3_upper::FitTorso(pose,input.eye,delta,scale,radius,viewZ,continuous && blocked,
                                       g_config.halo3_adaptive_chest,pair.suit.active!=0,trim,armor,stanceDrop);
     if(!pair.alignment.active) {pair.legs={};pair.pelvis={};pair.sample.pelvis=false;return 6;}
@@ -486,6 +555,11 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         }
     }
     const auto applied=pair.alignment.eyeDelta;
+    if(pair.prepared && !pair.independent) {
+        pair.sample.eye=h3_upper::EyePoint(input.eye,delta,trim);
+        pair.sample.anchor=delta;
+        pair.sample.trim=trim;
+    }
     const auto flat=viewTrim.heading;
     runtime.eyeForwardMm.store(int((applied.x*flat.x+applied.y*flat.y)*1000.f/scale),std::memory_order_relaxed);
     runtime.eyeUpMm.store(int(applied.z*1000.f/scale),std::memory_order_relaxed);

@@ -365,7 +365,7 @@ int main() {
     }
     {
         SeatReset();
-        pair.independent=pair.fpOnly=true;
+        pair.fpOnly=true; // Submitted root learning also works with coupled view.
         pair.upperScale=1;
         pair.elevation.live=1;
         pair.sample.dt=.014f;
@@ -450,6 +450,14 @@ int main() {
         ++pair.nonce;pair.checkedAir=false;pair.sample.twoHand=true;
         plan.BeginFlight(u);
         Check(!pair.sample.airPlan,"grip changes cannot re-enable joints mid-flight");
+        m[0][3]=.12f;
+        LearnLegLayout(m.data(),7,u);
+        ++pair.nonce;pair.checkedAir=false;
+        plan.BeginFlight(u);
+        Check(pair.sample.airPlan,"verified bank recovers without landing or another grip change");
+        const auto& recovered=LearnLegLayout(m.data(),7,u);
+        out=m;
+        Check(RebaseAirJoints(recovered,m,out,7)==0x7f,"recovered chain is applied in flight");
         ++pair.sample.epoch;++pair.nonce;
         const auto& fresh=LearnLegLayout(m.data(),7,u);
         Check(!RebaseAirJoints(fresh,m,out,7),"no stale limb indices after recenter");
@@ -606,6 +614,20 @@ int main() {
               "carried camera clears shoulder plates and retains arms, chest and legs");
     RestoreRegions();
     Check(body==spartanRow,"carried clearance restores the source row");
+    pair.clipArms=pair.clipChest=true;
+    regionScope={};regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    for(unsigned i=0;i<8;++i)
+        Check(Get<int16_t>(body.data(),0xE + 2*i)==(i==6 ? 6 : -1),
+              "eye intersection hides local upper body while retaining legs");
+    RestoreRegions();
+    Check(body==spartanRow,"clearance mask restores the carried row");
+    halo3_chest::target=halo3_chest::Target::ShadowCandidate;
+    regionScope={};regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    Check(body==spartanRow,"native shadow includes the complete carried body");
+    halo3_chest::target=halo3_chest::Target::Idle;
+    pair.clipArms=pair.clipChest=false;
     pair.carriedWeapon=UINT32_MAX;pair.carriedClearance=false;
     pair.chestOnly=pair.headCamera=true;
     regionScope={};regionScope.info=body.data();

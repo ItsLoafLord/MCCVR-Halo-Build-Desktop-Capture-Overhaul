@@ -38,19 +38,46 @@ inline DrawOrigin InterpolateOrigin(V origin,V raw,V drawn,V rawAxis,V drawnAxis
 struct EyeAnchor {
     V correction{};
     float missing{};
+    bool recovering{};
     V Step(DrawOrigin drawn,V base,float scale,float dt) noexcept {
-        if(!(dt>0.f && dt<=.075f)) *this={};
+        const bool continuous=dt>0.f && dt<=.075f;
+        if(!continuous) { *this={}; dt=0.f; }
         const float x=drawn.point.x-base.x,y=drawn.point.y-base.y;
         if(drawn.valid && scale>=.01f && scale<=10.f && std::hypot(x,y)<.4f*scale) {
-            correction={x,y,0};
+            const float dx=x-correction.x,dy=y-correction.y;
+            const float distance=std::hypot(dx,dy);
+            // Apply normal native motion exactly. Limit only discontinuities
+            // in the correction itself, never travel, trim or headset lean.
+            recovering=continuous && (recovering || missing>0.f || distance>.12f*scale);
+            const float limit=1.8f*scale*dt;
+            if(recovering && distance>limit) {
+                correction.x+=dx*(limit/distance);
+                correction.y+=dy*(limit/distance);
+            } else {
+                correction={x,y,0};
+                recovering=false;
+            }
             missing=0;
-        } else if((missing+=dt)>.075f) {
-            const float gain=.045f/(.045f+dt);
-            correction={correction.x*gain,correction.y*gain,0};
+        } else {
+            missing+=dt;
+            recovering=true;
+            if(missing>.075f) {
+                const float gain=.045f/(.045f+dt);
+                correction={correction.x*gain,correction.y*gain,0};
+            }
         }
         return correction;
     }
 };
+// Test the complete segment between two animated joints against the
+// center-eye clearance radius. The radius includes stereo separation.
+inline bool NearEye(V eye,V a,V b,float radius) noexcept {
+    const V ab{b.x-a.x,b.y-a.y,b.z-a.z},ae{eye.x-a.x,eye.y-a.y,eye.z-a.z};
+    const float d=ab.x*ab.x+ab.y*ab.y+ab.z*ab.z;
+    const float t=d>0.f ? std::clamp((ab.x*ae.x+ab.y*ae.y+ab.z*ae.z)/d,0.f,1.f) : 0.f;
+    const float x=ae.x-t*ab.x,y=ae.y-t*ab.y,z=ae.z-t*ab.z;
+    return x*x+y*y+z*z<radius*radius;
+}
 inline V EyePoint(V tracked,V delta,V trim) noexcept {
     return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+delta.z+trim.z};
 }
@@ -132,7 +159,7 @@ struct SuitHeading {
     uint32_t valid{};
     V armor{},goal{};
     V Step(V gaze,V visor,float dt,V hand={},V native={},bool legs=false,bool independent=false,
-           int speed=75,int deadzone=2,V velocity={},int legSpeed=60,int legZone=25) noexcept;
+           int speed=75,int deadzone=2,V velocity={},int legSpeed=60,int legZone=25,bool gun=false) noexcept;
 };
 struct Armor {int32_t forward{},height{},tilt{},down{}; uint32_t enabled{};};
 static_assert(sizeof(HeadFollow)==40 && sizeof(ViewTrim)==52 && sizeof(SuitHeading)==68 && sizeof(Armor)==20);
@@ -197,7 +224,7 @@ static_assert(sizeof(SuitPose)==76 && sizeof(Alignment)==88);
 extern "C" HeadFollow mccvr_h3_follow(HeadFollow,V,V,uint32_t,V,float,float,uint32_t,int,int) noexcept;
 extern "C" ViewTrim mccvr_h3_view(ViewTrim,V,V,float,float,int,int,int) noexcept;
 extern "C" ViewTrim mccvr_h3_anchor(ViewTrim,V,uint32_t,float,V,float) noexcept;
-extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int,V,int,int) noexcept;
+extern "C" SuitHeading mccvr_h3_facing(SuitHeading,V,V,V,V,float,uint32_t,uint32_t,int,int,V,int,int,uint32_t) noexcept;
 extern "C" SuitPose mccvr_h3_pelvis(V,V,V,V,V,float) noexcept;
 extern "C" SuitPose mccvr_h3_suit(V,V,V,V,V,float) noexcept;
 extern "C" Alignment mccvr_h3_fit(V,V,V,V,float,float,float,uint32_t,uint32_t,uint32_t,V,Armor,float) noexcept;
@@ -213,8 +240,8 @@ inline V ViewTrim::Step(V gaze,V up,float scale,float dt,int forward,int height,
     *this=mccvr_h3_view(*this,gaze,up,scale,dt,forward,height,down);
     return offset;
 }
-inline V SuitHeading::Step(V gaze,V visor,float dt,V hand,V native,bool legs,bool independent,int speed,int deadzone,V velocity,int legSpeed,int legZone) noexcept {
-    *this=mccvr_h3_facing(*this,gaze,visor,hand,native,dt,legs,independent,speed,deadzone,velocity,legSpeed,legZone);
+inline V SuitHeading::Step(V gaze,V visor,float dt,V hand,V native,bool legs,bool independent,int speed,int deadzone,V velocity,int legSpeed,int legZone,bool gun) noexcept {
+    *this=mccvr_h3_facing(*this,gaze,visor,hand,native,dt,legs,independent,speed,deadzone,velocity,legSpeed,legZone,gun);
     return last;
 }
 inline bool SuitPose::Build(Body& b,const BodyInput& i,V delta,V facing,const V* root) noexcept {

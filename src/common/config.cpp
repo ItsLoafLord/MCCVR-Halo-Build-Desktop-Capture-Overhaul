@@ -1140,6 +1140,7 @@ void ConfigLoad(const wchar_t* path)
         ConfigSave();
         return;
     }
+    bool hasBodySource=false, hasGunSpeed=false, hasGunZone=false;
     float legacyViewerBlur = 0.f;
     bool loadedHaloSwitch = false, loadedHaloStrength = false;
     bool captureMarksLoaded = false;
@@ -1586,6 +1587,29 @@ void ConfigLoad(const wchar_t* path)
         }
         if (!strcmp(key, "halo3_vr_legs")) {
             ParseBoolSetting(key, val, g_config.halo3_vr_legs);
+            continue;
+        }
+        if (!strcmp(key, "halo3_gun_body")) {
+            hasBodySource=true;
+            ParseBoolSetting(key, val, g_config.halo3_gun_body);
+            continue;
+        }
+        if (!strcmp(key, "halo3_gun_leg_speed")) {
+            g_config.halo3_gun_leg_speed = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
+        if (!strcmp(key, "halo3_gun_leg_deadzone_deg")) {
+            g_config.halo3_gun_leg_deadzone_deg = std::clamp(atoi(val), 0, 60);
+            continue;
+        }
+        if (!strcmp(key, "halo3_gun_armor_speed")) {
+            hasGunSpeed=true;
+            g_config.halo3_gun_armor_speed = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
+        if (!strcmp(key, "halo3_gun_armor_deadzone_deg")) {
+            hasGunZone=true;
+            g_config.halo3_gun_armor_deadzone_deg = std::clamp(atoi(val), 0, 20);
             continue;
         }
         if (!strcmp(key, "halo3_leg_speed")) {
@@ -2763,6 +2787,12 @@ void ConfigLoad(const wchar_t* path)
             LOG("config: unknown key '%s' ignored", key);
     }
     fclose(f);
+    // Import the active pre-96 headset zone once. Changing the camera no
+    // longer changes either body's tuning. Preserve the old key for rollback.
+    if (!hasBodySource && g_config.halo3_decoupled_hmd)
+        g_config.halo3_leg_deadzone_deg=g_config.halo3_decoupled_leg_deadzone_deg;
+    if (!hasGunSpeed) g_config.halo3_gun_armor_speed=g_config.halo3_armor_speed;
+    if (!hasGunZone) g_config.halo3_gun_armor_deadzone_deg=g_config.halo3_armor_deadzone_deg;
     if (legacyViewerBlur>0.f) {
         if (!loadedHaloSwitch) g_config.desktop_mirror_halo_blur=true;
         if (!loadedHaloStrength) g_config.desktop_mirror_halo_blur_strength=legacyViewerBlur;
@@ -3736,6 +3766,11 @@ void ConfigSave()
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
     fprintf(f, "halo3_upright_torso = %d\n", int(g_config.halo3_upright_torso));
     fprintf(f, "halo3_vr_legs = %d\n", int(g_config.halo3_vr_legs));
+    fprintf(f, "halo3_gun_body = %d\n", int(g_config.halo3_gun_body));
+    fprintf(f, "halo3_gun_leg_speed = %d\n", int(g_config.halo3_gun_leg_speed));
+    fprintf(f, "halo3_gun_leg_deadzone_deg = %d\n", int(g_config.halo3_gun_leg_deadzone_deg));
+    fprintf(f, "halo3_gun_armor_speed = %d\n", int(g_config.halo3_gun_armor_speed));
+    fprintf(f, "halo3_gun_armor_deadzone_deg = %d\n", int(g_config.halo3_gun_armor_deadzone_deg));
     fprintf(f, "halo3_leg_speed = %d\n", int(g_config.halo3_leg_speed));
     fprintf(f, "halo3_decoupled_leg_deadzone_deg = %d\n", int(g_config.halo3_decoupled_leg_deadzone_deg));
     fprintf(f, "halo3_leg_deadzone_deg = %d\n", int(g_config.halo3_leg_deadzone_deg));

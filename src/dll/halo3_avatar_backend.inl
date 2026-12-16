@@ -46,6 +46,9 @@ struct Runtime {
     std::atomic<int> frontMm{0};
     std::atomic<uint64_t> frontHidden{0},suitPairs{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
+    std::atomic<uint64_t> anchorRejected{0},anchorEasing{0},airRecovered{0},airRejected{0};
+    std::atomic<uint64_t> carryReject[9]{},carryOccluded{0};
+    std::atomic<uint64_t> viewChanges[6][6]{};
     std::atomic<uint64_t> carriedStable{0},carriedMarker{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
@@ -111,7 +114,7 @@ struct JointProbe {
 struct PoseSample {
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
-    bool submittedRoot{},learnedRoot{},twoHand{},airPlan{};
+    bool submittedRoot{},learnedRoot{},twoHand{},airPlan{},gunBody{},decoupled{};
     h3_upper::V raw{};
     unsigned rebased[2]{};
     h3_upper::V tracked{},trim{},origin{},base{};
@@ -184,7 +187,7 @@ struct Pair {
     h3_upper::BodyInput bank{};
     h3_upper::V root{},rootForward{},rootLeft{};
     halo3_avatar::Matrix rootSkin{};
-    bool independent=false,bankReady=false,rootReady=false,bindReady=false;
+    bool prepared=false,independent=false,bankReady=false,rootReady=false,bindReady=false;
     bool (*isLegMesh)(uint32_t,unsigned,bool)=nullptr;
     uint32_t fpOwners[2]{UINT32_MAX,UINT32_MAX};
     uint32_t legTag=UINT32_MAX;
@@ -198,6 +201,7 @@ struct Pair {
     h3_upper::V previousBend[2]{};
     bool chestModelValid=false;
     bool chestOnly=false, hideCarriedChest=false, carriedClearance=false;
+    bool clipArms=false,clipChest=false,stableCarry=false,linkedView=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
     // A CAMERA'S "hideRegions" (halo3_vehicle_parts.inl): the seat's vehicle, its render model's tag index and region
@@ -243,7 +247,16 @@ bool BeginPairState() noexcept {
 }
 void EndPairState() noexcept {
     if(pair.nestedDepth){--pair.nestedDepth;return;}
-    if(pair.leased && pair.sample.nonce) PublishPose(pair.sample);
+    if(pair.leased) {
+        // Final selected view, once per pair, including all early returns.
+        static thread_local unsigned lastView{};
+        const unsigned view=pair.carriedWeapon!=UINT32_MAX ? (pair.stableCarry ? 4u : 3u) :
+            pair.independent ? 2u : pair.linkedView ? 1u :
+            pair.headCamera && !pair.chestOnly ? 5u : 0u;
+        if(view!=lastView) runtime.viewChanges[lastView][view].fetch_add(1,std::memory_order_relaxed);
+        lastView=view;
+        if(pair.sample.nonce) PublishPose(pair.sample);
+    }
     lastVisibility=pair.visibility;
     halo3_chest::target=halo3_chest::Target::Idle;
     const bool leased=pair.leased;pair={};uploadScope={};if(leased)runtime.callbacks.fetch_sub(1,std::memory_order_acq_rel);
@@ -412,7 +425,7 @@ void SelectCarriedMesh(void* mesh) noexcept {
             uint16_t index{};std::memcpy(&index,m+0x1C,2);
             TraceLocalModel(row,nullptr,3,index);
         }
-        if(pair.chestOnly && local && halo3_chest::NativePass()) {
+        if((pair.carriedWeapon!=UINT32_MAX || (pair.chestOnly && local)) && halo3_chest::NativePass()) {
             runtime.shadowUploads.fetch_add(1,std::memory_order_relaxed);
             return;
         }
@@ -577,7 +590,7 @@ struct LegRootSlot {
 };
 inline void ResolveSubmittedRoot(const halo3_avatar::GpuMatrix* matrices,unsigned count,
                                  const UploadScope& u,LegRootSlot& slot) noexcept {
-    if(pair.rootChosen || !pair.independent || !pair.pelvis.active ||
+    if(pair.rootChosen || !pair.pelvis.active ||
        !(pair.sample.available&1) || !pair.sample.nonce || !count ||
        u.object!=pair.seatUnit || !pair.fpOnly || !pair.elevation.live) return;
     pair.rootChosen=true;
@@ -663,12 +676,13 @@ inline unsigned VerifiedJoints(const LegLayout& l) noexcept {
 
 // A compact mesh may contain only a shin or foot. Decide on the union
 // across the preceding pair before writing the first mesh of either eye.
-// A missing chain at takeoff keeps the rigid pelvis for the whole flight.
+// Retry after two consecutive complete observations. A single bad
+// takeoff frame must not disable the remaining flight.
 struct AirPlan {
     uint64_t nonce{},epoch{};
     uint32_t generation{},unit{},model{};
     float scale{};
-    bool enabled{};
+    bool enabled{},pending{};
     void BeginFlight(const UploadScope& u) noexcept {
         if(pair.checkedAir) return;
         pair.checkedAir=true;
@@ -686,7 +700,11 @@ struct AirPlan {
                    coverage==allLegJoints && pair.bankPelvis.active;
         for(const auto& probe:pair.probes)
             ready=ready && Halo4FloatingTransformValid(probe.skin);
-        enabled=ready && (!continuing || enabled);
+        const bool resume=continuing && !enabled && pending && ready;
+        enabled=ready && (!continuing || enabled || resume);
+        pending=ready && !enabled;
+        if(resume) runtime.airRecovered.fetch_add(1,std::memory_order_relaxed);
+        if(!enabled) runtime.airRejected.fetch_add(1,std::memory_order_relaxed);
         nonce=pair.nonce;epoch=pair.sample.epoch;generation=pair.seatGeneration;
         unit=u.object;model=u.model;scale=pair.upperScale;
         pair.sample.airPlan=enabled;
@@ -811,14 +829,17 @@ void RotateLegUpload() noexcept {
         const unsigned count=unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix));
         LegLayout* layout=nullptr;
         unsigned rebased=0;
-        if(pair.independent && pair.fpOnly && u.object==pair.seatUnit && pair.pelvis.active &&
+        if(pair.fpOnly && u.object==pair.seatUnit && pair.pelvis.active &&
            pair.legRegions==3 && pair.legMask==3 && pair.sample.nonce && pair.sample.available) {
             airPlan.BeginFlight(u);
             layout=&LearnLegLayout(original.data(),count,u);
             rebased=RebaseAirJoints(*layout,original,corrected,count);
             // A layout or validation failure retires the plan for later
             // pairs. Do not switch modes between eyes of the current pair.
-            if(pair.sample.airPlan && rebased!=VerifiedJoints(*layout)) airPlan.enabled=false;
+            if(pair.sample.airPlan && rebased!=VerifiedJoints(*layout)) {
+                airPlan.enabled=airPlan.pending=false;
+                runtime.airRejected.fetch_add(1,std::memory_order_relaxed);
+            }
         }
         writing=true;
         std::memcpy(u.mapped,corrected.data(),u.bytes);
@@ -1129,7 +1150,8 @@ uint64_t __fastcall ExcludeHook(int32_t user,uint32_t object) {
                     runtime.chestRejectedCaller.store(caller,std::memory_order_relaxed);
             }
             if(result && (exact || direct) &&
-               !(chest && (halo3_chest::NativePass() || pair.bodyMode==halo3_chest::BodyMode::Native))) {
+               !(chest && (halo3_chest::NativePass() || pair.bodyMode==halo3_chest::BodyMode::Native)) &&
+               !(pair.carriedWeapon!=UINT32_MAX && halo3_chest::NativePass())) {
                 if(chest && pair.describe && LocalHeadEye())
                     pair.overrideEye=g_stereoEye.load(std::memory_order_relaxed);
                 result=0;
@@ -1190,7 +1212,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         std::memcpy(&object,bytes+0x48,4);std::memcpy(&flags,bytes+0x58,4);
         if(object!=pair.seatUnit && !(pair.chestOnly && (flags&0x10) && LocalLegOwner(object,true)))return;
         if(pair.chestOnly) TraceLocalModel(bytes,tag,regionScope.path);
-        if(pair.chestOnly && halo3_chest::NativePass()) {
+        if((pair.chestOnly || pair.carriedWeapon!=UINT32_MAX) && halo3_chest::NativePass()) {
             runtime.shadowRows.fetch_add(1,std::memory_order_relaxed);
             return;
         }
@@ -1244,11 +1266,20 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         else {
             uint16_t hidden=known->head, retained=0;
             // Only the identified MP Spartan has separate pauldron rows.
-            // Keep the native arm mesh and the user's carried chest choice.
+            // Suppress only intersecting upper regions for both eyes. The
+            // staged change is undone at the end of this local submit.
             if(pair.carriedClearance && pair.carriedWeapon!=UINT32_MAX && !pair.chestOnly &&
                checksum==0x1708080Eu && regions==8 && !halo3_chest::NativePass()) {
                 hidden|=uint16_t((1u<<5)|(1u<<7));
-                if(pair.hideCarriedChest) hidden|=0x0E;
+                if(pair.clipArms) hidden|=1u;
+                if(pair.hideCarriedChest || pair.clipChest) hidden|=0x0E;
+#if HALOMCCVR_RUST_IK
+                if(shoulderRig.nonce!=pair.nonce) {
+                    uint32_t liveTag{};
+                    std::memcpy(&liveTag,bytes+4,sizeof(liveTag));
+                    RememberShoulderRig(tag,liveTag);
+                }
+#endif
             }
             if (pair.chestOnly || pair.hideCarriedChest) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
@@ -1465,7 +1496,7 @@ void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
             if(pair.chestOnly && !u.legs) runtime.lastCommitCaller.store(caller,std::memory_order_relaxed);
             if(baseRegister==12 && u.nonce==pair.nonce && (caller==runtime.base+0x2B5538 || direct)) {
                 if(u.object!=UINT32_MAX && CarriedUpload()) {
-                    if(pair.chestOnly && halo3_chest::NativePass())
+                    if(halo3_chest::NativePass())
                         runtime.shadowUploads.fetch_add(1,std::memory_order_relaxed);
                     else if(u.legs) RotateLegUpload();
                     else if(pair.chestOnly) {

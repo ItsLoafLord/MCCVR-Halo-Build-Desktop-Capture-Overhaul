@@ -3585,31 +3585,39 @@ namespace
             if (g_config.halo3_linked_arms) {
                 ImGui::TextWrapped("Local multiplayer Spartan pose. Turn off linking to use the original chest controls.");
                 changed |= ImGui::Checkbox("VR body orientation (experimental)", &g_config.halo3_vr_legs);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Turn the legs with your headset. Reaching behind you releases torso twist until your hand returns.");
-                if (g_config.halo3_vr_legs)
-                    ImGui::TextDisabled("Includes upright torso. Decoupled HMD also removes hand twist.");
-                else {
+                const bool gun=g_config.halo3_vr_legs && g_config.halo3_gun_body;
+                if (g_config.halo3_vr_legs) {
+                    if (ImGui::RadioButton("Gun (native heading)", gun)) {
+                        g_config.halo3_gun_body=true;
+                        changed=true;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::RadioButton("Headset", !gun)) {
+                        g_config.halo3_gun_body=false;
+                        changed=true;
+                    }
+                    ImGui::TextWrapped("Legs and chest share a direction. Each mode saves its own turning settings. Camera choice is independent.");
+                    auto& speed=gun ? g_config.halo3_gun_leg_speed : g_config.halo3_leg_speed;
+                    auto& zone=gun ? g_config.halo3_gun_leg_deadzone_deg : g_config.halo3_leg_deadzone_deg;
+                    changed |= vr_menu::SliderInt("Leg rotation speed", &speed, 0, 100, "%d%%");
+                    changed |= vr_menu::SliderInt("Leg turn dead zone", &zone, 0, 60, "%d deg");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip(gun ? "100%% speed and 0 degrees follow native yaw exactly." :
+                                                "How far you can look around before your hips follow. Walking reduces the zone.");
+                } else {
                     changed |= ImGui::Checkbox("Upright VR torso (local only)", &g_config.halo3_upright_torso);
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Level the chest and shoulders under your headset. Works without camera follow.");
                 }
-                if (g_config.halo3_vr_legs) {
-                    changed |= vr_menu::SliderInt("Leg rotation speed", &g_config.halo3_leg_speed, 0, 100, "%d%%");
-                    if (g_config.halo3_decoupled_hmd)
-                        changed |= vr_menu::SliderInt("Decoupled leg dead zone", &g_config.halo3_decoupled_leg_deadzone_deg, 0, 60, "%d deg");
-                    else
-                        changed |= vr_menu::SliderInt("Leg turn dead zone", &g_config.halo3_leg_deadzone_deg, 0, 60, "%d deg");
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("How far you can look around before your hips follow. Walking reduces the zone.");
-                }
                 if (g_config.halo3_vr_legs || g_config.halo3_upright_torso) {
-                    changed |= vr_menu::SliderInt("Armor catch-up speed", &g_config.halo3_armor_speed, 0, 100, "%d%%");
+                    auto& speed=gun ? g_config.halo3_gun_armor_speed : g_config.halo3_armor_speed;
+                    auto& zone=gun ? g_config.halo3_gun_armor_deadzone_deg : g_config.halo3_armor_deadzone_deg;
+                    changed |= vr_menu::SliderInt("Armor catch-up speed", &speed, 0, 100, "%d%%");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("How quickly the chest and shoulders turn with your headset. 0 is slowest, 100 is immediate. Legs and camera stay independent.");
-                    changed |= vr_menu::SliderInt("Armor turn dead zone", &g_config.halo3_armor_deadzone_deg, 0, 20, "%d deg");
+                        ImGui::SetTooltip("How quickly the chest and shoulders turn. 0 is slowest, 100 is immediate.");
+                    changed |= vr_menu::SliderInt("Armor turn dead zone", &zone, 0, 20, "%d deg");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Ignore small glances. Set to 0 to let the armor fully catch up.");
+                        ImGui::SetTooltip("Ignore small turns. Set to 0 to let the armor fully catch up.");
                 }
                 changed |= ImGui::Checkbox("Armor calibration", &g_config.halo3_armor_calibration);
                 if (g_config.halo3_armor_calibration) {

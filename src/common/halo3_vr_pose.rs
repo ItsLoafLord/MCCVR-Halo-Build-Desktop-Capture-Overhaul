@@ -213,13 +213,20 @@ pub extern "C" fn mccvr_h3_facing(
     velocity: V,
     leg_speed: i32,
     leg_zone: i32,
+    gun_body: u32,
 ) -> Facing {
+    // Gun mode uses the game's horizontal biped direction in the draw
+    // frame. No pitch, controller transform or camera offset enters it.
+    let gun = gun_body != 0 && legs != 0;
+    let gaze = if gun { native } else { gaze };
     let usable = gaze.flat().len() > 0.30;
     let fresh = !valid_dt(dt) || f.hips.unit().is_none();
     if fresh {
         f = Facing::default();
     }
-    let target = if usable {
+    let target = if gun {
+        native.flat().unit()
+    } else if usable {
         gaze.flat().unit()
     } else if fresh {
         visor.flat().unit()
@@ -232,7 +239,10 @@ pub extern "C" fn mccvr_h3_facing(
     // Bias toward travel only within the forward cone. Fade out for
     // strafing and reverse so the feet never spin to chase a backstep.
     let mut goal = target;
-    let (dead, tau) = if legs != 0 {
+    let (dead, tau) = if gun {
+        ((leg_zone.clamp(0, 60) as f32).to_radians(),
+         0.004 * (100 - leg_speed.clamp(0, 100)) as f32)
+    } else if legs != 0 {
         let v = velocity.flat();
         let walking = if v.len() < 12.0 { smooth((v.len() - 0.15) / 1.35) } else { 0.0 };
         if let Some(dir) = v.unit() {
@@ -249,13 +259,16 @@ pub extern "C" fn mccvr_h3_facing(
     } else if usable {
         let a = angle(f.hips, goal);
         let step = (a - a.max(-dead).min(dead)) * dt / (tau + dt);
-        f.hips = turn(f.hips, step.max(-6.0 * dt).min(6.0 * dt))
+        let step = if gun { step } else { step.clamp(-6.0 * dt, 6.0 * dt) };
+        f.hips = turn(f.hips, step)
             .unit()
             .unwrap_or(target);
     }
     // Track the last reliable gaze separately from the slow hip turn. Finish
     // catching up even if we enter the vertical pole partway through a turn.
-    if fresh || usable {
+    if gun {
+        f.goal = f.hips;
+    } else if fresh || usable {
         f.goal = target;
     }
     if fresh {
@@ -276,10 +289,10 @@ pub extern "C" fn mccvr_h3_facing(
             f.armor = turn(f.armor, step).unit().unwrap_or(f.goal);
         }
     }
-    // Only a small upper torso twist can follow the hand. The legs always
-    // track the visor. Fade out by 70 degrees, re-arm inside 55 degrees.
+    // Keep the legacy torso twist for callers that request it. The two
+    // explicit body sources do not need a separate hand contribution.
     let mut wanted = 0.0;
-    if legs != 0 && independent == 0 && controller.flat().len() > 0.2 {
+    if !gun && legs != 0 && independent == 0 && controller.flat().len() > 0.2 {
         let a = angle(f.goal, controller.flat());
         let d = a.abs().to_degrees();
         if d >= 70.0 {
@@ -291,7 +304,7 @@ pub extern "C" fn mccvr_h3_facing(
             wanted = a * 0.30 * (1.0 - smooth((d - 45.0) / 25.0));
         }
     }
-    f.twist = if fresh || independent != 0 {
+    f.twist = if fresh || gun || independent != 0 {
         0.0
     } else {
         approach(f.twist, wanted, dt / (0.10 + dt), 1.8 * dt)
