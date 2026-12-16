@@ -15,7 +15,7 @@ using WorldFn=void(__fastcall*)(uint32_t,uint8_t,uint32_t*,const void**,uint32_t
 using SubmitAFn=void(__fastcall*)(uintptr_t,void*,uint64_t,uint8_t,uint8_t,uint8_t);
 using SubmitBFn=void(__fastcall*)(uintptr_t,void*,uint8_t,uint8_t);
 struct Runtime {
-    std::atomic<uint64_t> carryLocked{0},carryRendered{0},nativeLegs{0},nativeChest{0};
+    std::atomic<uint64_t> carryLocked{0},carryRendered{0},nativeLegs{0};
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
@@ -113,6 +113,8 @@ struct JointProbe {
     h3_upper::V bind{};
 };
 struct PoseSample {
+    unsigned chestSteps{},chestStereo{};
+    float chestPeak{},chestMismatch{};
     bool nativeAnimation{};
     h3_upper::V shoulder[2]{},plate{},rawJoint[jointCount]{};
     unsigned phase{},stance{};
@@ -875,8 +877,7 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
             c.pose[bone]=result;
         }
         if(continuous && pair.nativeAnimation) {
-            auto& counter=u.legs ? runtime.nativeLegs : runtime.nativeChest;
-            counter.fetch_add(1,std::memory_order_relaxed);
+            runtime.nativeLegs.fetch_add(1,std::memory_order_relaxed);
         } else if (continuous) {
             auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
             samples.fetch_add(1,std::memory_order_relaxed);
@@ -987,6 +988,60 @@ void RotateLegUpload() noexcept {
         runtime.legRefused.fetch_add(1,std::memory_order_relaxed);
     }
 }
+// Observe final color palette translations relative to the center eye.
+// Compare identical mesh slots only. These are skin transforms, not vertices.
+void ObserveChestUpload(const halo3_avatar::GpuPose& pose) noexcept {
+    const auto& u=uploadScope;
+    auto& f=pair.sample;
+    if(!pair.nativeAnimation || !LocalHeadEye() || halo3_chest::target!=halo3_chest::Target::Color ||
+       !f.nonce || !(f.scale>0.f)) return;
+    struct History {
+        uint64_t nonce{},epoch{};
+        uint32_t unit{},generation{},model{},mesh{},bytes{};
+        bool secondary{};
+        float scale{};
+        unsigned eyes{};
+        h3_upper::V points[halo3_avatar::Capacity]{};
+    };
+    static thread_local History cache[16]{};
+    auto* slot=cache;
+    bool same=false;
+    for(auto& h:cache) {
+        if(h.unit==f.unit && h.generation==f.generation && h.model==u.model &&
+           h.mesh==u.meshRegion && h.bytes==u.bytes && h.secondary==u.secondary &&
+           h.epoch==f.epoch && h.scale==f.scale) {slot=&h;same=true;break;}
+        if(h.nonce<slot->nonce) slot=&h;
+    }
+    auto& h=*slot;
+    const unsigned bit=1u<<unsigned(g_stereoEye.load(std::memory_order_relaxed));
+    const bool stereo=same && h.nonce==f.nonce;
+    if(stereo && (h.eyes&bit)) return;
+    const bool step=same && h.nonce+1==f.nonce && f.dt>0.f;
+    float peak=0;
+    for(unsigned i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i) {
+        const auto& m=pose[i];
+        const h3_upper::V v{m[3]-f.eye.x,m[7]-f.eye.y,m[11]-f.eye.z};
+        if(step || stereo) {
+            const auto d=h3_upper::SuitPose::Sub(v,h.points[i]);
+            peak=(std::max)(peak,h3_upper::SuitPose::Dot(d,d));
+        }
+        if(!stereo) h.points[i]=v;
+    }
+    const float mm=std::sqrt(peak)*1000.f/f.scale;
+    if(stereo) {
+        ++f.chestStereo;
+        f.chestMismatch=(std::max)(f.chestMismatch,mm);
+        h.eyes|=bit;
+        return;
+    }
+    if(step) {
+        ++f.chestSteps;
+        f.chestPeak=(std::max)(f.chestPeak,mm);
+    }
+    h.nonce=f.nonce;h.epoch=f.epoch;h.unit=f.unit;h.generation=f.generation;
+    h.model=u.model;h.mesh=u.meshRegion;h.bytes=u.bytes;h.secondary=u.secondary;
+    h.scale=f.scale;h.eyes=bit;
+}
 // Chest-only draws need a translation of the current pose, with no carried-item history.
 void OffsetChestUpload() noexcept {
     const auto& u = uploadScope;
@@ -1010,15 +1065,15 @@ void OffsetChestUpload() noexcept {
         saved = true;
         if (rotate) {
             halo3_avatar::GpuPose corrected;
-            const bool filter=pair.nativeAnimation && LocalHeadEye() &&
-                halo3_chest::target==halo3_chest::Target::Color;
-            const auto& source=filter ? AnimationPose(original).pose : original;
-            std::memcpy(corrected.data(),source.data(),u.bytes);
+            // The suit basis and fit were solved against this frame's skeleton.
+            // Filtering its input separately introduces a relative phase error.
+            std::memcpy(corrected.data(),original.data(),u.bytes);
             for (size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone)
                 if(!(pair.suit.active ? pair.suit.Apply(corrected[bone].data()) :
                      h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) ||
                    !pair.alignment.Apply(corrected[bone].data())) return;
             std::memcpy(u.mapped,corrected.data(),u.bytes);
+            ObserveChestUpload(corrected);
             if(u.secondary) runtime.secondaryWrites.fetch_add(1,std::memory_order_relaxed);
             runtime.linkedWrites.fetch_add(1,std::memory_order_relaxed);
             return;

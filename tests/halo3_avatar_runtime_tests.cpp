@@ -704,6 +704,28 @@ int main() {
         Put(mesh,8,body.data());Put(mesh,0x1C,uint16_t(4));UploadHook(mesh.data(),0);
         Check(Get<float>(submitted.data(),12)==.25f,"masked region ignored");
         Put(mesh,0x1C,uint16_t(3));
+        pair.nativeAnimation=true;
+        pair.upperBody.valid=1;pair.upperBody.cosine=1;
+        pair.linkedTag=pair.chestTag;
+        pair.alignment.active=pair.alignment.rigid=1;
+        pair.alignment.shift.x=.125f;
+        pair.sample.scale=1;pair.sample.dt=.014f;
+        pair.sample.unit=pair.seatUnit;pair.sample.generation=pair.seatGeneration;
+        for(unsigned frame=0;frame<2;++frame) {
+            pair.sample.nonce=++pair.nonce;
+            pair.timeUs+=14000;
+            carriedX=.25f+.125f*frame;
+            for(int eye : {1,0}) {
+                g_stereoEye.store(eye);UploadHook(mesh.data(),0);
+                Check(Get<float>(submitted.data(),12)==carriedX+.125f,
+                      "current chest pose with leg smoothing active in both eyes");
+            }
+        }
+        Check(pair.sample.chestSteps==1 && pair.sample.chestStereo==2 &&
+              pair.sample.chestPeak==125.f && pair.sample.chestMismatch==0.f,
+              "measure final chest translation separately from stereo error");
+        pair.nativeAnimation=false;pair.sample={};pair.upperBody={};pair.alignment={};
+        pair.linkedTag=UINT32_MAX;carriedX=.25f;
         const auto writes=runtime.chestWrites.load(),uploads=runtime.chestUploads.load();
         pair.carriedOffset[0]=0.f;
         halo3_chest::NoteTargets(false,true);

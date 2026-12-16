@@ -83,7 +83,8 @@ void ReportIndependentPose() {
     struct GripStats {unsigned air{},plan{},full{},partial{},root{};float peakEye{},peakRaw{},peakTravel{};};
     GripStats grip[2]{};
     unsigned peaks[6]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
-    unsigned nativeSteps=0;
+    unsigned nativeSteps=0,chestSteps=0,chestStereo=0;
+    float chestPeak=0,chestMismatch=0;
     float rawPeak=0,filteredPeak=0,shoulderPeak=0,platePeak=0;
     float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
@@ -99,6 +100,10 @@ void ReportIndependentPose() {
         stance+=f.stance;
         learned+=f.learnedRoot;
         submitted+=f.submittedRoot;
+        chestSteps+=f.chestSteps;
+        chestStereo+=f.chestStereo;
+        chestPeak=(std::max)(chestPeak,f.chestPeak);
+        chestMismatch=(std::max)(chestMismatch,f.chestMismatch);
         drawn+=f.drawn;
         reconstructed+=f.pelvis;
         matched+=f.matched;
@@ -240,10 +245,12 @@ void ReportIndependentPose() {
             "peak mm raw/travel/eye=%.2f/%.2f/%.2f",i,g.air,g.plan,g.full,g.partial,g.root,
             g.peakRaw,g.peakTravel,g.peakEye);
     }
-    const auto legs=runtime.nativeLegs.exchange(0), chest=runtime.nativeChest.exchange(0);
-    if(legs || chest || nativeSteps) LOG("Halo 3 native animation: filtered leg/chest meshes=%llu/%llu "
+    if(chestSteps || chestStereo) LOG("Halo 3 final chest palette: step/stereo comparisons=%u/%u "
+        "peak mm eye-relative/stereo=%.2f/%.2f",chestSteps,chestStereo,chestPeak,chestMismatch);
+    const auto legs=runtime.nativeLegs.exchange(0);
+    if(legs || nativeSteps) LOG("Halo 3 native animation: filtered leg meshes=%llu chest=current "
         "stereo steps=%u peak relative mm joints before/after=%.2f/%.2f shoulders/torso pivot=%.2f/%.2f",
-        legs,chest,nativeSteps,rawPeak,filteredPeak,shoulderPeak,platePeak);
+        legs,nativeSteps,rawPeak,filteredPeak,shoulderPeak,platePeak);
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
