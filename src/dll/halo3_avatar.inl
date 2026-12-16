@@ -76,6 +76,9 @@ void ReportIndependentPose() {
     static Step steps[1024]{};
     unsigned phases[4]{},stance=0,learned=0,submitted=0;
     float peakZ=0.f,peakView=-1.f,peakKnee=-1.f,peakFoot=-1.f;
+    // Derive movement diagnostics from the existing pair buffer, off the render thread.
+    unsigned comparisons=0,heldXY=0,largeNative=0,over2mm=0;
+    float peakNative=0,peakResidual=0,peakTrim=0,peakDraw=0,peakDt=0,peakFloor=0;
     unsigned fullAir=0,airSeen=0,airPartial=0;
     struct GripStats {unsigned air{},plan{},full{},partial{},root{};float peakEye{},peakRaw{},peakTravel{};};
     GripStats grip[2]{};
@@ -156,6 +159,24 @@ void ReportIndependentPose() {
                 const auto drift=sub(sub(view,head),f.trim);
                 const auto prior=sub(sub(prevView,prevHead),last.trim);
                 s.residual=std::hypot(drift.x-prior.x,drift.y-prior.y)*mm;
+                if(f.decoupled && last.decoupled) {
+                    // Compare the incoming native eye with the outgoing residual
+                    // in the same moving frame. Keep trim and travel separate.
+                    const auto raw=sub(f.raw,last.raw);
+                    const auto move=sub(f.origin,last.origin);
+                    const auto base=sub(f.base,last.base);
+                    const float nativeXY=std::hypot(base.x-move.x,base.y-move.y)*mm;
+                    ++comparisons;
+                    heldXY+=(raw.x==0.f && raw.y==0.f);
+                    largeNative+=nativeXY>120.f;
+                    over2mm+=s.residual>2.f;
+                    peakNative=(std::max)(peakNative,nativeXY);
+                    peakResidual=(std::max)(peakResidual,s.residual);
+                    peakTrim=(std::max)(peakTrim,s.trim);
+                    peakDraw=(std::max)(peakDraw,std::hypot(move.x,move.y)*mm);
+                    peakFloor=(std::max)(peakFloor,std::fabs(move.z)*mm);
+                    peakDt=(std::max)(peakDt,1000.f*f.dt);
+                }
             }
             for(unsigned j=0;j<jointCount;++j)
                 if((shared&last.seen[0]&last.seen[1])&(1u<<j))
@@ -187,6 +208,10 @@ void ReportIndependentPose() {
     }
     LOG("Halo 3 on-foot view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
         n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
+    if(comparisons)
+        LOG("Halo 3 decoupled motion: steps=%u held simulation XY=%u native over 120mm=%u residual over 2mm=%u "
+            "peak mm nativeXY/residualXY/trim/drawnXY/floorZ=%.2f/%.2f/%.2f/%.2f/%.2f max pair ms=%.2f",
+            comparisons,heldXY,largeNative,over2mm,peakNative,peakResidual,peakTrim,peakDraw,peakFloor,peakDt);
     LOG("Halo 3 elevation: planted/takeoff/air/landing=%u/%u/%u/%u verified stance=%u "
         "learned root=%u submitted root pairs=%u peak compensated Z step mm=%.2f",
         phases[0],phases[1],phases[2],phases[3],stance,learned,submitted,peakZ);

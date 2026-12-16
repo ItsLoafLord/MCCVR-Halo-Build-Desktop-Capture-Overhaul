@@ -419,7 +419,8 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
         // Bound jumps in the original camera fit too. Its target remains
         // the native fit, never the independent player origin.
         static thread_local h3_upper::EyeAnchor coupledFit{};
-        const auto smooth=coupledFit.Step({delta,1,0,true},{},scale,pair.sample.dt);
+        const auto smooth=coupledFit.Step({delta,1,0,true},{},scale,pair.sample.dt,
+                                          h3_upper::EyeAnchor::Mode::CoupledFit);
         delta.x=smooth.x;delta.y=smooth.y;
         if(coupledFit.recovering) runtime.anchorEasing.fetch_add(1,std::memory_order_relaxed);
     }

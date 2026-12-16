@@ -39,26 +39,35 @@ struct EyeAnchor {
     V correction{};
     float missing{};
     bool recovering{};
-    V Step(DrawOrigin drawn,V base,float scale,float dt) noexcept {
+    // Remaining eye displacement relative to the rendered origin after a gap.
+    V residual{};
+    bool gap{};
+    enum class Mode { CancelNative, CoupledFit };
+    V Step(DrawOrigin drawn,V base,float scale,float dt,Mode mode=Mode::CancelNative) noexcept {
         const bool continuous=dt>0.f && dt<=.075f;
         if(!continuous) { *this={}; dt=0.f; }
         const float x=drawn.point.x-base.x,y=drawn.point.y-base.y;
         if(drawn.valid && scale>=.01f && scale<=10.f && std::hypot(x,y)<.4f*scale) {
-            const float dx=x-correction.x,dy=y-correction.y;
-            const float distance=std::hypot(dx,dy);
-            // Apply normal native motion exactly. Limit only discontinuities
-            // in the correction itself, never travel, trim or headset lean.
-            recovering=continuous && (recovering || missing>0.f || distance>.12f*scale);
-            const float limit=1.8f*scale*dt;
-            if(recovering && distance>limit) {
-                correction.x+=dx*(limit/distance);
-                correction.y+=dy*(limit/distance);
-            } else {
-                correction={x,y,0};
-                recovering=false;
+            const bool fit=mode==Mode::CoupledFit;
+            // Coupled mode moves toward an authored fit. Its old slew limit
+            // still applies. Decoupled mode must cancel even a large native
+            // eye step in this pair. Only a lost bank can leave a residual.
+            if(fit || gap) {
+                residual={correction.x-x,correction.y-y,0};
             }
+            const float distance=std::hypot(residual.x,residual.y);
+            const float limit=1.8f*scale*dt;
+            recovering=continuous && (recovering || (fit && distance>.12f*scale)) && distance>limit;
+            if(recovering) {
+                const float remaining=1.f-limit/distance;
+                residual.x*=remaining;
+                residual.y*=remaining;
+            } else residual={};
+            gap=false;
+            correction={x+residual.x,y+residual.y,0};
             missing=0;
         } else {
+            gap=true;
             missing+=dt;
             recovering=true;
             if(missing>.075f) {

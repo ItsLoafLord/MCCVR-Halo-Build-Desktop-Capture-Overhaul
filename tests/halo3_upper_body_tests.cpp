@@ -100,6 +100,38 @@ int main() {
             Check(Dist(EyePoint(tracked,delta,{0,0,.05f}),{travel+.03f,-.04f,1.74f})<.00001f,
                 "cancel changing native eye without filtering travel, height or lean");
         }
+        // Build 97 could move the native camera nearly half a metre across
+        // a pair while both offsets remained inside the 40 cm validity gate.
+        for(float units : {.33f,1.f,2.f}) {
+            EyeAnchor direct{};
+            for(int i=0;i<12;++i) {
+                const float interval=dt*(i%2 ? .85f : 1.15f);
+                const V player{units*i*.014f,units*i*-.005f,0};
+                const float drift=units*(i%2 ? -.25f : .25f);
+                const V native{player.x+drift,player.y-.08f*units,1.65f*units};
+                const V tracked{native.x+.03f*units,native.y-.02f*units,native.z};
+                const V offset{.1f*units,.01f*units*i,0};
+                const auto d=direct.Step({player,1,0,true},native,units,i?interval:0.f);
+                const V expected{player.x+.03f*units+offset.x,player.y-.02f*units+offset.y,native.z};
+                Check(!direct.recovering && Dist(EyePoint(tracked,d,offset),expected)<.00001f,
+                      "cancel rapid native eye reversals in the current pair, preserving trim and lean");
+            }
+            direct.Step({}, {},units,dt);
+            const auto first=direct.Step({{},1,0,true},{.24f*units,0,0},units,dt);
+            const auto second=direct.Step({{},1,0,true},{-.24f*units,0,0},units,dt);
+            const V before{first.x+.24f*units,first.y,0};
+            const V after{second.x-.24f*units,second.y,0};
+            Check(Dist(after,{})<Dist(before,{}) && Dist(before,after)<=1.801f*dt*units,
+                  "recover only the residual after data loss even if native eye reverses");
+            const auto reset=direct.Step({{},1,0,true},{.19f*units,0,0},units,0);
+            Check(!direct.recovering && Dist(reset,{-.19f*units,0,0})<1e-6f,
+                  "new owner never inherits recovery");
+        }
+        EyeAnchor coupled{};
+        coupled.Step({{},1,0,true},{},1,0,EyeAnchor::Mode::CoupledFit);
+        const auto fitStep=coupled.Step({{.3f,0,0},1,0,true},{},1,dt,EyeAnchor::Mode::CoupledFit);
+        Check(coupled.recovering && fitStep.x>0 && fitStep.x<=1.801f*dt,
+              "keep legacy easing on the coupled fit");
         const auto prior=anchor.correction;
         Check(!Dist(anchor.Step({}, {},1,dt),prior),"one missed bank retains eye correction");
         for(int i=0;i<hz;++i) anchor.Step({}, {},1,dt);
