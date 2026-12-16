@@ -259,7 +259,7 @@ pub extern "C" fn mccvr_h3_facing(
     } else if usable {
         let a = angle(f.hips, goal);
         let step = (a - a.max(-dead).min(dead)) * dt / (tau + dt);
-        let step = if gun { step } else { step.clamp(-6.0 * dt, 6.0 * dt) };
+        let step = if gun { step } else { step.max(-6.0 * dt).min(6.0 * dt) };
         f.hips = turn(f.hips, step)
             .unit()
             .unwrap_or(target);
