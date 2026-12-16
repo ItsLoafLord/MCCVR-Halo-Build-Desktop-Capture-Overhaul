@@ -586,10 +586,43 @@ const _: () = {
     assert!(size_of::<Armor>() == 20);
     assert!(size_of::<Suit>() == 76);
     assert!(size_of::<Alignment>() == 88);
-    assert!(size_of::<Elevation>() == 48);
+    assert!(size_of::<Travel>() == 40);
+    assert!(size_of::<Elevation>() == 40);
 };
-// Reconstruct tick travel using only the biped origin. Pelvis animation
-// and controller pitch must never enter the eye's vertical reference.
+// Interpolate the biped in one time domain, including slopes and landing.
+// The critically damped response is integrated analytically for a held
+// simulation sample. It never extrapolates through a stop or reads bones.
+#[repr(C)]
+#[derive(Default)]
+pub struct Travel {
+    raw: V,
+    stage: V,
+    position: V,
+    live: u32,
+}
+
+#[no_mangle]
+pub extern "C" fn mccvr_h3_travel(mut s: Travel, raw: V, scale: f32, dt: f32) -> Travel {
+    if !(0.01..=10.0).contains(&scale) || !raw.len().is_finite() {
+        return Travel::default();
+    }
+    if s.live == 0 || !valid_dt(dt) || (raw - s.raw).len() > 0.65 * scale {
+        return Travel { raw, stage: raw, position: raw, live: 1 };
+    }
+    let t = dt / 0.013;
+    let decay = (-t).exp();
+    let lag = s.stage - raw;
+    s.position = raw + ((s.position - raw) + lag * t) * decay;
+    s.stage = raw + lag * decay;
+    s.raw = raw;
+    if s.position.len().is_finite() && s.stage.len().is_finite() {
+        s
+    } else {
+        Travel::default()
+    }
+}
+
+// Use raw changes for phase detection, never as a second render clock.
 #[repr(C)]
 #[derive(Default)]
 pub struct Elevation {
@@ -600,8 +633,6 @@ pub struct Elevation {
     weight: f32,
     correction: f32,
     rendered: f32,
-    elapsed: f32,
-    period: f32,
     phase: u32, // 0 planted, 1 takeoff, 2 airborne, 3 settling
     live: u32,
     stance: u32,
@@ -609,28 +640,19 @@ pub struct Elevation {
 
 #[no_mangle]
 pub extern "C" fn mccvr_h3_elevation(
-    mut e: Elevation, floor: f32, base: f32,
+    mut e: Elevation, floor: f32, rendered: f32, base: f32,
     drop: f32, scale: f32, dt: f32,
 ) -> Elevation {
-    if !(0.01..=10.0).contains(&scale) || !floor.is_finite() || !base.is_finite() {
+    if !(0.01..=10.0).contains(&scale) || !floor.is_finite() || !rendered.is_finite() || !base.is_finite() {
         return Elevation::default();
     }
     let step = (floor - e.floor) / scale;
     let reset = !valid_dt(dt) || e.live == 0 || step.abs() > 0.65;
     if reset {
         e = Elevation::default();
-        e.rendered = floor;
-        e.period = 1.0 / 30.0;
     } else {
         // A repeated simulation tick or the apex of a jump is not a landing.
         e.age += dt;
-        e.elapsed += dt;
-        if step.abs() > 0.0001 {
-            if (0.008..=0.050).contains(&e.elapsed) {
-                e.period += 0.25 * (e.elapsed - e.period);
-            }
-            e.elapsed = 0.0;
-        }
         let traveling = step.abs() > 0.024 && step.abs() > 1.25 * dt;
         if step.abs() > 0.003 {
             e.quiet = 0.0;
@@ -655,14 +677,7 @@ pub extern "C" fn mccvr_h3_elevation(
     }
     e.live = 1;
     e.floor = floor;
-    if e.phase == 0 {
-        e.rendered = floor;
-    } else {
-        // Complete each simulation step in a tick, including repeated
-        // samples at the apex. No smoothing of head motion or stance.
-        let remaining = (e.period - e.elapsed).max(dt);
-        e.rendered += (floor - e.rendered) * (dt / remaining);
-    }
+    e.rendered = if reset { floor } else { rendered };
     // Calibrate once per continuous owner, including a crouched start.
     // If the verified native stance reader drops out, retain native height.
     let height = (base - e.rendered + drop) / scale;

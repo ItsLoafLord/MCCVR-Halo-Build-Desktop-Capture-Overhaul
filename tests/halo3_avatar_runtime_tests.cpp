@@ -427,12 +427,29 @@ int main() {
         pair.elevation.phase=2;
         for(auto& bone:m) bone[3]=.12f;
         pair.probes[3].skin.translation[0]=.04f;
+        AirPlan plan{};
+        plan.BeginFlight(u);
+        Check(pair.sample.airPlan,"verified chain selected before the first upload");
         const auto& layout=LearnLegLayout(m.data(),7,u);
         auto out=m;
         Check(RebaseAirJoints(layout,m,out,7)==0x7f && out[3][3]==.04f && !out[0][3] &&
               m[0][3]==.12f,"air pose removes FP drift and keeps independent knee bend");
+        m[0][3]=.72f;out=m;
+        Check(RebaseAirJoints(layout,m,out,7)==0x7f && !out[0][3],
+              "a wide one-hand swing cannot discard an identified foot");
         m[0][3]=2.f;out=m;
         Check(!RebaseAirJoints(layout,m,out,7) && out==m,"reject implausible foot atomically");
+        pair.sample.available=0x3f;
+        out=m;
+        Check(!RebaseAirJoints(layout,m,out,7) && out==m,"missing foot refuses whole chain");
+        ++pair.nonce;pair.checkedAir=false;
+        plan.BeginFlight(u);
+        Check(!pair.sample.airPlan,"incomplete bank disables both eyes");
+        pair.sample.available=0x7f;
+        LearnLegLayout(m.data(),7,u);
+        ++pair.nonce;pair.checkedAir=false;pair.sample.twoHand=true;
+        plan.BeginFlight(u);
+        Check(!pair.sample.airPlan,"grip changes cannot re-enable joints mid-flight");
         ++pair.sample.epoch;++pair.nonce;
         const auto& fresh=LearnLegLayout(m.data(),7,u);
         Check(!RebaseAirJoints(fresh,m,out,7),"no stale limb indices after recenter");
@@ -580,8 +597,18 @@ int main() {
     Check(drawRegionCount==8&&Get<int16_t>(body.data(),0xE + 2*4)==4&&body==spartanRow,
         "the multiplayer Spartan's seated row is restored after its submit");
     SeatReset();Put(body,0,uint32_t(8));for(unsigned i=0;i<8;++i)Put(body,0xE + 2*i,int16_t(i));
-    pair.chestOnly=pair.headCamera=true;
+    pair.carriedClearance=pair.headCamera=true;
+    pair.carriedWeapon=0xAA000007;
     regionScope.info=body.data();
+    RegionsHook(spartan.data(),body.data());
+    for(unsigned i=0;i<8;++i)
+        Check(Get<int16_t>(body.data(),0xE + 2*i)==(i==4 || i==5 || i==7 ? -1 : int(i)),
+              "carried camera clears shoulder plates and retains arms, chest and legs");
+    RestoreRegions();
+    Check(body==spartanRow,"carried clearance restores the source row");
+    pair.carriedWeapon=UINT32_MAX;pair.carriedClearance=false;
+    pair.chestOnly=pair.headCamera=true;
+    regionScope={};regionScope.info=body.data();
     RegionsHook(spartan.data(),body.data());
     for(unsigned i=0;i<8;++i)
         Check(Get<int16_t>(body.data(),0xE + 2*i)==(i>=1 && i<=3 ? int(i) : -1),

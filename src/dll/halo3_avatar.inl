@@ -77,6 +77,8 @@ void ReportIndependentPose() {
     unsigned phases[4]{},stance=0,learned=0,submitted=0;
     float peakZ=0.f,peakView=-1.f,peakKnee=-1.f,peakFoot=-1.f;
     unsigned fullAir=0,airSeen=0,airPartial=0;
+    struct GripStats {unsigned air{},plan{},full{},partial{},root{};float peakEye{},peakRaw{},peakTravel{};};
+    GripStats grip[2]{};
     unsigned peaks[6]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
     float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
@@ -99,6 +101,12 @@ void ReportIndependentPose() {
         const unsigned shared=f.seen[0]&f.seen[1];
         if(f.phase==1 || f.phase==2) {
             const unsigned restored=f.rebased[0]&f.rebased[1];
+            auto& stats=grip[unsigned(f.twoHand)];
+            ++stats.air;
+            stats.plan+=f.airPlan;
+            stats.full+=restored==allLegJoints;
+            stats.partial+=restored && restored!=allLegJoints;
+            stats.root+=f.submittedRoot;
             fullAir+=restored==0x7f;
             airPartial+=restored && restored!=0x7f;
             airSeen+=shared==0x7f;
@@ -153,6 +161,12 @@ void ReportIndependentPose() {
                 if((shared&last.seen[0]&last.seen[1])&(1u<<j))
                     s.joint[j]=length(sub(f.joints[0][j],f.eye),sub(last.joints[0][j],last.eye))*mm;
             s.eye=length(f.eye,last.eye)*mm;
+            if(f.drawn && last.drawn && (f.phase==1 || f.phase==2)) {
+                auto& stats=grip[unsigned(f.twoHand)];
+                stats.peakEye=(std::max)(stats.peakEye,s.eye);
+                stats.peakRaw=(std::max)(stats.peakRaw,length(f.raw,last.raw)*mm);
+                stats.peakTravel=(std::max)(stats.peakTravel,s.travel);
+            }
             s.anchor=length(f.anchor,last.anchor)*mm;
             if(length(f.hand,{})>.5f && length(last.hand,{})>.5f)
                 s.hand=114.59156f*std::asin((std::min)(1.f,.5f*length(f.hand,last.hand)));
@@ -179,6 +193,12 @@ void ReportIndependentPose() {
     LOG("Halo 3 air joints: both eyes observed/full rebase/partial=%u/%u/%u "
         "peak mm knee/foot relative to hips=%.2f/%.2f all-phase view-local=%.2f",
         airSeen,fullAir,airPartial,peakKnee,peakFoot,peakView);
+    for(unsigned i=0;i<2;++i) {
+        const auto& g=grip[i];
+        if(g.air) LOG("Halo 3 flight: twoHand=%u air/plan/full/partial/submitted=%u/%u/%u/%u/%u "
+            "peak mm raw/travel/eye=%.2f/%.2f/%.2f",i,g.air,g.plan,g.full,g.partial,g.root,
+            g.peakRaw,g.peakTravel,g.peakEye);
+    }
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
@@ -189,9 +209,11 @@ void ReportIndependentPose() {
         const auto& f=frames[i];
         const auto& s=steps[i];
         LOG("Halo 3 pose step: pair=%llu unit=%08X drawn/pelvis/match=%d/%d/%d writes=%u "
-            "controller deg=%.2f hip yaw=%.1f mm eye/anchor/root/corrected/skin=%.2f/%.2f/%.2f/%.2f/%.2f",
+            "controller deg=%.2f hip yaw=%.1f mm eye/anchor/root/corrected/skin=%.2f/%.2f/%.2f/%.2f/%.2f "
+            "twoHand=%u plan=%u rebased=%02X/%02X",
             f.nonce,f.unit,int(f.drawn),int(f.pelvis),int(f.matched),f.writes,s.hand,
-            57.29578f*std::atan2(f.hips.y,f.hips.x),s.eye,s.anchor,s.source,s.target,s.skin);
+            57.29578f*std::atan2(f.hips.y,f.hips.x),s.eye,s.anchor,s.source,s.target,s.skin,
+            unsigned(f.twoHand),unsigned(f.airPlan),f.rebased[0],f.rebased[1]);
         const auto delay=[&](unsigned eye) {
             return f.viewUs && f.firstWriteUs[eye]>=f.viewUs ?
                 .001*double(f.firstWriteUs[eye]-f.viewUs) : -1.;
@@ -329,7 +351,7 @@ bool HeadCameraGate() noexcept
         (mode == RuntimeMode::Gameplay || mode == RuntimeMode::Dead);
 }
 
-uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
+uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3],const void* camera) noexcept
 {
     if (!origin || !g_config.halo3_pickup_first_person ||
         TitleAdapter_GetRuntimeMode() != RuntimeMode::Gameplay || !g_halo3PlayerUnitGetter)
@@ -369,6 +391,14 @@ uint32_t CarriedHeavyCamera(uint32_t generation, float origin[3]) noexcept
             pair.carriedWeapon = held[0];
             pair.timeUs = Sight_NowUs();
             std::memcpy(pair.eyeOrigin, origin, sizeof(pair.eyeOrigin));
+#if HALOMCCVR_RUST_IK
+            pair.carriedClearance=g_config.halo3_decoupled_hmd && g_config.halo3_linked_arms;
+            if(pair.carriedClearance &&
+               CarriedIndependentEye(body,unit,generation,held[0],camera,origin))
+                runtime.carriedStable.fetch_add(1,std::memory_order_relaxed);
+            else
+#endif
+                runtime.carriedMarker.fetch_add(1,std::memory_order_relaxed);
             return unit;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -475,7 +505,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
         const uint64_t corpse = g_halo3DeathBodyKey.load(std::memory_order_acquire);
         const bool followBody = g_config.halo3_death_camera == halo3_death_camera::kBody &&
             uint32_t(corpse >> 32) == generation && uint32_t(corpse) != UINT32_MAX;
-        const uint32_t unit = followBody ? uint32_t(corpse) : CarriedHeavyCamera(generation, carriedOrigin);
+        const uint32_t unit = followBody ? uint32_t(corpse) : CarriedHeavyCamera(generation, carriedOrigin,centerCamera);
         if (unit != UINT32_MAX) {
             pair.seatBody = pair.headCamera = true;
             pair.seatUnit = unit;
@@ -999,7 +1029,10 @@ void ReportHalo3Avatar() {
         }
         const auto body=r.carriedBodySamples.exchange(0,std::memory_order_relaxed);
         const auto gun=r.carriedGunSamples.exchange(0,std::memory_order_relaxed);
-        if (body||gun) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu",body,gun);
+        const auto stable=r.carriedStable.exchange(0,std::memory_order_relaxed);
+        const auto marker=r.carriedMarker.exchange(0,std::memory_order_relaxed);
+        if (body||gun||stable||marker) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu "
+            "independent/marker pairs=%llu/%llu",body,gun,stable,marker);
     }
     // A seat's body, at most every 5 s while it is drawn.
     static uint64_t seatShown[3]{};

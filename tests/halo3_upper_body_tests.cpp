@@ -16,11 +16,16 @@ int main() {
     for(int hz : {72,90,120}) {
         const float step=1.f/hz;
         for(float units : {.33f,1.f,2.f}) {
-            Elevation e=mccvr_h3_elevation({},0,1.7f*units,0,units,0);
+            Travel travel{};
+            auto advance=[&](Elevation history,float floor,float base,float drop,float dt) {
+                travel=mccvr_h3_travel(travel,{0,0,floor},units,dt);
+                return mccvr_h3_elevation(history,floor,travel.position.z,base,drop,units,dt);
+            };
+            Elevation e=advance({},0,1.7f*units,0,0);
             Check(e.stance && !e.phase && std::fabs(e.correction)<1e-6f,"initial native height");
             for(float swing : {-.34134f,-.35537f,-.41f,.36f,.45f,0.f}) {
                 const float base=(1.7f-swing)*units;
-                e=mccvr_h3_elevation(e,0,base,0,units,step);
+                e=advance(e,0,base,0,step);
                 Check(e.stance && std::fabs(base+e.correction-1.7f*units)<1e-5f,
                       "arm swing across old 35 cm boundary keeps standing reference");
             }
@@ -28,34 +33,59 @@ int main() {
                 const float pitch=.12f*std::sin(12.f*i*step);
                 const float drop=.3f*i*step*units;
                 const float base=(1.7f+pitch)*units-drop;
-                e=mccvr_h3_elevation(e,0,base,drop,units,step);
+                e=advance(e,0,base,drop,step);
                 const auto eye=EyePoint({0,0,base+.07f*units},{0,0,e.correction},{0,0,.1f*units});
                 Check(std::fabs(eye.z-(1.87f*units-drop))<.00001f,
                     "cancel native height drift while retaining tracked lift, crouch and trim");
             }
-            e=mccvr_h3_elevation(e,.15f*units,1.85f*units,0,units,step);
+            e=advance(e,.15f*units,1.85f*units,0,step);
             Check(e.phase==1 && e.rendered>0 && e.rendered<.15f*units &&
                   std::fabs(e.correction+.15f*units-e.rendered)<.00001f,
                   "smooth the first simulation step without sampling pelvis animation");
             for(int i=0;i<hz/5;++i)
-                e=mccvr_h3_elevation(e,.15f*units+.04f*units*i,1.85f*units+.04f*units*i,0,units,step);
+                e=advance(e,.15f*units+.04f*units*i,1.85f*units+.04f*units*i,0,step);
             Check(e.phase==2 && e.weight==1,"airborne removes walking bias");
             const float floor=e.floor;
             for(int i=0;i<hz/9;++i)
-                e=mccvr_h3_elevation(e,floor,floor+1.7f*units,0,units,step);
+                e=advance(e,floor,floor+1.7f*units,0,step);
             Check(e.phase==3 && e.weight<1 && e.weight>0,"landing eases walking bias back in");
             for(int i=0;i<hz/4;++i)
-                e=mccvr_h3_elevation(e,floor,floor+1.7f*units,0,units,step);
+                e=advance(e,floor,floor+1.7f*units,0,step);
             Check(e.phase==0 && e.weight==0,"settle after landing");
-            e=mccvr_h3_elevation(e,floor-3.f*units,floor-1.5f*units,0,units,step);
+            e=advance(e,floor-3.f*units,floor-1.5f*units,0,step);
             Check(!e.phase && std::fabs(e.correction)<1e-5f,"teleport resets height");
-            e=mccvr_h3_elevation(e,0,1.4f*units,.3f*units,units,0);
+            e=advance(e,0,1.4f*units,.3f*units,0);
             Check(e.stance && std::fabs(e.standing-1.7f)<.00001f,"crouched owner reset");
-            Check(!mccvr_h3_elevation(e,0,1.6f*units,0,units,0).correction,
+            Check(!advance(e,0,1.6f*units,0,0).correction,
                   "new epoch forgets height");
-            Check(!mccvr_h3_elevation(e,0,1.6f*units,-1,units,step).correction,
+            Check(!advance(e,0,1.6f*units,-1,step).correction,
                   "missing stance never invents a height");
         }
+        // A simulated diagonal jump sampled more than once per tick must
+        // stay on the same line, with no abrupt step on a repeated sample.
+        Travel motion=mccvr_h3_travel({},{},1,0);
+        const V target{.12f,-.06f,.15f};
+        float previousHeight=0;
+        for(int i=0;i<hz/3;++i) {
+            motion=mccvr_h3_travel(motion,target,1,step);
+            const V v=motion.position;
+            Check(motion.live && v.z>=previousHeight && v.z<=.150001f &&
+                  std::fabs(v.x-.8f*v.z)<1e-6f && std::fabs(v.y+.4f*v.z)<1e-6f,
+                  "all travel axes advance together through held ticks");
+            if(i==1) Check(v.z>previousHeight && v.z<.15f,"no hard stop on the repeated frame");
+            previousHeight=v.z;
+        }
+        Check(Dist(motion.position,target)<1e-5f,"settle at exact simulation position");
+        const V warp{3,4,5};
+        Check(!Dist(mccvr_h3_travel(motion,warp,1,step).position,warp),"teleport clears travel");
+        Check(!Dist(mccvr_h3_travel(motion,{},1,0).position,{}),"recenter clears travel");
+        Check(!mccvr_h3_travel(motion,{std::numeric_limits<float>::quiet_NaN(),0,0},1,step).live,"invalid biped rejected");
+        Travel whole=mccvr_h3_travel({},{},1,0);
+        Travel split=whole;
+        whole=mccvr_h3_travel(whole,target,1,step);
+        split=mccvr_h3_travel(split,target,1,step*.5f);
+        split=mccvr_h3_travel(split,target,1,step*.5f);
+        Check(Dist(whole.position,split.position)<1e-6f,"same travel across different frame subdivisions");
         EyeAnchor anchor{};
         const float dt=1.f/hz;
         for(int i=0;i<hz;++i) {

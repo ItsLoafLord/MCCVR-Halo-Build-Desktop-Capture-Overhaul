@@ -132,6 +132,10 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
 // Take one snapshot before asking for arms. A failed shoulder read still
 // leaves any measured locomotion available to the independent eye.
 void PrepareDrawBank(const uint8_t* biped,float scale) noexcept {
+    __try {
+        pair.simulation=Read<h3_upper::V>(biped,kHalo3ObjectPositionOffset);
+        pair.floorReady=std::isfinite(pair.simulation.x+pair.simulation.y+pair.simulation.z);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return; }
     const auto& rig=shoulderRig;
     if(!rig.nonce || rig.nonce+1!=pair.nonce || rig.unit!=pair.seatUnit ||
        rig.generation!=pair.seatGeneration || rig.left<0 || rig.right<0 ||
@@ -140,12 +144,11 @@ void PrepareDrawBank(const uint8_t* biped,float scale) noexcept {
         const auto* model=Halo3LoadedTagDefinition(rig.tag);
         if(!model || Read<uint32_t>(model,8)!=0x1708080Eu ||
            Read<uint32_t>(model,0x30)!=51 || Read<uint32_t>(model,0x0C)!=8) return;
-        pair.motion.point=Read<h3_upper::V>(biped,kHalo3ObjectPositionOffset);
-        pair.floorReady=std::isfinite(pair.motion.point.z);
+        pair.motion.point=pair.simulation;
         pair.bank.scale=scale;
         pair.bankReady=ReadShoulderPair(rig,biped,pair.bank,&pair.root,pair.rootReady,pair.motion);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
-        pair.motion={}; pair.floorReady=false; pair.bankReady=pair.rootReady=pair.bindReady=false;
+        pair.motion={}; pair.bankReady=pair.rootReady=pair.bindReady=false;
     }
 }
 
@@ -160,6 +163,62 @@ static float LocalStanceDrop(const uint8_t* biped) noexcept {
         if(Halo3PhysicalCrouchReduction(biped,def,drop)) return drop;
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return -1.f;
+}
+
+// A carried support item uses a third-person director. Retain only the
+// verified on-foot standing height, never the director's chase distance.
+struct LocalHeight {
+    uint32_t unit{},generation{};
+    uint64_t epoch{};
+    float scale{},metres{};
+};
+static thread_local LocalHeight onFootHeight{};
+
+bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation,
+                           uint32_t item,const void* camera,float* output) noexcept {
+    if(!camera || !g_baseCamValid.load(std::memory_order_acquire)) return false;
+    const float scale=g_worldScale.load(std::memory_order_relaxed);
+    if(!(scale>=.01f && scale<=10.f)) return false;
+    const auto raw=Read<h3_upper::V>(body,kHalo3ObjectPositionOffset);
+    const auto marker=h3_upper::Read3(output);
+    const auto eye=Read<h3_upper::V>(camera);
+    const auto gaze=Read<h3_upper::V>(camera,0x0C);
+    const auto up=Read<h3_upper::V>(camera,0x18);
+    const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
+    const auto lean=h3_upper::SuitPose::Sub(eye,base);
+    const float drop=LocalStanceDrop(body);
+    if(!std::isfinite(raw.x+raw.y+raw.z+gaze.x+gaze.y+gaze.z+up.x+up.y+up.z) ||
+       !(h3_upper::SuitPose::Dot(gaze,gaze)>.5f) ||
+       !(h3_upper::SuitPose::Dot(lean,lean)<scale*scale) || !(drop>=0 && drop<=1.2f*scale)) return false;
+    static thread_local h3_upper::History history{};
+    static thread_local h3_upper::Travel travel{};
+    static thread_local h3_upper::ViewTrim trim{};
+    static thread_local float units{},standing{};
+    const auto epoch=g_fpStereoSolveScope.anatomicalTracking.referenceEpoch;
+    const int64_t now=int64_t(pair.timeUs)*1000;
+    const float dt=units==scale ? history.Interval(unit,generation,item,pair.nonce,epoch,now) : 0.f;
+    if(!dt) {
+        const auto& h=onFootHeight;
+        const bool same=h.unit==unit && h.generation==generation && h.epoch==epoch && h.scale==scale;
+        standing=same ? h.metres : (marker.z-raw.z+drop)/scale;
+        if(!(standing>.5f && standing<3.5f)) return false;
+        trim={};
+    }
+    units=scale;
+    history={unit,generation,item,pair.nonce,epoch,now,{},{},{}};
+    travel=h3_upper::mccvr_h3_travel(travel,raw,scale,dt);
+    if(!travel.live) return false;
+    trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
+              g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
+    auto anchor=travel.position;
+    anchor.z+=standing*scale-drop;
+    const auto point=h3_upper::EyePoint(anchor,lean,trim.offset);
+    if(!std::isfinite(point.x+point.y+point.z)) return false;
+    // Mesh history follows locomotion only. Looking or leaning must not
+    // drag the gun and hands through the eye.
+    h3_upper::Write3(pair.eyeOrigin,anchor);
+    h3_upper::Write3(output,point);
+    return true;
 }
 
 // Use a separate clock from arm IK. The headset and calibration stay live
@@ -184,23 +243,30 @@ bool IndependentEye(const uint8_t* biped,const void* camera,float scale,float* o
     history={pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now,{},{},{}};
     PrepareDrawBank(biped,scale);
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
-    auto motion=pair.motion;
-    motion.valid=motion.valid && g_baseCamValid.load(std::memory_order_acquire);
+    static thread_local h3_upper::Travel travel{};
+    const bool ready=pair.floorReady && g_baseCamValid.load(std::memory_order_acquire);
+    travel=ready ? h3_upper::mccvr_h3_travel(travel,pair.simulation,scale,dt) : h3_upper::Travel{};
+    // The bank still supplies the native orientation for undoing animation.
+    // Never use its pelvis position as the motion source for a decoupled eye.
+    auto& motion=pair.motion;
+    motion.valid=travel.live!=0;
+    if(motion.valid) motion.point=travel.position;
     trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
               g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
     trim.correction=anchor.Step(motion,base,scale,dt);
     static thread_local h3_upper::Elevation elevation{};
-    // A transient raw vs drawn yaw disagreement only invalidates XY.
-    // The independently sampled simulation floor is still usable.
-    const bool floorReady=pair.floorReady && g_baseCamValid.load(std::memory_order_acquire);
-    const float drop=floorReady ? LocalStanceDrop(biped) : -1.f;
-    elevation=floorReady ? h3_upper::mccvr_h3_elevation(elevation,motion.point.z,
-        base.z,drop,scale,dt) : h3_upper::Elevation{};
+    const float drop=travel.live ? LocalStanceDrop(biped) : -1.f;
+    elevation=travel.live ? h3_upper::mccvr_h3_elevation(elevation,travel.raw.z,
+        travel.position.z,base.z,drop,scale,dt) : h3_upper::Elevation{};
     pair.elevation=elevation;
+    if(elevation.stance && drop>=0.f)
+        onFootHeight={pair.seatUnit,pair.seatGeneration,epoch,scale,elevation.standing};
     trim.correction.z=elevation.correction;
     pair.sample.phase=elevation.phase;
     pair.sample.stance=elevation.stance && drop>=0.f;
-    pair.sample.floorZ=motion.point.z;
+    pair.sample.floorZ=travel.raw.z;
+    pair.sample.raw=travel.raw;
+    pair.sample.twoHand=g_fpStereoSolveScope.twoHandAimActive;
     pair.sample.renderZ=elevation.rendered;
     pair.sample.dropZ=drop;
     const auto point=h3_upper::EyePoint(eye,trim.correction,trim.offset);
@@ -327,7 +393,7 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     }
     pair.sample.pitch=hand.z;
     pair.sample.hand=hand;
-    if(!lower) hand={};
+    if(!lower || pair.independent) hand={};
     static thread_local h3_upper::V lastOrigin{},velocity{};
     static thread_local bool hadDrawOrigin=false;
     const bool drawn=motion.valid && anchorValid;

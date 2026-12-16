@@ -55,13 +55,21 @@ inline V EyePoint(V tracked,V delta,V trim) noexcept {
     return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+delta.z+trim.z};
 }
 
+// Simulated player translation only. One sample per stereo pair. Head
+// displacement and native crouch are applied after this step.
+struct Travel {
+    V raw{},stage{},position{};
+    uint32_t live{};
+};
+static_assert(sizeof(Travel)==40);
 struct Elevation {
-    float floor{},standing{},quiet{},age{},weight{},correction{},rendered{},elapsed{},period{};
+    float floor{},standing{},quiet{},age{},weight{},correction{},rendered{};
     uint32_t phase{},live{},stance{};
 };
-static_assert(sizeof(Elevation)==48);
+static_assert(sizeof(Elevation)==40);
 #if HALOMCCVR_RUST_IK
-extern "C" Elevation mccvr_h3_elevation(Elevation,float,float,float,float,float) noexcept;
+extern "C" Travel mccvr_h3_travel(Travel,V,float,float) noexcept;
+extern "C" Elevation mccvr_h3_elevation(Elevation,float,float,float,float,float,float) noexcept;
 #endif
 
 struct BodyInput {

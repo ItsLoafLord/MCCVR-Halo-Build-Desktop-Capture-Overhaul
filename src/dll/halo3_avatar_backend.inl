@@ -46,6 +46,7 @@ struct Runtime {
     std::atomic<int> frontMm{0};
     std::atomic<uint64_t> frontHidden{0},suitPairs{0};
     std::atomic<uint64_t> chestPairs{0}, chestDraws{0}, missingChest{0};
+    std::atomic<uint64_t> carriedStable{0},carriedMarker{0};
     std::atomic<uint64_t> carriedGunSamples{0},carriedBodySamples{0};
     std::atomic<uint64_t> seatDrawn{0},seatRefused{0},seatLegs{0}; // a seat's body (SeatBodyRegions)
     // A camera's "hideRegions" (VehicleHideRegions): rows of the seat's vehicle drawn without them, and rows of it that
@@ -110,7 +111,8 @@ struct JointProbe {
 struct PoseSample {
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
-    bool submittedRoot{},learnedRoot{};
+    bool submittedRoot{},learnedRoot{},twoHand{},airPlan{};
+    h3_upper::V raw{};
     unsigned rebased[2]{};
     h3_upper::V tracked{},trim{},origin{},base{};
     float dt{};
@@ -172,11 +174,12 @@ struct Pair {
     h3_upper::SuitPose pelvis{};
     PoseSample sample{};
     h3_upper::Elevation elevation{};
-    bool rootChosen=false,floorReady=false;
+    bool rootChosen=false,floorReady=false,checkedAir=false;
     h3_upper::SuitPose bankPelvis{};
     JointProbe probes[jointCount]{};
     uint64_t (*poseClock)()=nullptr;
     h3_upper::ViewTrim view{};
+    h3_upper::V simulation{};
     h3_upper::DrawOrigin motion{};
     h3_upper::BodyInput bank{};
     h3_upper::V root{},rootForward{},rootLeft{};
@@ -194,7 +197,7 @@ struct Pair {
     float upperScale{},upperDt{};
     h3_upper::V previousBend[2]{};
     bool chestModelValid=false;
-    bool chestOnly=false, hideCarriedChest=false;
+    bool chestOnly=false, hideCarriedChest=false, carriedClearance=false;
     bool headCamera=false; // carried weapon or the local player's fallen body
     uint32_t seatUnit=UINT32_MAX,seatGeneration=0;
     // A CAMERA'S "hideRegions" (halo3_vehicle_parts.inl): the seat's vehicle, its render model's tag index and region
@@ -649,11 +652,51 @@ struct LegLayout {
     float scale{};
     unsigned index[jointCount]{},hits[jointCount]{};
 };
+inline constexpr unsigned allLegJoints=(1u<<jointCount)-1;
+inline thread_local LegLayout legLayouts[16]{};
+inline unsigned VerifiedJoints(const LegLayout& l) noexcept {
+    unsigned mask=0;
+    for(unsigned j=0;j<jointCount;++j)
+        if(l.hits[j]>=3 && l.index[j]<l.bytes/sizeof(halo3_avatar::GpuMatrix)) mask|=1u<<j;
+    return mask;
+}
+
+// A compact mesh may contain only a shin or foot. Decide on the union
+// across the preceding pair before writing the first mesh of either eye.
+// A missing chain at takeoff keeps the rigid pelvis for the whole flight.
+struct AirPlan {
+    uint64_t nonce{},epoch{};
+    uint32_t generation{},unit{},model{};
+    float scale{};
+    bool enabled{};
+    void BeginFlight(const UploadScope& u) noexcept {
+        if(pair.checkedAir) return;
+        pair.checkedAir=true;
+        if(!pair.elevation.live || !pair.elevation.phase) { *this={}; pair.sample.airPlan=false; return; }
+        const bool continuing=nonce && nonce+1==pair.nonce && epoch==pair.sample.epoch &&
+            generation==pair.seatGeneration && unit==u.object && model==u.model &&
+            scale==pair.upperScale && pair.sample.dt>0;
+        unsigned coverage=0;
+        for(const auto& l:legLayouts) {
+            if(l.nonce && l.nonce+1==pair.nonce && l.epoch==pair.sample.epoch &&
+               l.generation==pair.seatGeneration && l.unit==u.object &&
+               l.model==u.model && l.scale==pair.upperScale) coverage|=VerifiedJoints(l);
+        }
+        bool ready=pair.sample.dt>0 && pair.sample.available==allLegJoints &&
+                   coverage==allLegJoints && pair.bankPelvis.active;
+        for(const auto& probe:pair.probes)
+            ready=ready && Halo4FloatingTransformValid(probe.skin);
+        enabled=ready && (!continuing || enabled);
+        nonce=pair.nonce;epoch=pair.sample.epoch;generation=pair.seatGeneration;
+        unit=u.object;model=u.model;scale=pair.upperScale;
+        pair.sample.airPlan=enabled;
+    }
+};
+inline thread_local AirPlan airPlan{};
 inline LegLayout& LearnLegLayout(const halo3_avatar::GpuMatrix* original,unsigned count,
                                  const UploadScope& u) noexcept {
-    static thread_local LegLayout layouts[16]{};
-    auto* slot=layouts;
-    for(auto& entry:layouts) {
+    auto* slot=legLayouts;
+    for(auto& entry:legLayouts) {
         if(entry.model==u.model && entry.mesh==u.meshRegion && entry.bytes==u.bytes &&
            entry.unit==u.object && entry.generation==pair.seatGeneration &&
            entry.scale==pair.upperScale && entry.epoch==pair.sample.epoch) {
@@ -668,9 +711,13 @@ inline LegLayout& LearnLegLayout(const halo3_avatar::GpuMatrix* original,unsigne
        l.mesh!=u.meshRegion || l.bytes!=u.bytes || l.unit!=u.object ||
        l.generation!=pair.seatGeneration || l.scale!=pair.upperScale ||
        l.epoch!=pair.sample.epoch) l={};
+    // The layout belongs to the mesh, not to the animation. A pose
+    // crossing the bank for a single frame must not retrain a flying leg.
+    const bool frozen=pair.sample.airPlan && l.nonce!=0;
     l.nonce=pair.nonce;l.epoch=pair.sample.epoch;l.scale=pair.upperScale;
     l.unit=u.object;l.generation=pair.seatGeneration;
     l.model=u.model;l.mesh=u.meshRegion;l.bytes=u.bytes;
+    if(frozen) return l;
     for(unsigned j=0;j<jointCount;++j) {
         if(!(pair.sample.available&(1u<<j))) {l.hits[j]=0;continue;}
         unsigned found=count;
@@ -702,7 +749,8 @@ inline h3_upper::V SkinPoint(const halo3_avatar::GpuMatrix& m,h3_upper::V b) noe
 // switch. Reject the whole mesh on disagreement, never half a chain.
 inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& original,
                                  halo3_avatar::GpuPose& out,unsigned count) noexcept {
-    if(!pair.bankPelvis.active || !pair.elevation.phase || !pair.elevation.live) return 0;
+    if(!pair.bankPelvis.active || !pair.elevation.phase || !pair.elevation.live ||
+       !pair.sample.airPlan || pair.sample.available!=allLegJoints) return 0;
     using Pose=h3_upper::SuitPose;
     unsigned mask=0;
     halo3_avatar::GpuMatrix next[jointCount]{};
@@ -726,7 +774,12 @@ inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& 
             if(!(std::fabs(Pose::Dot(v,v)-skin.scale*skin.scale)<.04f*skin.scale*skin.scale)) return 0;
         }
         const auto d=Pose::Sub(SkinPoint(next[j],probe.bind),SkinPoint(out[i],probe.bind));
-        if(!(Pose::Dot(d,d)<.45f*.45f*pair.upperScale*pair.upperScale)) return 0;
+        // An aim-driven foot can travel much farther than the pelvis
+        // during a turn. Check limb reach as well as the slot displacement.
+        const float limit=j<3 ? .45f : (j<5 ? .9f : 1.45f);
+        const auto limb=Pose::Sub(SkinPoint(next[j],probe.bind),pair.bankPelvis.center);
+        const float scale2=pair.upperScale*pair.upperScale;
+        if(!(Pose::Dot(d,d)<limit*limit*scale2 && Pose::Dot(limb,limb)<2.56f*scale2)) return 0;
         mask|=1u<<j;
     }
     for(unsigned j=0;j<jointCount;++j) if(mask&(1u<<j)) out[l.index[j]]=next[j];
@@ -760,8 +813,12 @@ void RotateLegUpload() noexcept {
         unsigned rebased=0;
         if(pair.independent && pair.fpOnly && u.object==pair.seatUnit && pair.pelvis.active &&
            pair.legRegions==3 && pair.legMask==3 && pair.sample.nonce && pair.sample.available) {
+            airPlan.BeginFlight(u);
             layout=&LearnLegLayout(original.data(),count,u);
             rebased=RebaseAirJoints(*layout,original,corrected,count);
+            // A layout or validation failure retires the plan for later
+            // pairs. Do not switch modes between eyes of the current pair.
+            if(pair.sample.airPlan && rebased!=VerifiedJoints(*layout)) airPlan.enabled=false;
         }
         writing=true;
         std::memcpy(u.mapped,corrected.data(),u.bytes);
@@ -1186,6 +1243,13 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
         else if(regions!=known->regions)why=3;
         else {
             uint16_t hidden=known->head, retained=0;
+            // Only the identified MP Spartan has separate pauldron rows.
+            // Keep the native arm mesh and the user's carried chest choice.
+            if(pair.carriedClearance && pair.carriedWeapon!=UINT32_MAX && !pair.chestOnly &&
+               checksum==0x1708080Eu && regions==8 && !halo3_chest::NativePass()) {
+                hidden|=uint16_t((1u<<5)|(1u<<7));
+                if(pair.hideCarriedChest) hidden|=0x0E;
+            }
             if (pair.chestOnly || pair.hideCarriedChest) {
                 const uint16_t chest=ChestRegionMask(tag,checksum,count,regions) & ~known->head;
                 if (pair.chestOnly && !chest) runtime.missingChest.fetch_add(1,std::memory_order_relaxed);
