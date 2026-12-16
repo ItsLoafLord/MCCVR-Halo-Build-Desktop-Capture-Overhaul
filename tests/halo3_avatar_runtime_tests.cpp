@@ -484,6 +484,32 @@ int main() {
             g_stereoEye.store(eye);UploadHook(mesh.data(),0);
             Check(Get<float>(submitted.data(),12)==.75f,"Reclaimer body-only upload corrected in both eyes");
         }
+        if(shared==0x1AACu) {
+            pair.legs.valid=0;
+            pair.nativeAnimation=pair.sample.nativeAnimation=true;
+            pair.animationScale=pair.upperScale=1;
+            pair.sample.available=1;
+            pair.probes[0].skin.translation[0]=carriedX;
+            pair.timeUs=100000;
+            halo3_chest::target=halo3_chest::Target::Color;
+            UploadHook(mesh.data(),0);
+            ++pair.nonce;pair.timeUs+=14000;carriedX=1.35f;
+            pair.probes[0].skin.translation[0]=carriedX;
+            pair.sample.seen[0]=0;
+            for(int eye : {1,0}) {
+                g_stereoEye.store(eye);UploadHook(mesh.data(),0);
+                const float x=Get<float>(submitted.data(),12);
+                Check(x>1.25f && x<1.35f,"stock legs interpolate a local animation step");
+            }
+            Check(pair.sample.seen[0]==1 && pair.sample.seen[1]==1 &&
+                  pair.sample.joints[0][0].x==pair.sample.joints[1][0].x &&
+                  pair.sample.rawJoint[0].x==carriedX,"stereo native joint telemetry");
+            ++pair.animationEpoch;++pair.nonce;pair.timeUs+=14000;
+            carriedX=1.25f;UploadHook(mesh.data(),0);
+            Check(Get<float>(submitted.data(),12)==carriedX,"recenter clears native animation history");
+            pair.nativeAnimation=false;pair.sample={};pair.legs.valid=1;
+            halo3_chest::target=halo3_chest::Target::Unknown;
+        }
         pair.pelvis={{1,0,1},{2,0,1},{0,1,0},{-1,0,0},{0,0,1},{1,0,0},1};
         pair.rootSkin.translation[0]=1.25f;
         pair.upperScale=1;

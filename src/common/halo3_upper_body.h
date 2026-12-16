@@ -91,6 +91,15 @@ inline V EyePoint(V tracked,V delta,V trim) noexcept {
     return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+delta.z+trim.z};
 }
 
+// Carry uses a third-person director, which can bypass on-foot recentering.
+// Game Z is vertical. Remove room travel before validating the lean radius.
+inline V CarryLean(V delta,bool locked) noexcept {
+    return locked ? V{0,0,delta.z} : delta;
+}
+inline V CarryOrigin(V filtered,DrawOrigin rendered) noexcept {
+    return rendered.valid ? V{rendered.point.x,rendered.point.y,filtered.z} : filtered;
+}
+
 // Simulated player translation only. One sample per stereo pair. Head
 // displacement and native crouch are applied after this step.
 struct Travel {

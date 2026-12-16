@@ -15,6 +15,7 @@ using WorldFn=void(__fastcall*)(uint32_t,uint8_t,uint32_t*,const void**,uint32_t
 using SubmitAFn=void(__fastcall*)(uintptr_t,void*,uint64_t,uint8_t,uint8_t,uint8_t);
 using SubmitBFn=void(__fastcall*)(uintptr_t,void*,uint8_t,uint8_t);
 struct Runtime {
+    std::atomic<uint64_t> carryLocked{0},carryRendered{0},nativeLegs{0},nativeChest{0};
     std::atomic<bool> enabled{false},faulted{false};
     std::atomic<uint32_t> callbacks{0},generation{0};
     std::atomic<uint64_t> posed{0},uploads{0},refusals{0},ordering{0},faults{0};
@@ -112,6 +113,8 @@ struct JointProbe {
     h3_upper::V bind{};
 };
 struct PoseSample {
+    bool nativeAnimation{};
+    h3_upper::V shoulder[2]{},plate{},rawJoint[jointCount]{};
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
     bool submittedRoot{},learnedRoot{},twoHand{},airPlan{},gunBody{},decoupled{};
@@ -144,6 +147,9 @@ inline void PublishPose(const PoseSample& sample) noexcept {
     slot.state.store(2,std::memory_order_release);
 }
 struct Pair {
+    bool nativeAnimation=false;
+    uint64_t animationEpoch{};
+    float animationScale{};
     halo3_chest::BodyMode bodyMode=halo3_chest::BodyMode::Separate;
     VisibilityPair visibility{};
     int overrideEye=-1,producerEye=-1;
@@ -302,6 +308,9 @@ bool LocalHeadEye() noexcept {
 // Each entry belongs to an exact native mesh and equipped item. The first
 // eye advances the filter. Subsequent passes use the same output for the pair.
 struct CarriedMeshPose {
+    uint64_t epoch{};
+    float scale{};
+    bool legs{};
     uint32_t generation{}, unit{}, weapon{}, object{}, model{}, meshRegion{}, bytes{};
     uint64_t nonce{}, timeUs{};
     float origin[3]{};
@@ -406,6 +415,7 @@ bool KeepWorldRow(const uint8_t* row) noexcept {
         prior.generation==pair.seatGeneration && prior.unit==pair.seatUnit &&
         prior.tag==v.tag && prior.NativeSlot()==slot;
 }
+bool TrackLegUpload() noexcept { return pair.legs.valid || pair.nativeAnimation; }
 bool CarriedUpload() noexcept {
     return (pair.chestOnly || pair.carriedWeapon != UINT32_MAX) && SeatBodyCurrent();
 }
@@ -454,12 +464,12 @@ void SelectCarriedMesh(void* mesh) noexcept {
         uint32_t modelId{},regionCount{};
         std::memcpy(&modelId,row+4,4);
         std::memcpy(&regionCount,row,4);
-        if(pair.chestOnly && pair.legs.valid && fp && local) {
+        if(pair.chestOnly && TrackLegUpload() && fp && local) {
             auto& counter=owner==pair.seatUnit ? runtime.fpLocal : runtime.fpHeld;
             counter.fetch_add(1,std::memory_order_relaxed);
         }
         unsigned selectedLeg=0xffff;
-        if(pair.chestOnly && pair.legs.valid && LocalHeadEye() && local &&
+        if(pair.chestOnly && TrackLegUpload() && LocalHeadEye() && local &&
            pair.isLegMesh && !pair.legConflict && pair.legTag==UINT32_MAX &&
            modelId!=UINT32_MAX && regionCount && regionCount<=halo3_avatar::RegionCapacity &&
            (pair.isLegMesh(modelId,regionCount,fp) ||
@@ -471,13 +481,13 @@ void SelectCarriedMesh(void* mesh) noexcept {
             pair.legRegions=regionCount;
             runtime.legMatches.fetch_add(1,std::memory_order_relaxed);
         }
-        if(pair.chestOnly && pair.legs.valid && fp && local && modelId!=pair.legTag) {
+        if(pair.chestOnly && TrackLegUpload() && fp && local && modelId!=pair.legTag) {
             runtime.fpRejected.fetch_add(1,std::memory_order_relaxed);
             runtime.lastFpModel.store(modelId,std::memory_order_relaxed);
             runtime.lastFpRegions.store(regionCount,std::memory_order_relaxed);
         }
         if (fp || (pair.legTag!=UINT32_MAX && modelId==pair.legTag)) {
-            if(!pair.chestOnly || !pair.legs.valid || !LocalHeadEye() || !local ||
+            if(!pair.chestOnly || !TrackLegUpload() || !LocalHeadEye() || !local ||
                pair.legConflict || pair.legTag==UINT32_MAX) return;
             uint32_t tag{},regions{},meshRegion{};
             std::memcpy(&tag,row+4,4);
@@ -554,6 +564,11 @@ inline bool MatchesPelvis(const halo3_avatar::GpuMatrix& m,const halo3_avatar::M
     }
     return true;
 }
+inline h3_upper::V SkinPoint(const halo3_avatar::GpuMatrix& m,h3_upper::V b) noexcept {
+    return {m[0]*b.x+m[1]*b.y+m[2]*b.z+m[3],
+            m[4]*b.x+m[5]*b.y+m[6]*b.z+m[7],
+            m[8]*b.x+m[9]*b.y+m[10]*b.z+m[11]};
+}
 // Match against the unmodified palette. Recover the joint in world space
 // from the outgoing matrix and its bind point, independent of mesh order.
 inline void ObserveLegMatrix(const halo3_avatar::GpuMatrix& before,
@@ -577,6 +592,8 @@ inline void ObserveLegMatrix(const halo3_avatar::GpuMatrix& before,
     };
     const h3_upper::V point{row(0),row(4),row(8)};
     if(!std::isfinite(point.x+point.y+point.z)) return;
+    if(!eye && f.nativeAnimation)
+        f.rawJoint[index]=SkinPoint(before,b);
     f.seen[eye]|=hits;
     f.joints[eye][index]=point;
 }
@@ -757,11 +774,6 @@ inline LegLayout& LearnLegLayout(const halo3_avatar::GpuMatrix* original,unsigne
         }
     return l;
 }
-inline h3_upper::V SkinPoint(const halo3_avatar::GpuMatrix& m,h3_upper::V b) noexcept {
-    return {m[0]*b.x+m[1]*b.y+m[2]*b.z+m[3],
-            m[4]*b.x+m[5]*b.y+m[6]*b.z+m[7],
-            m[8]*b.x+m[9]*b.y+m[10]*b.z+m[11]};
-}
 // Restore the articulated bank in the independent hip frame. Comparing
 // bind points after the ordinary correction bounds a stale slot or LOD
 // switch. Reject the whole mesh on disagreement, never half a chain.
@@ -806,6 +818,98 @@ inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& 
 
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
+// One history per verified mesh. Integrate in the moving biped frame
+// before the current armor fit, so headset trim and aim are never delayed.
+CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
+    const auto& u=uploadScope;
+    CarriedMeshPose* slot=nullptr;
+    for (auto& c : carriedMeshes) {
+        if (c.generation==pair.seatGeneration && c.unit==pair.seatUnit && c.epoch==pair.animationEpoch && c.scale==pair.animationScale &&
+            c.legs==u.legs && c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
+            c.meshRegion==u.meshRegion && c.bytes==u.bytes) { slot=&c; break; }
+        if (!slot || c.nonce<slot->nonce) slot=&c;
+    }
+    auto& c=*slot;
+    const bool same=c.generation==pair.seatGeneration && c.unit==pair.seatUnit && c.epoch==pair.animationEpoch && c.scale==pair.animationScale &&
+        c.legs==u.legs && c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
+        c.meshRegion==u.meshRegion && c.bytes==u.bytes;
+    if (!same || c.nonce!=pair.nonce) {
+        const bool continuous=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=(pair.nativeAnimation ? 1u : 2u) &&
+            (!pair.animationScale || (std::hypot(pair.eyeOrigin[0]-c.origin[0],pair.eyeOrigin[1]-c.origin[1])<.5f*pair.animationScale &&
+             std::fabs(pair.eyeOrigin[2]-c.origin[2])<.5f*pair.animationScale)) &&
+            pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
+        if (!continuous) c.used=0;
+        c.cursor=(c.cursor+1)%6;
+        if(c.used<6) ++c.used;
+        auto& latest=c.samples[c.cursor];
+        latest.us=pair.timeUs;
+        std::memcpy(latest.eye,pair.eyeOrigin,sizeof(latest.eye));
+        std::memcpy(latest.raw.data(),original.data(),u.bytes);
+        // All local meshes integrate the same 1/30 s interval in camera
+        // space. Midpoints between samples divide the interval. A held
+        // animation step advances every render even if the next key repeats.
+        unsigned frames=0;
+        float weights[6]{}, shifts[6][3]{};
+        uint64_t end=pair.timeUs;
+        const uint64_t begin=end>33333 ? end-33333 : 0;
+        for(unsigned i=0;i<c.used && end>begin;++i) {
+            const auto& sample=c.samples[(c.cursor+6-i)%6];
+            const auto mid=i+1<c.used ? (sample.us+c.samples[(c.cursor+5-i)%6].us)/2 : begin;
+            const auto start=mid>begin ? mid : begin;
+            weights[i]=float(end-start);
+            for(int j=0;j<3;++j) shifts[i][j]=pair.eyeOrigin[j]-sample.eye[j];
+            end=start;
+            ++frames;
+        }
+        for(size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone) {
+            auto result=original[bone];
+            float total=0;
+            const float zero[3]{};
+            for(unsigned i=frames;i>0;--i) {
+                const unsigned k=i-1;
+                auto value=c.samples[(c.cursor+6-k)%6].raw[bone];
+                for(int j=0;j<3;++j) value[j*4+3]+=shifts[k][j];
+                total+=weights[k];
+                result=i==frames ? value : halo3_avatar::SmoothCarriedBone(result,value,zero,weights[k]/total);
+            }
+            c.pose[bone]=result;
+        }
+        if(continuous && pair.nativeAnimation) {
+            auto& counter=u.legs ? runtime.nativeLegs : runtime.nativeChest;
+            counter.fetch_add(1,std::memory_order_relaxed);
+        } else if (continuous) {
+            auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
+            samples.fetch_add(1,std::memory_order_relaxed);
+        }
+        c.legs=u.legs;c.scale=pair.animationScale;c.epoch=pair.animationEpoch;
+        c.unit=pair.seatUnit; c.weapon=pair.carriedWeapon; c.generation=pair.seatGeneration;
+        c.object=u.object; c.model=u.model; c.meshRegion=u.meshRegion; c.bytes=u.bytes;
+        c.nonce=pair.nonce; c.timeUs=pair.timeUs;
+        std::memcpy(c.origin,pair.eyeOrigin,sizeof(c.origin));
+    }
+    return c;
+}
+void ObserveNativeLegs() noexcept {
+    const auto& u=uploadScope;
+    if(!LocalHeadEye() || pair.legConflict || u.model!=pair.legTag || !u.mapped ||
+       !LocalLegOwner(u.object,true) || !u.bytes || u.bytes%sizeof(halo3_avatar::GpuMatrix) ||
+       u.bytes>51*sizeof(halo3_avatar::GpuMatrix)) return;
+    const unsigned eye=unsigned(g_stereoEye.load(std::memory_order_relaxed));
+    if(eye>1) return;
+    halo3_avatar::GpuPose original;
+    __try {
+        std::memcpy(original.data(),u.mapped,u.bytes);
+        const bool filter=halo3_chest::target==halo3_chest::Target::Color &&
+            u.object==pair.seatUnit && pair.fpOnly && pair.legRegions==3 && pair.legMask==3;
+        const auto& result=filter ? AnimationPose(original).pose : original;
+        if(filter) std::memcpy(u.mapped,result.data(),u.bytes);
+        if(!filter && halo3_chest::target!=halo3_chest::Target::Color) return;
+        for(unsigned i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i)
+            ObserveLegMatrix(original[i],result[i],eye);
+        if(pair.poseClock && !pair.sample.firstWriteUs[eye])
+            pair.sample.firstWriteUs[eye]=pair.poseClock();
+    } __except(EXCEPTION_EXECUTE_HANDLER) {runtime.legRefused.fetch_add(1,std::memory_order_relaxed);}
+}
 void RotateLegUpload() noexcept {
     const auto& u=uploadScope;
     if(!LocalHeadEye() || pair.legConflict || u.model!=pair.legTag || !pair.legs.valid ||
@@ -906,7 +1010,10 @@ void OffsetChestUpload() noexcept {
         saved = true;
         if (rotate) {
             halo3_avatar::GpuPose corrected;
-            std::memcpy(corrected.data(),original.data(),u.bytes);
+            const bool filter=pair.nativeAnimation && LocalHeadEye() &&
+                halo3_chest::target==halo3_chest::Target::Color;
+            const auto& source=filter ? AnimationPose(original).pose : original;
+            std::memcpy(corrected.data(),source.data(),u.bytes);
             for (size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone)
                 if(!(pair.suit.active ? pair.suit.Apply(corrected[bone].data()) :
                      h3_upper::RotatePalette(corrected[bone].data(),pair.upperBody)) ||
@@ -938,70 +1045,12 @@ void FilterCarriedUpload() noexcept {
     const auto& u=uploadScope;
     if (!u.mapped || !u.bytes || u.bytes%sizeof(halo3_avatar::GpuMatrix) ||
         u.bytes>sizeof(halo3_avatar::GpuPose)) return;
-    CarriedMeshPose* slot=nullptr;
-    for (auto& c : carriedMeshes) {
-        if (c.generation==pair.seatGeneration && c.unit==pair.seatUnit &&
-            c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
-            c.meshRegion==u.meshRegion && c.bytes==u.bytes) { slot=&c; break; }
-        if (!slot || c.nonce<slot->nonce) slot=&c;
-    }
-    auto& c=*slot;
-    const bool same=c.generation==pair.seatGeneration && c.unit==pair.seatUnit &&
-        c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
-        c.meshRegion==u.meshRegion && c.bytes==u.bytes;
     halo3_avatar::GpuPose original;
     volatile bool backedUp=false;
     __try {
         std::memcpy(original.data(),u.mapped,u.bytes);
         backedUp=true;
-        if (!same || c.nonce!=pair.nonce) {
-            const bool continuous=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=2 &&
-                pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
-            if (!continuous) c.used=0;
-            c.cursor=(c.cursor+1)%6;
-            if(c.used<6) ++c.used;
-            auto& latest=c.samples[c.cursor];
-            latest.us=pair.timeUs;
-            std::memcpy(latest.eye,pair.eyeOrigin,sizeof(latest.eye));
-            std::memcpy(latest.raw.data(),original.data(),u.bytes);
-            // All local meshes integrate the same 1/30 s interval in camera
-            // space. Midpoints between samples divide the interval. A held
-            // animation step advances every render even if the next key repeats.
-            unsigned frames=0;
-            float weights[6]{}, shifts[6][3]{};
-            uint64_t end=pair.timeUs;
-            const uint64_t begin=end>33333 ? end-33333 : 0;
-            for(unsigned i=0;i<c.used && end>begin;++i) {
-                const auto& sample=c.samples[(c.cursor+6-i)%6];
-                const auto mid=i+1<c.used ? (sample.us+c.samples[(c.cursor+5-i)%6].us)/2 : begin;
-                const auto start=mid>begin ? mid : begin;
-                weights[i]=float(end-start);
-                for(int j=0;j<3;++j) shifts[i][j]=pair.eyeOrigin[j]-sample.eye[j];
-                end=start;
-                ++frames;
-            }
-            for(size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone) {
-                auto result=original[bone];
-                float total=0;
-                const float zero[3]{};
-                for(unsigned i=frames;i>0;--i) {
-                    const unsigned k=i-1;
-                    auto value=c.samples[(c.cursor+6-k)%6].raw[bone];
-                    for(int j=0;j<3;++j) value[j*4+3]+=shifts[k][j];
-                    total+=weights[k];
-                    result=i==frames ? value : halo3_avatar::SmoothCarriedBone(result,value,zero,weights[k]/total);
-                }
-                c.pose[bone]=result;
-            }
-            if (continuous) {
-                auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
-                samples.fetch_add(1,std::memory_order_relaxed);
-            }
-            c.unit=pair.seatUnit; c.weapon=pair.carriedWeapon; c.generation=pair.seatGeneration;
-            c.object=u.object; c.model=u.model; c.meshRegion=u.meshRegion; c.bytes=u.bytes;
-            c.nonce=pair.nonce; c.timeUs=pair.timeUs;
-            std::memcpy(c.origin,pair.eyeOrigin,sizeof(c.origin));
-        }
+        auto& c=AnimationPose(original);
         std::memcpy(u.mapped,c.pose.data(),u.bytes);
         if (pair.carriedOffset[0] || pair.carriedOffset[1] || pair.carriedOffset[2]) {
             auto* bytes=static_cast<uint8_t*>(u.mapped);
@@ -1014,7 +1063,6 @@ void FilterCarriedUpload() noexcept {
             }
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {
-        c.nonce=0;
         if (backedUp) {
             __try { std::memcpy(u.mapped,original.data(),u.bytes); }
             __except(EXCEPTION_EXECUTE_HANDLER) {}
@@ -1221,7 +1269,7 @@ __declspec(noinline) void SeatBodyRegions(void* model,void* info) {
             if(pair.chestOnly) {
                 // H3EK Chief fp_body carries only the lower body. Never infer
                 // identity from node count or from the world model alone.
-                if(pair.legs.valid && !extra && checksum==353376263u && count==51 && LocalHeadEye()) {
+                if(TrackLegUpload() && !extra && checksum==353376263u && count==51 && LocalHeadEye()) {
                     uint32_t id{},regions{};
                     std::memcpy(&id,bytes+4,4);
                     std::memcpy(&regions,bytes,4);
@@ -1435,7 +1483,7 @@ bool DirectPalette() noexcept {
     if (!LocalHeadEye() || u.model==UINT32_MAX || uint16_t(u.meshRegion)==UINT16_MAX) return false;
     if (!pair.chestOnly)
         return pair.carriedWeapon!=UINT32_MAX && (u.object==pair.seatUnit || u.object==pair.carriedWeapon);
-    if(u.legs) return pair.legs.valid && !pair.legConflict && LocalLegOwner(u.object,true) &&
+    if(u.legs) return TrackLegUpload() && !pair.legConflict && LocalLegOwner(u.object,true) &&
         u.model==pair.legTag && (u.meshRegion>>16)<pair.legRegions;
     const unsigned region=u.meshRegion>>16;
     return u.object==pair.seatUnit && pair.chestModelValid && u.model==pair.chestTag &&
@@ -1498,6 +1546,7 @@ void __fastcall CommitHook(int32_t slot,uint32_t baseRegister) {
                 if(u.object!=UINT32_MAX && CarriedUpload()) {
                     if(halo3_chest::NativePass())
                         runtime.shadowUploads.fetch_add(1,std::memory_order_relaxed);
+                    else if(u.legs && pair.nativeAnimation) ObserveNativeLegs();
                     else if(u.legs) RotateLegUpload();
                     else if(pair.chestOnly) {
                         if(direct) runtime.chestDirectCommits.fetch_add(1,std::memory_order_relaxed);

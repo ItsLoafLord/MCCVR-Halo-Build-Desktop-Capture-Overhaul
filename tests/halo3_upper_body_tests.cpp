@@ -13,6 +13,12 @@ static float Dist(V a,V b) {
     return std::sqrt(x*x+y*y+z*z);
 }
 int main() {
+    const V walk{1.7f,-1.3f,-.31f}, filteredFloor{1,2,3};
+    Check(Dist(CarryLean(walk,true),{0,0,-.31f})==0,"carry lock retains crouch beyond a metre");
+    Check(Dist(CarryLean(walk,false),walk)==0,"unlocked carry retains room movement");
+    Check(Dist(CarryOrigin(filteredFloor,{}),filteredFloor)==0,"missing carry rig uses simulation filter");
+    Check(Dist(CarryOrigin(filteredFloor,{{4,5,6},1,0,true}),{4,5,3})==0,"carry XY follows rendered player");
+
     Check(NearEye({}, {-.3f,0,0}, {.3f,0,0}, .15f),"arm crosses eye between joints");
     Check(!NearEye({}, {.3f,0,0}, {.6f,0,0}, .15f),"distant arm remains visible");
     Check(NearEye({}, {.1f,0,0}, {.1f,0,0}, .15f),"zero length at the eye");

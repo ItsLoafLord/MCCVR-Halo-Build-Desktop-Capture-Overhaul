@@ -1609,7 +1609,7 @@ namespace
         if (SectionHeader("Roomscale##section", ImGuiTreeNodeFlags_None))
         {
         changed |= ImGui::Checkbox("Horizontal body lock (lock view over body)", &g_config.horizontal_body_lock);
-        ImGui::TextDisabled("Locks horizontal (X/Z) position to your character body on foot so you can't drift off\n"
+        ImGui::TextDisabled("Locks horizontal movement on foot and while carrying H3 turrets so you can't drift off\n"
                             "your hitbox or clip walls (Forefront-style). Keeps full head rotation, vertical height /\n"
                             "physical crouch, and 1:1 hand reach. Pauses synthetic roomscale walking while active.");
         SettingGap();

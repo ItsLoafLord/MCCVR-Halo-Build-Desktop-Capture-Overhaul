@@ -86,7 +86,7 @@ bool ReadShoulderPair(const ShoulderRig& rig,const uint8_t* biped,h3_upper::Body
             haveRoot=true;
             // The bind inverse maps model axes into root space. Composing it
             // with the rendered root removes the skeleton's local bone axes.
-            if(g_config.halo3_vr_legs && rig.root==0) {
+            if(pair.chestOnly && (g_config.halo3_vr_legs || g_config.halo3_decoupled_hmd) && rig.root==0) {
                 const auto* definition=Halo3LoadedTagDefinition(rig.tag);
                 const auto* nodes=definition ? Block(definition,0x34) : nullptr;
                 if(nodes && Read<int16_t>(nodes,4)==-1) {
@@ -173,6 +173,19 @@ struct LocalHeight {
 };
 static thread_local LocalHeight onFootHeight{};
 
+// Keep the vertical filter warm across a pickup/drop for the same biped.
+// This cache contains locomotion only, never the director or headset pose.
+static h3_upper::Travel BodyTravel(h3_upper::V raw,float scale,uint64_t epoch,int64_t now) noexcept {
+    static thread_local h3_upper::Travel travel{};
+    static thread_local h3_upper::History previous{};
+    static thread_local float units{};
+    const float dt=units==scale ? previous.Interval(pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now) : 0.f;
+    previous={pair.seatUnit,pair.seatGeneration,0,pair.nonce,epoch,now,{},{},{}};
+    units=scale;
+    travel=h3_upper::mccvr_h3_travel(travel,raw,scale,dt);
+    return travel;
+}
+
 bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation,
                            uint32_t item,const void* camera,float* output,bool measured) noexcept {
     if(!camera || !g_baseCamValid.load(std::memory_order_acquire)) return false;
@@ -184,13 +197,13 @@ bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation
     const auto gaze=Read<h3_upper::V>(camera,0x0C);
     const auto up=Read<h3_upper::V>(camera,0x18);
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
-    const auto lean=h3_upper::SuitPose::Sub(eye,base);
+    const bool locked=g_config.horizontal_body_lock;
+    const auto lean=h3_upper::CarryLean(h3_upper::SuitPose::Sub(eye,base),locked);
     const float drop=LocalStanceDrop(body);
     if(!std::isfinite(raw.x+raw.y+raw.z+gaze.x+gaze.y+gaze.z+up.x+up.y+up.z) ||
        !(h3_upper::SuitPose::Dot(gaze,gaze)>.5f) ||
        !(h3_upper::SuitPose::Dot(lean,lean)<scale*scale) || !(drop>=0 && drop<=1.2f*scale)) return false;
     static thread_local h3_upper::History history{};
-    static thread_local h3_upper::Travel travel{};
     static thread_local h3_upper::ViewTrim trim{};
     static thread_local float units{},standing{};
     const auto epoch=g_fpStereoSolveScope.anatomicalTracking.referenceEpoch;
@@ -206,11 +219,16 @@ bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation
         if(!(standing>.5f && standing<3.5f)) return false;
         trim={};
     }
-    travel=h3_upper::mccvr_h3_travel(travel,raw,scale,dt);
+    pair.seatUnit=unit;
+    pair.seatGeneration=generation;
+    PrepareDrawBank(body,scale);
+    const auto travel=BodyTravel(raw,scale,epoch,now);
     if(!travel.live) return false;
     trim.Step(gaze,up,scale,dt,g_config.halo3_head_forward_cm,
               g_config.halo3_head_up_cm,g_config.halo3_look_down_cm);
-    auto anchor=travel.position;
+    auto anchor=h3_upper::CarryOrigin(travel.position,pair.motion);
+    pair.animationEpoch=epoch;
+    pair.animationScale=scale;
     anchor.z+=standing*scale-drop;
     const auto point=h3_upper::EyePoint(anchor,lean,trim.offset);
     if(!std::isfinite(point.x+point.y+point.z)) return false;
@@ -219,6 +237,8 @@ bool CarriedIndependentEye(const uint8_t* body,uint32_t unit,uint32_t generation
     units=scale;
     history={unit,generation,item,pair.nonce,epoch,now,{},{},{}};
     h3_upper::Write3(pair.eyeOrigin,anchor);
+    if(locked) runtime.carryLocked.fetch_add(1,std::memory_order_relaxed);
+    if(pair.motion.valid) runtime.carryRendered.fetch_add(1,std::memory_order_relaxed);
     h3_upper::Write3(output,point);
     return true;
 }
@@ -288,9 +308,8 @@ bool PrepareOnFoot(const uint8_t* biped,const void* camera,float scale,float* ou
     history={pair.seatUnit,pair.seatGeneration,unsigned(decoupled),pair.nonce,epoch,now,{},{},{}};
     PrepareDrawBank(biped,scale);
     const h3_upper::V base{g_baseCamX.load(),g_baseCamY.load(),g_baseCamZ.load()};
-    static thread_local h3_upper::Travel travel{};
     const bool ready=pair.floorReady && g_baseCamValid.load(std::memory_order_acquire);
-    travel=ready ? h3_upper::mccvr_h3_travel(travel,pair.simulation,scale,dt) : h3_upper::Travel{};
+    const auto travel=ready ? BodyTravel(pair.simulation,scale,epoch,now) : h3_upper::Travel{};
     // InterpolateOrigin already subtracts the raw pelvis offset. Keep its
     // native XY timing and axes. Filter only floor height for elevation.
     auto& motion=pair.motion;
@@ -565,6 +584,20 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
     runtime.eyeForwardMm.store(int((applied.x*flat.x+applied.y*flat.y)*1000.f/scale),std::memory_order_relaxed);
     runtime.eyeUpMm.store(int(applied.z*1000.f/scale),std::memory_order_relaxed);
     runtime.clearanceMm.store(int(pair.alignment.clearance*1000.f),std::memory_order_relaxed);
+    if(!lower && pair.independent && drawn && pair.bindReady && pair.sample.available &&
+       pair.suit.active && pair.armorOnly) {
+        pair.nativeAnimation=true;
+        pair.timeUs=pair.sample.viewUs;
+        pair.animationEpoch=pair.sample.epoch;
+        pair.animationScale=scale;
+        h3_upper::Write3(pair.eyeOrigin,origin);
+        pair.sample.shoulder[0]=input.left;
+        pair.sample.shoulder[1]=input.right;
+        pair.sample.plate=pair.alignment.Bend(pair.suit.Transform(
+            {(input.left.x+input.right.x)*.5f,(input.left.y+input.right.y)*.5f,
+             (input.left.z+input.right.z)*.5f},true));
+        pair.sample.nativeAnimation=true;
+    }
     pair.upperBody=pose;
     pair.upperDt=input.dt;
     pair.upperScale=scale;

@@ -83,6 +83,8 @@ void ReportIndependentPose() {
     struct GripStats {unsigned air{},plan{},full{},partial{},root{};float peakEye{},peakRaw{},peakTravel{};};
     GripStats grip[2]{};
     unsigned peaks[6]{},both[jointCount]{},oneEye=0,ambiguous=0,ready=0;
+    unsigned nativeSteps=0;
+    float rawPeak=0,filteredPeak=0,shoulderPeak=0,platePeak=0;
     float maxStereo=-1,maxError=-1;
     auto length=[](h3_upper::V a,h3_upper::V b) {
         auto d=h3_upper::SuitPose::Sub(a,b);
@@ -129,6 +131,20 @@ void ReportIndependentPose() {
            f.epoch==last.epoch && f.scale==last.scale && f.scale>0) {
             const float mm=1000.f/f.scale;
             const auto sub=h3_upper::SuitPose::Sub;
+            if(f.nativeAnimation && last.nativeAnimation) {
+                const auto relativeStep=[&](h3_upper::V a,h3_upper::V b) {
+                    return length(sub(a,f.origin),sub(b,last.origin))*mm;
+                };
+                for(unsigned side=0;side<2;++side)
+                    shoulderPeak=(std::max)(shoulderPeak,relativeStep(f.shoulder[side],last.shoulder[side]));
+                platePeak=(std::max)(platePeak,relativeStep(f.plate,last.plate));
+                const unsigned valid=shared&last.seen[0]&last.seen[1];
+                if(valid) ++nativeSteps;
+                for(unsigned k=0;k<jointCount;++k) if(valid&(1u<<k)) {
+                    rawPeak=(std::max)(rawPeak,relativeStep(f.rawJoint[k],last.rawJoint[k]));
+                    filteredPeak=(std::max)(filteredPeak,relativeStep(f.joints[0][k],last.joints[0][k]));
+                }
+            }
             s.trim=length(f.trim,last.trim)*mm;
             if(f.drawn && last.drawn) {
                 const auto head=sub(f.tracked,f.base),prevHead=sub(last.tracked,last.base);
@@ -224,6 +240,10 @@ void ReportIndependentPose() {
             "peak mm raw/travel/eye=%.2f/%.2f/%.2f",i,g.air,g.plan,g.full,g.partial,g.root,
             g.peakRaw,g.peakTravel,g.peakEye);
     }
+    const auto legs=runtime.nativeLegs.exchange(0), chest=runtime.nativeChest.exchange(0);
+    if(legs || chest || nativeSteps) LOG("Halo 3 native animation: filtered leg/chest meshes=%llu/%llu "
+        "stereo steps=%u peak relative mm joints before/after=%.2f/%.2f shoulders/torso pivot=%.2f/%.2f",
+        legs,chest,nativeSteps,rawPeak,filteredPeak,shoulderPeak,platePeak);
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);
@@ -628,7 +648,7 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                     const unsigned why=BeginUpperBody(biped,centerCamera,x,y,scale);
                     runtime.linkedTimeUs.fetch_add(Sight_NowUs()-start,std::memory_order_relaxed);
                     runtime.linkedRequested.fetch_add(1,std::memory_order_relaxed);
-                    if(!why && pair.legs.valid) RememberLocalFpOwners(unit);
+                    if(!why && TrackLegUpload()) RememberLocalFpOwners(unit);
                     if(!why) {
                         runtime.linkedPoses.fetch_add(1,std::memory_order_relaxed);
                         pair.linkedView=true;
@@ -1098,7 +1118,8 @@ void ReportHalo3Avatar() {
         const auto stable=r.carriedStable.exchange(0,std::memory_order_relaxed);
         const auto marker=r.carriedMarker.exchange(0,std::memory_order_relaxed);
         if (body||gun||stable||marker) LOG("Halo 3 carried pose: filtered local body meshes=%llu, weapon meshes=%llu "
-            "independent/marker pairs=%llu/%llu",body,gun,stable,marker);
+            "independent/marker pairs=%llu/%llu locked/rendered=%llu/%llu",body,gun,stable,marker,
+            r.carryLocked.exchange(0),r.carryRendered.exchange(0));
     }
     // A seat's body, at most every 5 s while it is drawn.
     static uint64_t seatShown[3]{};
