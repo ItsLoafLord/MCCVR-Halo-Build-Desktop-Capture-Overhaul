@@ -835,6 +835,7 @@ struct Config
     bool halo3_adaptive_chest = true;
     bool halo3_follow_head = false;
     bool halo3_decoupled_hmd = false;
+    int halo3_camera_motion = 0; // decoupled only: native XYZ, native Z, Build 102
     int halo3_look_down_cm = 6;
     int halo3_ragdoll_forward_cm = 10;
     int halo3_head_smoothing = 75;

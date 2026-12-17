@@ -3636,7 +3636,12 @@ namespace
                     changed=true;
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Anchor to movement and keep headset lean even when arm tracking drops. L3+R3 still recenters. F1 only toggles the menu.");
+                    ImGui::SetTooltip("Keep headset rotation separate from weapon aim. Camera movement selects the position source.");
+                if (g_config.halo3_decoupled_hmd) {
+                    const char* movement[]{"Native movement","Native height","Build 102"};
+                    changed |= Combo("Camera movement", &g_config.halo3_camera_motion, movement, 3);
+                    ImGui::TextWrapped("Native movement keeps Halo's position on all axes. Native height keeps Halo's vertical motion and centers horizontal movement over the body. Build 102 also reconstructs height.");
+                }
                 bool follow=g_config.halo3_follow_head && !g_config.halo3_decoupled_hmd;
                 if (ImGui::Checkbox("Follow Spartan head position (camera only)", &follow)) {
                     g_config.halo3_follow_head=follow;
@@ -3659,15 +3664,17 @@ namespace
                 changed |= ImGui::Checkbox("Chest armor only", &g_config.halo3_linked_armor_only);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Hide the shared body mesh. Turn this off if the armor leaves gaps or disappears.");
-                if (!g_config.halo3_vr_legs) {
+                if (!g_config.halo3_vr_legs && g_config.halo3_decoupled_hmd && g_config.halo3_camera_motion==2) {
                     const char* filters[]{"Native","Build 100","Improved Build 101"};
                     changed |= Combo("Leg smoothing", &g_config.halo3_leg_smoothing_mode, filters, 3);
                     if (g_config.halo3_leg_smoothing_mode)
                         changed |= vr_menu::SliderInt("Leg smoothing strength", &g_config.halo3_leg_smoothing_strength, 0, 100, "%d%%");
-                    if (!g_config.halo3_decoupled_hmd || !g_config.halo3_upright_torso || !g_config.halo3_linked_armor_only)
-                        ImGui::TextWrapped("Leg smoothing needs Decoupled HMD camera, Upright VR torso and Chest armor only.");
+                    if (!g_config.halo3_upright_torso || !g_config.halo3_linked_armor_only)
+                        ImGui::TextWrapped("Leg smoothing needs Upright VR torso and Chest armor only.");
                     else
-                        ImGui::TextWrapped("Native or 0% leaves the leg animation untouched. Build 100 follows movement. Improved Build 101 tracks the pelvis when available.");
+                        ImGui::TextWrapped("Native or 0%% leaves the leg animation untouched. Build 100 follows movement. Improved Build 101 tracks the pelvis when available.");
+                } else if (!g_config.halo3_vr_legs) {
+                    ImGui::TextDisabled("Native leg animation. Saved smoothing applies only to Build 102 movement.");
                 }
                 const char* modes[]{"Separate native body","Filter both (Build 89)","Native body only"};
                 int mode=int(halo3_chest::bodyMode.load(std::memory_order_relaxed));

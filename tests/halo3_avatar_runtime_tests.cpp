@@ -479,8 +479,10 @@ int main() {
             pair.probes[j].skin.translation[2]=z;
             raw[6-j]={1,0,0,0,0,1,0,0,0,0,1,z};
         }
+        auto camera=h3_upper::CameraMotion::Build102;
         auto draw=[&](unsigned frame,int mode=2,int strength=100,unsigned available=allLegJoints) {
             pair.sample={};
+            pair.sample.cameraMotion=camera;
             pair.sample.available=available;
             pair.sample.legMode=mode;
             pair.sample.legStrength=strength;
@@ -546,6 +548,22 @@ int main() {
         raw[3][3]=0.f;
         draw(821,1,0);
         Check(pair.sample.nativeBypass && skin==raw,"zero strength is exact bypass");
+        for(auto movement : {h3_upper::CameraMotion::NativeXYZ,h3_upper::CameraMotion::NativeZ,
+                             h3_upper::CameraMotion::Linked}) {
+            camera=movement;
+            pair.elevation.phase=0;
+            raw[3][3]=0.f;
+            const auto start=unsigned(pair.nonce)+1;
+            draw(start);draw(start+1);draw(start+2);
+            pair.elevation.phase=2;
+            raw[3][3]=.13f;
+            draw(start+3);
+            Check(pair.sample.nativeBypass && !pair.sample.nativePelvis && !pair.sample.nativeFallback &&
+                  skin==raw,"camera comparisons bypass saved leg smoothing");
+            Check(pair.sample.seen[0]==allLegJoints && pair.sample.seen[1]==allLegJoints &&
+                  pair.sample.joints[0][3].x==.13f && pair.sample.joints[1][3].x==.13f,
+                  "unmodified airborne pose measured for each camera in both eyes");
+        }
         halo3_chest::target=halo3_chest::Target::Unknown;
     }
     for(const uint32_t shared : {0x1AACu,0x1FA5u}) {
@@ -573,6 +591,7 @@ int main() {
         if(shared==0x1AACu) {
             pair.legs.valid=0;
             pair.nativeAnimation=pair.sample.nativeAnimation=true;
+            pair.sample.cameraMotion=h3_upper::CameraMotion::Build102;
             pair.animationScale=pair.upperScale=1;
             pair.sample.available=1;
             pair.probes[0].skin.translation[0]=carriedX;

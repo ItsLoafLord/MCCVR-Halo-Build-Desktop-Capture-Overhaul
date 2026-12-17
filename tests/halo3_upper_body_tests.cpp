@@ -13,6 +13,23 @@ static float Dist(V a,V b) {
     return std::sqrt(x*x+y*y+z*z);
 }
 int main() {
+    Check(SelectMotion(false,2)==CameraMotion::Linked && SelectMotion(true,0)==CameraMotion::NativeXYZ &&
+          SelectMotion(true,1)==CameraMotion::NativeZ && SelectMotion(true,2)==CameraMotion::Build102,
+          "independent movement selection leaves the linked camera alone");
+    for(float scale : {.33f,1.f,2.f}) {
+        const V trim{.1f*scale,.03f*scale,.06f*scale};
+        for(float z : {1.7f,1.45f,2.15f,1.77f}) {
+            const V tracked{.13f*scale,-.04f*scale,z*scale};
+            const V offset{.06f*scale,-.03f*scale,1.f};
+            const auto native=EyePoint(tracked,EyeCorrection(CameraMotion::NativeXYZ,offset,.15f*scale),trim);
+            const auto height=EyePoint(tracked,EyeCorrection(CameraMotion::NativeZ,offset,.15f*scale),trim);
+            const auto legacy=EyePoint(tracked,EyeCorrection(CameraMotion::Build102,offset,.15f*scale),trim);
+            Check(!Dist(native,EyePoint(tracked,{},trim)),"native movement applies trim exactly once");
+            Check(height.z==native.z && height.x==legacy.x && height.y==legacy.y,
+                  "native height keeps jump and crouch while matching Build 102 XY");
+            Check(std::fabs(legacy.z-native.z-.15f*scale)<1e-5f,"Build 102 still applies elevation");
+        }
+    }
     const V walk{1.7f,-1.3f,-.31f}, filteredFloor{1,2,3};
     Check(Dist(CarryLean(walk,true),{0,0,-.31f})==0,"carry lock retains crouch beyond a metre");
     Check(Dist(CarryLean(walk,false),walk)==0,"unlocked carry retains room movement");

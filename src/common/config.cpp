@@ -1664,6 +1664,10 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_adaptive_chest);
             continue;
         }
+        if (!strcmp(key, "halo3_camera_motion")) {
+            g_config.halo3_camera_motion = std::clamp(atoi(val), 0, 2);
+            continue;
+        }
         if (!strcmp(key, "halo3_decoupled_hmd")) {
             ParseBoolSetting(key, val, g_config.halo3_decoupled_hmd);
             continue;
@@ -3794,6 +3798,8 @@ void ConfigSave()
     fprintf(f, "halo3_armor_down_cm = %d\n", int(g_config.halo3_armor_down_cm));
     fprintf(f, "halo3_adaptive_chest = %d\n", int(g_config.halo3_adaptive_chest));
     fprintf(f, "halo3_decoupled_hmd = %d\n", int(g_config.halo3_decoupled_hmd));
+    fprintf(f, "# Decoupled movement. 0 native XYZ, 1 native height, 2 Build 102.\n");
+    fprintf(f, "halo3_camera_motion = %d\n", g_config.halo3_camera_motion);
     fprintf(f, "halo3_look_down_cm = %d\n", g_config.halo3_look_down_cm);
     fprintf(f, "halo3_ragdoll_forward_cm = %d\n", g_config.halo3_ragdoll_forward_cm);
     fprintf(f, "halo3_follow_head = %d\n", int(g_config.halo3_follow_head));

@@ -113,6 +113,9 @@ struct JointProbe {
     h3_upper::V bind{};
 };
 struct PoseSample {
+    h3_upper::CameraMotion cameraMotion{};
+    float candidateZ{};
+    bool cameraApplied{};
     unsigned chestSteps{},chestStereo{};
     float chestPeak{},chestMismatch{};
     bool nativeAnimation{},nativePelvis{},nativeFallback{};
@@ -1003,14 +1006,21 @@ void ObserveNativeLegs() noexcept {
         const bool filter=halo3_chest::target==halo3_chest::Target::Color &&
             u.object==pair.seatUnit && pair.fpOnly && pair.legRegions==3 && pair.legMask==3;
         const unsigned count=unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix));
-        const bool bypass=!pair.sample.legMode || !pair.sample.legStrength;
+        const bool bypass=pair.sample.cameraMotion!=h3_upper::CameraMotion::Build102 ||
+                          !pair.sample.legMode || !pair.sample.legStrength;
         if(filter && bypass) pair.sample.nativeBypass=true;
-        const auto* layout=filter && !bypass ? &LearnLegLayout(original.data(),count,u) : nullptr;
-        const auto* animation=layout ? &AnimationPose(original,layout) : nullptr;
+        // The unfiltered baseline needs the same airborne probes. Validate
+        // directly against this upload without advancing any pose filter.
+        const auto* layout=filter ? &LearnLegLayout(original.data(),count,u) : nullptr;
+        const auto* animation=layout && !bypass ? &AnimationPose(original,layout) : nullptr;
         const auto& result=animation ? animation->pose : original;
         if(animation) std::memcpy(u.mapped,result.data(),u.bytes);
         if(!filter && halo3_chest::target!=halo3_chest::Target::Color) return;
-        if(animation && animation->layoutKey) {
+        halo3_avatar::PelvisFrame observed{};
+        bool rejected=false;
+        const bool identified=animation ? animation->layoutKey!=0 :
+            layout && NativeLayoutKey(*layout,original,observed,rejected)!=0;
+        if(identified) {
             auto& f=pair.sample;
             for(unsigned j=0;j<jointCount;++j) {
                 const unsigned i=layout->index[j];

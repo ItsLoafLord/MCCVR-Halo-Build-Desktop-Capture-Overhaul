@@ -78,6 +78,16 @@ void ReportIndependentPose() {
     float peakZ=0.f,peakView=-1.f,peakKnee=-1.f,peakFoot=-1.f;
     // Derive movement diagnostics from the existing pair buffer, off the render thread.
     unsigned comparisons=0,heldXY=0,largeNative=0,over2mm=0;
+    // Split mixed reporting windows by the camera actually used. All distances
+    // are step magnitudes, including intended motion, not jitter estimates.
+    struct CameraStats {
+        unsigned pairs{},skipped{},steps{},air{},pelvis{},bypassed{},vertical{};
+        float eyeXY{},eyeZ{},correctionXY{},correctionZ{},candidateZ{},hipStep{},airHipStep{};
+        unsigned hipReversals{};
+    } cameras[4]{};
+    static h3_upper::V priorHipStep{};
+    static bool priorHipValid=false;
+    constexpr const char* cameraNames[]{"linked","native-xyz","native-z","build102"};
     float peakNative=0,peakResidual=0,peakTrim=0,peakDraw=0,peakDt=0,peakFloor=0;
     unsigned fullAir=0,airSeen=0,airPartial=0;
     struct GripStats {unsigned air{},plan{},full{},partial{},root{};float peakEye{},peakRaw{},peakTravel{};};
@@ -118,6 +128,12 @@ void ReportIndependentPose() {
     static PoseSample last{};
     for(unsigned i=0;i<n;++i) {
         const auto& f=frames[i];
+        auto& camera=cameras[unsigned(f.cameraMotion)];
+        const bool compareHip=priorHipValid;
+        priorHipValid=false;
+        ++camera.pairs;
+        camera.skipped+=!f.cameraApplied;
+        camera.bypassed+=f.nativeBypass;
         const unsigned priorMask=previousMask;
         previousMask=0;
         anchored+=f.nativePelvis;
@@ -174,10 +190,40 @@ void ReportIndependentPose() {
             s.rootError=1000.f/f.scale*(std::max)(length(f.joints[0][0],f.target),length(f.joints[1][0],f.target));
         maxStereo=(std::max)(maxStereo,s.stereo);
         maxError=(std::max)(maxError,s.rootError);
-        if(f.dt>0 && f.nonce==last.nonce+1 && f.unit==last.unit && f.generation==last.generation &&
+        if(f.cameraApplied && last.cameraApplied && f.cameraMotion==last.cameraMotion &&
+           f.dt>0 && f.nonce==last.nonce+1 && f.unit==last.unit && f.generation==last.generation &&
            f.epoch==last.epoch && f.scale==last.scale && f.scale>0) {
             const float mm=1000.f/f.scale;
             const auto sub=h3_upper::SuitPose::Sub;
+            const auto eyeStep=sub(f.eye,last.eye);
+            const auto correction=sub(f.anchor,last.anchor);
+            ++camera.steps;
+            camera.eyeXY=(std::max)(camera.eyeXY,std::hypot(eyeStep.x,eyeStep.y)*mm);
+            camera.eyeZ=(std::max)(camera.eyeZ,std::fabs(eyeStep.z)*mm);
+            camera.correctionXY=(std::max)(camera.correctionXY,std::hypot(correction.x,correction.y)*mm);
+            camera.correctionZ=(std::max)(camera.correctionZ,std::fabs(correction.z)*mm);
+            if(f.stance && last.stance) {
+                ++camera.vertical;
+                camera.candidateZ=(std::max)(camera.candidateZ,std::fabs(f.candidateZ-last.candidateZ)*mm);
+            }
+            if((shared&last.seen[0]&last.seen[1]&1u) && !tuning) {
+                const auto d=sub(sub(f.joints[0][0],f.eye),sub(last.joints[0][0],last.eye));
+                const h3_upper::V hipDelta{d.x*mm,d.y*mm,d.z*mm};
+                const float hipStep=length(hipDelta,{});
+                if(compareHip && hipStep>5.f) {
+                    const float prior=length(priorHipStep,{});
+                    camera.hipReversals+=prior>5.f &&
+                        h3_upper::SuitPose::Dot(hipDelta,priorHipStep)<-.5f*hipStep*prior;
+                }
+                priorHipStep=hipDelta;
+                priorHipValid=true;
+                ++camera.pelvis;
+                camera.hipStep=(std::max)(camera.hipStep,hipStep);
+                if((f.phase==1 || f.phase==2) && (last.phase==1 || last.phase==2)) {
+                    ++camera.air;
+                    camera.airHipStep=(std::max)(camera.airHipStep,hipStep);
+                }
+            }
             if(f.nativeAnimation && last.nativeAnimation) {
                 const auto relativeStep=[&](h3_upper::V a,h3_upper::V b) {
                     return length(sub(a,f.origin),sub(b,last.origin))*mm;
@@ -298,6 +344,15 @@ void ReportIndependentPose() {
     }
     LOG("Halo 3 on-foot view: pairs=%u drawn=%u pelvis=%u FP writes (pairs)=%u root matches=%u dropped=%u",
         n,drawn,reconstructed,uploads,matched,poseLost.exchange(0));
+    for(unsigned i=0;i<4;++i) {
+        const auto& c=cameras[i];
+        if(c.pairs) LOG("Halo 3 camera comparison: mode=%s pairs/skipped/steps=%u/%u/%u native leg bypass=%u "
+            "peak mm eye XY/Z=%.2f/%.2f applied correction XY/Z=%.2f/%.2f "
+            "Build 102 Z correction steps/peak mm=%u/%.2f hip-to-eye steps all/air=%u/%u peak mm=%.2f/%.2f reversals=%u",
+            cameraNames[i],c.pairs,c.skipped,c.steps,c.bypassed,c.eyeXY,c.eyeZ,c.correctionXY,c.correctionZ,
+            c.vertical,c.vertical ? c.candidateZ : -1.f,c.pelvis,c.air,
+            c.pelvis ? c.hipStep : -1.f,c.air ? c.airHipStep : -1.f,c.hipReversals);
+    }
     if(comparisons)
         LOG("Halo 3 decoupled motion: steps=%u held simulation XY=%u native over 120mm=%u residual over 2mm=%u "
             "peak mm nativeXY/residualXY/trim/drawnXY/floorZ=%.2f/%.2f/%.2f/%.2f/%.2f max pair ms=%.2f",
@@ -354,10 +409,10 @@ void ReportIndependentPose() {
         if(f.drawn && f.scale>0) {
             const float mm=1000.f/f.scale;
             LOG("Halo 3 vertical: pair=%llu phase=%u stance=%u submitted=%u aim Z=%.3f "
-                "mm base-floor/render-floor/head/drop/correction/residual=%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",
+                "mm base-floor/render-floor/head/drop/correction/residual=%.2f/%.2f/%.2f/%.2f/%.2f/%.2f mode=%s",
                 f.nonce,f.phase,f.stance,unsigned(f.submittedRoot),f.pitch,
                 (f.base.z-f.floorZ)*mm,(f.renderZ-f.floorZ)*mm,(f.tracked.z-f.base.z)*mm,
-                f.dropZ<0 ? -1.f : f.dropZ*mm,f.anchor.z*mm,s.vertical);
+                f.dropZ<0 ? -1.f : f.dropZ*mm,f.anchor.z*mm,s.vertical,cameraNames[unsigned(f.cameraMotion)]);
         }
         LOG("Halo 3 view balance: pair=%llu dt ms=%.2f view to upload ms L/R=%.3f/%.3f mm head-local/trim/travel/view-local/XY residual="
             "%.2f/%.2f/%.2f/%.2f/%.2f masks L/R=%02X/%02X stereo/root error=%.2f/%.2f "
@@ -726,7 +781,8 @@ __declspec(noinline) bool Begin(const void* centerCamera, float* carriedOrigin) 
                 pair.seatUnit=unit;
                 pair.seatGeneration=generation;
 #if HALOMCCVR_RUST_IK
-                if(linked && (g_config.halo3_decoupled_hmd || g_config.halo3_vr_legs))
+                if(linked && (g_config.halo3_decoupled_hmd || g_config.halo3_vr_legs ||
+                   (g_config.arm_ik && !g_config.floating_hands && g_config.halo3_upright_torso)))
                     PrepareOnFoot(biped,centerCamera,scale,carriedOrigin,g_config.halo3_decoupled_hmd);
                 const bool independent=pair.independent;
                 if(linked && g_config.arm_ik && !g_config.floating_hands) {

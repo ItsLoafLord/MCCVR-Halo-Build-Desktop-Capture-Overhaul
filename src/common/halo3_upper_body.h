@@ -91,6 +91,20 @@ inline V EyePoint(V tracked,V delta,V trim) noexcept {
     return {tracked.x+delta.x+trim.x,tracked.y+delta.y+trim.y,tracked.z+delta.z+trim.z};
 }
 
+// ApplyHeadLook already supplied the headset basis and the locked/leaning
+// center eye. Only select which positional corrections precede user trim.
+enum class CameraMotion : unsigned { Linked, NativeXYZ, NativeZ, Build102 };
+inline CameraMotion SelectMotion(bool independent,int setting) noexcept {
+    if(!independent) return CameraMotion::Linked;
+    return setting==2 ? CameraMotion::Build102 :
+           setting==1 ? CameraMotion::NativeZ : CameraMotion::NativeXYZ;
+}
+inline V EyeCorrection(CameraMotion mode,V horizontal,float elevation) noexcept {
+    if(mode==CameraMotion::Build102) return {horizontal.x,horizontal.y,elevation};
+    if(mode==CameraMotion::NativeZ) return {horizontal.x,horizontal.y,0.f};
+    return {};
+}
+
 // Carry uses a third-person director, which can bypass on-foot recentering.
 // Game Z is vertical. Remove room travel before validating the lean radius.
 inline V CarryLean(V delta,bool locked) noexcept {
