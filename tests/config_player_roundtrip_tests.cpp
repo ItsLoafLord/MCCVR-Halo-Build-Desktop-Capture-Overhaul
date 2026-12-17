@@ -109,6 +109,8 @@ int main()
     g_config.visual_weapon_recoil_strength = 1.45f;
     g_config.scoped_visual_recoil_strength = 0.35f;
     g_config.halo3_gun_body=true;
+    g_config.halo3_leg_smoothing_mode=1;
+    g_config.halo3_leg_smoothing_strength=63;
     g_config.halo3_gun_leg_speed=86;
     g_config.halo3_gun_leg_deadzone_deg=6;
     g_config.halo3_gun_armor_speed=52;
@@ -185,6 +187,8 @@ int main()
     Check(g_config.grenade_throw_pitch_bias_deg > -7.6f && g_config.grenade_throw_pitch_bias_deg < -7.4f,
           "grenade_throw_pitch_bias_deg is remembered");
     Check(g_config.turn_disable_on_foot, "turn_disable_on_foot is remembered");
+    Check(g_config.halo3_leg_smoothing_mode==1 && g_config.halo3_leg_smoothing_strength==63,
+          "leg smoothing settings survive independently of body orientation");
     Check(g_config.halo3_gun_body && g_config.halo3_gun_leg_speed==86 &&
           g_config.halo3_gun_leg_deadzone_deg==6 && g_config.halo3_gun_armor_speed==52 &&
           g_config.halo3_gun_armor_deadzone_deg==4 && g_config.halo3_leg_deadzone_deg==19,
@@ -210,6 +214,8 @@ int main()
         std::fclose(legacy);
         ConfigLoad(path);
         Check(g_config.reclaimer_frame_generation==0 && !g_config.mcc_dlssg, "missing FG keys stay off");
+        Check(g_config.halo3_leg_smoothing_mode==2 && g_config.halo3_leg_smoothing_strength==100,
+              "legacy config selects improved pelvis tracking at full strength");
         Check(!g_config.halo3_gun_body && g_config.halo3_leg_deadzone_deg==23 &&
               g_config.halo3_gun_armor_speed==61 && g_config.halo3_gun_armor_deadzone_deg==3,
               "old config imports active headset zone and copies armor preferences");

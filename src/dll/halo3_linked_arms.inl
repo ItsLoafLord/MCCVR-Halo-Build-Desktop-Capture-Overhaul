@@ -597,6 +597,8 @@ unsigned BeginUpperBody(const uint8_t* biped,const void* camera,float x,float y,
             {(input.left.x+input.right.x)*.5f,(input.left.y+input.right.y)*.5f,
              (input.left.z+input.right.z)*.5f},true));
         pair.sample.nativeAnimation=true;
+        pair.sample.legMode=g_config.halo3_leg_smoothing_mode;
+        pair.sample.legStrength=g_config.halo3_leg_smoothing_strength;
     }
     pair.upperBody=pose;
     pair.upperDt=input.dt;

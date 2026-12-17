@@ -3659,6 +3659,16 @@ namespace
                 changed |= ImGui::Checkbox("Chest armor only", &g_config.halo3_linked_armor_only);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Hide the shared body mesh. Turn this off if the armor leaves gaps or disappears.");
+                if (!g_config.halo3_vr_legs) {
+                    const char* filters[]{"Native","Build 100","Improved Build 101"};
+                    changed |= Combo("Leg smoothing", &g_config.halo3_leg_smoothing_mode, filters, 3);
+                    if (g_config.halo3_leg_smoothing_mode)
+                        changed |= vr_menu::SliderInt("Leg smoothing strength", &g_config.halo3_leg_smoothing_strength, 0, 100, "%d%%");
+                    if (!g_config.halo3_decoupled_hmd || !g_config.halo3_upright_torso || !g_config.halo3_linked_armor_only)
+                        ImGui::TextWrapped("Leg smoothing needs Decoupled HMD camera, Upright VR torso and Chest armor only.");
+                    else
+                        ImGui::TextWrapped("Native or 0% leaves the leg animation untouched. Build 100 follows movement. Improved Build 101 tracks the pelvis when available.");
+                }
                 const char* modes[]{"Separate native body","Filter both (Build 89)","Native body only"};
                 int mode=int(halo3_chest::bodyMode.load(std::memory_order_relaxed));
                 if(Combo("Shadow comparison",&mode,modes,3))

@@ -116,6 +116,9 @@ struct PoseSample {
     unsigned chestSteps{},chestStereo{};
     float chestPeak{},chestMismatch{};
     bool nativeAnimation{},nativePelvis{},nativeFallback{};
+    int legMode=2,legStrength=100;
+    bool nativeBypass{},nativeMoving{};
+    unsigned toPelvis{},toMoving{},legBridges{},legRejects{},legRemaps{};
     h3_upper::V shoulder[2]{},plate{},rawJoint[jointCount]{};
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
@@ -311,6 +314,9 @@ bool LocalHeadEye() noexcept {
 // eye advances the filter. Subsequent passes use the same output for the pair.
 struct CarriedMeshPose {
     uint64_t layoutKey{};
+    uint64_t lastVerified{},bridgeStart{};
+    int legMode{};
+    bool rejected{};
     uint64_t epoch{};
     float scale{};
     bool legs{};
@@ -824,9 +830,12 @@ inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& 
 // Verified indices survive airborne divergence from the world bank. Never
 // substitute bank transforms for the submitted first-person animation.
 inline uint64_t NativeLayoutKey(const LegLayout& l,const halo3_avatar::GpuPose& raw,
-                                halo3_avatar::PelvisFrame& pelvis) noexcept {
+                                halo3_avatar::PelvisFrame& pelvis,bool& rejected) noexcept {
+    rejected=pair.sample.ambiguous!=0;
+    if(rejected) return 0;
     if(pair.sample.available!=allLegJoints || VerifiedJoints(l)!=allLegJoints ||
        !(pair.upperScale>0) || !std::isfinite(pair.upperScale)) return 0;
+    rejected=true;
     using Pose=h3_upper::SuitPose;
     uint64_t key=0;
     h3_upper::V hip{};
@@ -851,6 +860,7 @@ inline uint64_t NativeLayoutKey(const LegLayout& l,const halo3_avatar::GpuPose& 
         if(!(Pose::Dot(limb,limb)<2.56f*pair.upperScale*pair.upperScale)) return 0;
         key=(key<<6)|(l.index[j]+1u);
     }
+    rejected=false;
     return key;
 }
 
@@ -874,15 +884,42 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original,
         c.meshRegion==u.meshRegion && c.bytes==u.bytes;
     if (!same || c.nonce!=pair.nonce) {
         halo3_avatar::PelvisFrame pelvis{};
-        const auto key=layout ? NativeLayoutKey(*layout,original,pelvis) : 0;
+        auto& f=pair.sample;
+        bool rejected=false;
+        const auto key=layout && f.legMode==2 ? NativeLayoutKey(*layout,original,pelvis,rejected) : 0;
         if(layout) {
-            pair.sample.nativePelvis|=key!=0;
-            pair.sample.nativeFallback|=key==0;
+            f.nativePelvis|=key!=0;
+            f.nativeFallback|=f.legMode==2 && !key;
+            f.nativeMoving|=f.legMode==1;
+            f.legRejects+=rejected;
         }
-        const bool continuous=same && c.layoutKey==key && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=(pair.nativeAnimation ? 1u : 2u) &&
+        const bool adjacent=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=(pair.nativeAnimation ? 1u : 2u) &&
             (!pair.animationScale || (std::hypot(pair.eyeOrigin[0]-c.origin[0],pair.eyeOrigin[1]-c.origin[1])<.5f*pair.animationScale &&
              std::fabs(pair.eyeOrigin[2]-c.origin[2])<.5f*pair.animationScale)) &&
             pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
+        // Never reinterpret a moving-frame sample as a pelvis frame. Only
+        // the last displayed output can bridge a temporary verification gap.
+        // A different verified mapping, invalid pose or tuning mode starts clean.
+        const bool related=adjacent && (!layout || c.legMode==f.legMode);
+        const bool remap=related && key && c.lastVerified && key!=c.lastVerified;
+        const bool switched=related && layout && c.layoutKey!=key;
+        const bool safe=related && !rejected && !c.rejected && !remap;
+        if(switched) {
+            f.toPelvis+=key!=0;
+            f.toMoving+=!key;
+            f.legRemaps+=remap;
+            c.bridgeStart=safe ? c.timeUs : 0;
+        }
+        if(!safe || pair.timeUs-c.bridgeStart>=33333) c.bridgeStart=0;
+        const bool bridge=c.bridgeStart!=0;
+        if(bridge && switched) ++f.legBridges;
+        const float fade=bridge ? float(pair.timeUs-c.bridgeStart)/33333.f : 1.f;
+        const float movement[]{pair.eyeOrigin[0]-c.origin[0],pair.eyeOrigin[1]-c.origin[1],
+                               pair.eyeOrigin[2]-c.origin[2]};
+        const bool continuous=safe && !switched;
+        if(!safe || key) c.lastVerified=key;
+        c.rejected=rejected;
+        c.legMode=layout ? f.legMode : 0;
         if (!continuous) c.used=0;
         c.cursor=(c.cursor+1)%6;
         if(c.used<6) ++c.used;
@@ -909,14 +946,14 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original,
             ++frames;
         }
         for(size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone) {
-            if(key && bone==layout->index[0]) {
+            if(key && bone==layout->index[0] && !bridge) {
                 c.pose[bone]=original[bone];
                 continue;
             }
             auto result=original[bone];
             float total=0;
             const float zero[3]{};
-            for(unsigned i=frames;i>0;--i) {
+            for(unsigned i=(key && bone==layout->index[0]) ? 0u : frames;i>0;--i) {
                 const unsigned k=i-1;
                 const auto& sample=c.samples[(c.cursor+6-k)%6];
                 auto value=sample.raw[bone];
@@ -926,9 +963,20 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original,
                 total+=weights[k];
                 result=i==frames ? value : halo3_avatar::SmoothCarriedBone(result,value,zero,weights[k]/total);
             }
+            if(bridge) {
+                // After reacquisition both consecutive roots are trusted.
+                // Carry the previous display with the new root during the fade.
+                if(key && !switched) {
+                    const auto& prior=c.samples[(c.cursor+5)%6];
+                    const auto carried=pelvis.Carry(prior.pelvis,c.pose[bone]);
+                    result=halo3_avatar::SmoothCarriedBone(carried,result,zero,fade);
+                } else result=halo3_avatar::SmoothCarriedBone(c.pose[bone],result,movement,fade);
+            }
+            if(layout && f.legStrength<100 && (continuous || bridge))
+                result=halo3_avatar::SmoothCarriedBone(result,original[bone],zero,1.f-.01f*f.legStrength);
             c.pose[bone]=result;
         }
-        if(continuous && pair.nativeAnimation) {
+        if((continuous || bridge) && pair.nativeAnimation) {
             runtime.nativeLegs.fetch_add(1,std::memory_order_relaxed);
         } else if (continuous) {
             auto& samples=u.object==pair.seatUnit ? runtime.carriedBodySamples : runtime.carriedGunSamples;
@@ -955,10 +1003,12 @@ void ObserveNativeLegs() noexcept {
         const bool filter=halo3_chest::target==halo3_chest::Target::Color &&
             u.object==pair.seatUnit && pair.fpOnly && pair.legRegions==3 && pair.legMask==3;
         const unsigned count=unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix));
-        const auto* layout=filter ? &LearnLegLayout(original.data(),count,u) : nullptr;
-        const auto* animation=filter ? &AnimationPose(original,layout) : nullptr;
+        const bool bypass=!pair.sample.legMode || !pair.sample.legStrength;
+        if(filter && bypass) pair.sample.nativeBypass=true;
+        const auto* layout=filter && !bypass ? &LearnLegLayout(original.data(),count,u) : nullptr;
+        const auto* animation=layout ? &AnimationPose(original,layout) : nullptr;
         const auto& result=animation ? animation->pose : original;
-        if(filter) std::memcpy(u.mapped,result.data(),u.bytes);
+        if(animation) std::memcpy(u.mapped,result.data(),u.bytes);
         if(!filter && halo3_chest::target!=halo3_chest::Target::Color) return;
         if(animation && animation->layoutKey) {
             auto& f=pair.sample;

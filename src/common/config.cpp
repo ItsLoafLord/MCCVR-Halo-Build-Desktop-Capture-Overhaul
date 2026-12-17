@@ -1589,6 +1589,14 @@ void ConfigLoad(const wchar_t* path)
             ParseBoolSetting(key, val, g_config.halo3_vr_legs);
             continue;
         }
+        if (!strcmp(key, "halo3_leg_smoothing_mode")) {
+            g_config.halo3_leg_smoothing_mode = std::clamp(atoi(val), 0, 2);
+            continue;
+        }
+        if (!strcmp(key, "halo3_leg_smoothing_strength")) {
+            g_config.halo3_leg_smoothing_strength = std::clamp(atoi(val), 0, 100);
+            continue;
+        }
         if (!strcmp(key, "halo3_gun_body")) {
             hasBodySource=true;
             ParseBoolSetting(key, val, g_config.halo3_gun_body);
@@ -3766,6 +3774,9 @@ void ConfigSave()
     fprintf(f, "halo3_linked_arms = %d\n", int(g_config.halo3_linked_arms));
     fprintf(f, "halo3_upright_torso = %d\n", int(g_config.halo3_upright_torso));
     fprintf(f, "halo3_vr_legs = %d\n", int(g_config.halo3_vr_legs));
+    fprintf(f, "# Local H3 legs. 0 native, 1 Build 100, 2 improved Build 101. Strength 0-100.\n");
+    fprintf(f, "halo3_leg_smoothing_mode = %d\n", g_config.halo3_leg_smoothing_mode);
+    fprintf(f, "halo3_leg_smoothing_strength = %d\n", g_config.halo3_leg_smoothing_strength);
     fprintf(f, "halo3_gun_body = %d\n", int(g_config.halo3_gun_body));
     fprintf(f, "halo3_gun_leg_speed = %d\n", int(g_config.halo3_gun_leg_speed));
     fprintf(f, "halo3_gun_leg_deadzone_deg = %d\n", int(g_config.halo3_gun_leg_deadzone_deg));

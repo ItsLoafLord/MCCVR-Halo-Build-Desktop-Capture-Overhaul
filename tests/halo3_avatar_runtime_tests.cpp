@@ -479,9 +479,11 @@ int main() {
             pair.probes[j].skin.translation[2]=z;
             raw[6-j]={1,0,0,0,0,1,0,0,0,0,1,z};
         }
-        auto draw=[&](unsigned frame) {
+        auto draw=[&](unsigned frame,int mode=2,int strength=100,unsigned available=allLegJoints) {
             pair.sample={};
-            pair.sample.available=allLegJoints;
+            pair.sample.available=available;
+            pair.sample.legMode=mode;
+            pair.sample.legStrength=strength;
             pair.nonce=pair.sample.nonce=frame;
             pair.timeUs=14000ull*frame;
             pair.sample.dt=.014f;
@@ -496,6 +498,7 @@ int main() {
         Check(pair.sample.nativeFallback,"wait for three pairs to verify native layout");
         draw(803);
         Check(pair.sample.nativePelvis && !pair.sample.nativeFallback,"verified native layout selected");
+        Check(pair.sample.toPelvis==1 && pair.sample.legBridges==1,"one acquisition per stereo pair");
         pair.elevation.phase=2;
         for(auto& m:raw) m[3]=.12f;
         raw[3][3]+=.08f;
@@ -508,10 +511,41 @@ int main() {
         raw[6][3]=1.f;
         draw(805);
         Check(pair.sample.nativeFallback && skin==raw,"reject distant root and reset on fallback");
+        Check(pair.sample.legRejects==1 && pair.sample.toMoving==1 && !pair.sample.legBridges,
+              "implausible pelvis cannot borrow the last displayed pose");
         raw[6][3]=.12f;
         ++uploadScope.meshRegion;
         draw(806);
         Check(pair.sample.nativeFallback && skin==raw,"new mesh never inherits a verified pelvis");
+        pair.elevation.phase=0;
+        for(auto& m:raw) m[3]=0.f;
+        draw(807);draw(808);draw(809);draw(810);draw(811);
+        raw[3][3]=.09f;
+        draw(812,2,100,allLegJoints & ~(1u<<3));
+        Check(pair.sample.toMoving==1 && pair.sample.legBridges==1 &&
+              skin[3][3]>0.f && skin[3][3]<.09f,"missing knee bridges to moving frame");
+        raw[3][3]=0.f;
+        draw(813);draw(814);draw(815);
+        Check(pair.sample.toPelvis==1 && pair.sample.legBridges==1 && skin[3][3]>0.f,
+              "reacquisition carries displayed output without reusing unverified indices");
+        draw(816,1);
+        Check(pair.sample.nativeMoving && !pair.sample.nativePelvis && skin==raw,
+              "Build 100 starts fresh even with a verified pelvis");
+        raw[3][3]=.1f;
+        draw(817,1);
+        const float full=skin[3][3];
+        Check(full>0.f && full<.1f,"Build 100 moving filter active");
+        raw[3][3]=0.f;
+        draw(818,0);
+        Check(pair.sample.nativeBypass && skin==raw,"native bypass leaves both eyes untouched");
+        draw(819,1);
+        Check(skin==raw,"bypass broke old history");
+        raw[3][3]=.1f;
+        draw(820,1,50);
+        Check(std::fabs(skin[3][3]-(.1f+full)*.5f)<.00001f,"half smoothing mixes with native");
+        raw[3][3]=0.f;
+        draw(821,1,0);
+        Check(pair.sample.nativeBypass && skin==raw,"zero strength is exact bypass");
         halo3_chest::target=halo3_chest::Target::Unknown;
     }
     for(const uint32_t shared : {0x1AACu,0x1FA5u}) {

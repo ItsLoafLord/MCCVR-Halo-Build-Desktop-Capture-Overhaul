@@ -110,7 +110,9 @@ void ReportIndependentPose() {
         }
     };
     MotionStats motion[2]{};
-    unsigned anchored=0,fallback=0;
+    unsigned anchored=0,fallback=0,bypass=0,moving=0;
+    unsigned acquired=0,lost=0,bridged=0,rejected=0,remapped=0,measured=0;
+    float switchRaw=0,switchFinal=0;
     h3_upper::V previous[2][jointCount]{};
     unsigned previousMask=0;
     static PoseSample last{};
@@ -120,6 +122,20 @@ void ReportIndependentPose() {
         previousMask=0;
         anchored+=f.nativePelvis;
         fallback+=f.nativeFallback;
+        bypass+=f.nativeBypass;
+        moving+=f.nativeMoving;
+        acquired+=f.toPelvis;
+        lost+=f.toMoving;
+        bridged+=f.legBridges;
+        rejected+=f.legRejects;
+        remapped+=f.legRemaps;
+        const bool tuning=f.nativeAnimation && last.nativeAnimation &&
+            (f.legMode!=last.legMode || f.legStrength!=last.legStrength);
+        const bool transition=f.toPelvis || f.toMoving;
+        unsigned sampledJoints=0;
+        float beforeSwitch=0,afterSwitch=0;
+        if(f.nativeAnimation && (!last.nativeAnimation || tuning || f.nonce!=last.nonce+1))
+            LOG("Halo 3 leg settings: pair=%llu mode=%d strength=%d",f.nonce,f.legMode,f.legStrength);
         auto& s=steps[i];
         s={-1,-1,-1,-1,-1,-1};
         if(f.drawn && f.phase<4) ++phases[f.phase];
@@ -171,14 +187,18 @@ void ReportIndependentPose() {
                 platePeak=(std::max)(platePeak,relativeStep(f.plate,last.plate));
                 const unsigned valid=shared&last.seen[0]&last.seen[1];
                 if(valid) ++nativeSteps;
-                if((valid&1) && f.nativePelvis==last.nativePelvis &&
-                   f.nativeFallback==last.nativeFallback && f.dt<.05f) {
+                if((valid&1) && !tuning && f.dt<.05f) {
                     for(unsigned j=3;j<jointCount;++j) if(valid&(1u<<j)) {
+                        ++sampledJoints;
                         for(unsigned stage=0;stage<2;++stage) {
                             const auto* now=stage ? f.joints[0] : f.rawJoint;
                             const auto* prior=stage ? last.joints[0] : last.rawJoint;
                             const auto d=sub(sub(now[j],now[0]),sub(prior[j],prior[0]));
                             const h3_upper::V delta{d.x*mm,d.y*mm,d.z*mm};
+                            if(transition) {
+                                auto& peak=stage ? afterSwitch : beforeSwitch;
+                                peak=(std::max)(peak,length(delta,{}));
+                            }
                             motion[stage].Add(delta,previous[stage][j],(priorMask&(1u<<j))!=0);
                             previous[stage][j]=delta;
                         }
@@ -259,6 +279,15 @@ void ReportIndependentPose() {
             if(f.sampled && last.sampled && f.mesh==last.mesh && f.tag==last.tag && f.bytes==last.bytes)
                 s.skin=length(f.skin,last.skin)*mm;
         }
+        if(transition) {
+            measured+=sampledJoints!=0;
+            switchRaw=(std::max)(switchRaw,beforeSwitch);
+            switchFinal=(std::max)(switchFinal,afterSwitch);
+            LOG("Halo 3 leg switch: pair=%llu phase=%u to pelvis/moving=%u/%u blended=%u rejected/remap=%u/%u "
+                "joints=%u peak pelvis-relative mm before/after=%.2f/%.2f",
+                f.nonce,f.phase,f.toPelvis,f.toMoving,f.legBridges,f.legRejects,f.legRemaps,
+                sampledJoints,sampledJoints ? beforeSwitch : -1.f,sampledJoints ? afterSwitch : -1.f);
+        }
         if(s.hand>steps[peaks[0]].hand) peaks[0]=i;
         if(s.eye>steps[peaks[1]].eye) peaks[1]=i;
         if(s.skin>steps[peaks[2]].skin) peaks[2]=i;
@@ -291,7 +320,13 @@ void ReportIndependentPose() {
     if(legs || nativeSteps) LOG("Halo 3 native animation: filtered leg meshes=%llu chest=current "
         "stereo steps=%u peak relative mm joints before/after=%.2f/%.2f shoulders/torso pivot=%.2f/%.2f",
         legs,nativeSteps,rawPeak,filteredPeak,shoulderPeak,platePeak);
-    if(anchored || fallback) LOG("Halo 3 leg smoothing: pelvis/fallback pairs=%u/%u "
+    if(anchored || fallback || bypass || moving)
+        LOG("Halo 3 leg modes: bypass/build100/pelvis/fallback pairs=%u/%u/%u/%u "
+            "mesh switches to pelvis/moving=%u/%u blended=%u rejected/remap=%u/%u "
+            "measured switch pairs=%u peak mm before/after=%.2f/%.2f",
+            bypass,moving,anchored,fallback,acquired,lost,bridged,rejected,remapped,
+            measured,measured ? switchRaw : -1.f,measured ? switchFinal : -1.f);
+    if(anchored || fallback || bypass || moving) LOG("Halo 3 leg smoothing: pelvis/fallback pairs=%u/%u "
         "knee+foot steps=%u before/after held(<0.5mm)=%u/%u catchup(>20mm)=%u/%u "
         "reversals=%u/%u peak mm relative to pelvis=%.2f/%.2f",
         anchored,fallback,motion[0].steps,motion[0].held,motion[1].held,
