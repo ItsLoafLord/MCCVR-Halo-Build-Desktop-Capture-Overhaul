@@ -68,6 +68,20 @@ int main()
         Check(first[3]>.19f && first[3]<.21f && second[3]>.29f && second[3]<.31f,
               "carried pose advances on a frame with no new game animation sample");
         Check(SmoothCarriedBone(start,target,walking,.5f)==target, "walking moves the held pose with the eye");
+        PelvisFrame old{},now{};
+        const GpuMatrix turned{0,-1,0,.3f, 1,0,0,.2f, 0,0,1,.1f};
+        Check(old.Read(start,1.f) && now.Read(turned,1.f),"valid pelvis bases");
+        auto foot=start;
+        foot[3]=.1f;foot[11]=-.8f;
+        const auto moved=now.Carry(old,foot);
+        Check(moved[1]==-1 && moved[4]==1 && std::fabs(moved[3]-.3f)<1e-6f &&
+              std::fabs(moved[7]-.3f)<1e-6f && std::fabs(moved[11]+.7f)<1e-6f,
+              "pelvis translation, lift and turn carry the entire prior foot pose");
+        auto bad=start;
+        bad[0]=-1;
+        Check(!old.Read(bad,1.f) && !old.Read(start,2.f),"reject reflected or rescaled pelvis");
+        bad[3]=std::numeric_limits<float>::quiet_NaN();
+        Check(!old.Read(bad,1.f),"reject nonfinite origin");
         target[3]=10.f;
         Check(SmoothCarriedBone(start,target,stationary,.5f)==target, "teleport resets to the new pose");
     }

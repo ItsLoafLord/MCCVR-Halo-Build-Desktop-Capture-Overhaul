@@ -462,6 +462,58 @@ int main() {
         const auto& fresh=LearnLegLayout(m.data(),7,u);
         Check(!RebaseAirJoints(fresh,m,out,7),"no stale limb indices after recenter");
     }
+    {
+        SeatReset();
+        pair.headCamera=pair.leased=pair.nativeAnimation=pair.fpOnly=true;
+        pair.legRegions=pair.legMask=3;
+        pair.upperScale=pair.animationScale=1;
+        pair.legTag=uploadScope.model=401;
+        uploadScope.legs=true;
+        uploadScope.object=pair.seatUnit;
+        uploadScope.bytes=jointCount*sizeof(halo3_avatar::GpuMatrix);
+        halo3_chest::target=halo3_chest::Target::Color;
+        halo3_avatar::GpuPose raw{},skin{};
+        uploadScope.mapped=skin.data();
+        for(unsigned j=0;j<jointCount;++j) {
+            const float z=1.f-.1f*j;
+            pair.probes[j].skin.translation[2]=z;
+            raw[6-j]={1,0,0,0,0,1,0,0,0,0,1,z};
+        }
+        auto draw=[&](unsigned frame) {
+            pair.sample={};
+            pair.sample.available=allLegJoints;
+            pair.nonce=pair.sample.nonce=frame;
+            pair.timeUs=14000ull*frame;
+            pair.sample.dt=.014f;
+            pair.sample.nativeAnimation=true;
+            for(int eye : {1,0}) {
+                skin=raw;
+                g_stereoEye.store(eye);
+                ObserveNativeLegs();
+            }
+        };
+        draw(801);draw(802);
+        Check(pair.sample.nativeFallback,"wait for three pairs to verify native layout");
+        draw(803);
+        Check(pair.sample.nativePelvis && !pair.sample.nativeFallback,"verified native layout selected");
+        pair.elevation.phase=2;
+        for(auto& m:raw) m[3]=.12f;
+        raw[3][3]+=.08f;
+        draw(804);
+        Check(skin[6]==raw[6] && skin[3][3]>.12f && skin[3][3]<.20f &&
+              std::fabs(skin[0][3]-.12f)<.00001f,"current root with smoothed relative knee and carried foot");
+        Check(pair.sample.seen[0]==allLegJoints && pair.sample.seen[1]==allLegJoints &&
+              pair.sample.joints[0][3].x==pair.sample.joints[1][3].x &&
+              pair.sample.rawJoint[3].x==raw[3][3],"airborne probes survive bank divergence in both eyes");
+        raw[6][3]=1.f;
+        draw(805);
+        Check(pair.sample.nativeFallback && skin==raw,"reject distant root and reset on fallback");
+        raw[6][3]=.12f;
+        ++uploadScope.meshRegion;
+        draw(806);
+        Check(pair.sample.nativeFallback && skin==raw,"new mesh never inherits a verified pelvis");
+        halo3_chest::target=halo3_chest::Target::Unknown;
+    }
     for(const uint32_t shared : {0x1AACu,0x1FA5u}) {
         SeatReset();
         pair.chestOnly=pair.headCamera=pair.leased=true;pair.nonce=910;

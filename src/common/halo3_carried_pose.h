@@ -2,6 +2,37 @@
 #include "halo3_avatar_logic.h"
 
 namespace halo3_avatar {
+// Bring a historical skin matrix into the latest native pelvis frame. Both
+// pelvis matrices include the same inverse bind, which cancels in the delta.
+struct PelvisFrame {
+    float basis[9]{}, origin[3]{};
+    bool Read(const GpuMatrix& m,float scale) noexcept {
+        if(!(scale>.0001f) || !std::isfinite(scale)) return false;
+        float axes[9]{};
+        for(unsigned i=0;i<3;++i) {
+            origin[i]=m[4*i+3];
+            if(!std::isfinite(origin[i])) return false;
+            for(unsigned r=0;r<3;++r) axes[3*i+r]=m[4*r+i];
+            const auto* axis=axes+3*i;
+            if(!(std::fabs(math::Dot(axis,axis)-scale*scale)<.04f*scale*scale)) return false;
+        }
+        return Halo4NormalizeFloatingBasis(axes,basis);
+    }
+    GpuMatrix Carry(const PelvisFrame& old,const GpuMatrix& bone) const noexcept {
+        GpuMatrix out{};
+        for(unsigned c=0;c<4;++c) {
+            float v[3]{};
+            for(unsigned i=0;i<3;++i) v[i]=bone[4*i+c]-(c==3 ? old.origin[i] : 0.f);
+            for(unsigned k=0;k<3;++k) {
+                const float local=math::Dot(old.basis+3*k,v);
+                for(unsigned i=0;i<3;++i) out[4*i+c]+=basis[3*k+i]*local;
+            }
+        }
+        for(unsigned i=0;i<3;++i) out[4*i+3]+=origin[i];
+        return out;
+    }
+};
+
 // Packed world-space skinning rows. Follow the native pose between animation
 // updates, carrying the previous sample with the eye during locomotion.
 inline GpuMatrix SmoothCarriedBone(const GpuMatrix& previous, const GpuMatrix& target,

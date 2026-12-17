@@ -91,9 +91,35 @@ void ReportIndependentPose() {
         auto d=h3_upper::SuitPose::Sub(a,b);
         return std::sqrt(h3_upper::SuitPose::Dot(d,d));
     };
+    // Per-joint counts, in millimetres relative to the submitted pelvis.
+    // A hold is only a possible stall. Count the following jump separately.
+    struct MotionStats {
+        unsigned steps{},held{},catchups{},reversals{};
+        float peak{};
+        void Add(h3_upper::V delta,h3_upper::V prior,bool havePrior) noexcept {
+            using Pose=h3_upper::SuitPose;
+            const float d=std::sqrt(Pose::Dot(delta,delta));
+            if(!std::isfinite(d)) return;
+            ++steps;
+            peak=(std::max)(peak,d);
+            held+=d<.5f;
+            if(!havePrior) return;
+            const float p=std::sqrt(Pose::Dot(prior,prior));
+            catchups+=p<.5f && d>20.f;
+            reversals+=p>5.f && d>5.f && Pose::Dot(delta,prior)<-.5f*p*d;
+        }
+    };
+    MotionStats motion[2]{};
+    unsigned anchored=0,fallback=0;
+    h3_upper::V previous[2][jointCount]{};
+    unsigned previousMask=0;
     static PoseSample last{};
     for(unsigned i=0;i<n;++i) {
         const auto& f=frames[i];
+        const unsigned priorMask=previousMask;
+        previousMask=0;
+        anchored+=f.nativePelvis;
+        fallback+=f.nativeFallback;
         auto& s=steps[i];
         s={-1,-1,-1,-1,-1,-1};
         if(f.drawn && f.phase<4) ++phases[f.phase];
@@ -145,6 +171,20 @@ void ReportIndependentPose() {
                 platePeak=(std::max)(platePeak,relativeStep(f.plate,last.plate));
                 const unsigned valid=shared&last.seen[0]&last.seen[1];
                 if(valid) ++nativeSteps;
+                if((valid&1) && f.nativePelvis==last.nativePelvis &&
+                   f.nativeFallback==last.nativeFallback && f.dt<.05f) {
+                    for(unsigned j=3;j<jointCount;++j) if(valid&(1u<<j)) {
+                        for(unsigned stage=0;stage<2;++stage) {
+                            const auto* now=stage ? f.joints[0] : f.rawJoint;
+                            const auto* prior=stage ? last.joints[0] : last.rawJoint;
+                            const auto d=sub(sub(now[j],now[0]),sub(prior[j],prior[0]));
+                            const h3_upper::V delta{d.x*mm,d.y*mm,d.z*mm};
+                            motion[stage].Add(delta,previous[stage][j],(priorMask&(1u<<j))!=0);
+                            previous[stage][j]=delta;
+                        }
+                        previousMask|=1u<<j;
+                    }
+                }
                 for(unsigned k=0;k<jointCount;++k) if(valid&(1u<<k)) {
                     rawPeak=(std::max)(rawPeak,relativeStep(f.rawJoint[k],last.rawJoint[k]));
                     filteredPeak=(std::max)(filteredPeak,relativeStep(f.joints[0][k],last.joints[0][k]));
@@ -251,6 +291,12 @@ void ReportIndependentPose() {
     if(legs || nativeSteps) LOG("Halo 3 native animation: filtered leg meshes=%llu chest=current "
         "stereo steps=%u peak relative mm joints before/after=%.2f/%.2f shoulders/torso pivot=%.2f/%.2f",
         legs,nativeSteps,rawPeak,filteredPeak,shoulderPeak,platePeak);
+    if(anchored || fallback) LOG("Halo 3 leg smoothing: pelvis/fallback pairs=%u/%u "
+        "knee+foot steps=%u before/after held(<0.5mm)=%u/%u catchup(>20mm)=%u/%u "
+        "reversals=%u/%u peak mm relative to pelvis=%.2f/%.2f",
+        anchored,fallback,motion[0].steps,motion[0].held,motion[1].held,
+        motion[0].catchups,motion[1].catchups,motion[0].reversals,motion[1].reversals,
+        motion[0].peak,motion[1].peak);
     LOG("Halo 3 joint coverage: ready=%u both eyes nodes 0/1/2/4/5/7/8=%u/%u/%u/%u/%u/%u/%u "
         "unequal masks=%u ambiguous pairs=%u max mm stereo/root error=%.2f/%.2f",
         ready,both[0],both[1],both[2],both[3],both[4],both[5],both[6],oneEye,ambiguous,maxStereo,maxError);

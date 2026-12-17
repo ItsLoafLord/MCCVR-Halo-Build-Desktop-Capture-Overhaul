@@ -115,7 +115,7 @@ struct JointProbe {
 struct PoseSample {
     unsigned chestSteps{},chestStereo{};
     float chestPeak{},chestMismatch{};
-    bool nativeAnimation{};
+    bool nativeAnimation{},nativePelvis{},nativeFallback{};
     h3_upper::V shoulder[2]{},plate{},rawJoint[jointCount]{};
     unsigned phase{},stance{};
     float floorZ{},renderZ{},dropZ{},pitch{};
@@ -310,6 +310,7 @@ bool LocalHeadEye() noexcept {
 // Each entry belongs to an exact native mesh and equipped item. The first
 // eye advances the filter. Subsequent passes use the same output for the pair.
 struct CarriedMeshPose {
+    uint64_t layoutKey{};
     uint64_t epoch{};
     float scale{};
     bool legs{};
@@ -318,6 +319,7 @@ struct CarriedMeshPose {
     float origin[3]{};
     struct Sample {
         uint64_t us{};
+        halo3_avatar::PelvisFrame pelvis{};
         float eye[3]{};
         halo3_avatar::GpuPose raw{};
     } samples[6]{};
@@ -685,7 +687,7 @@ struct LegLayout {
     unsigned index[jointCount]{},hits[jointCount]{};
 };
 inline constexpr unsigned allLegJoints=(1u<<jointCount)-1;
-inline thread_local LegLayout legLayouts[16]{};
+inline thread_local LegLayout legLayouts[16]{},nativeLayouts[16]{};
 inline unsigned VerifiedJoints(const LegLayout& l) noexcept {
     unsigned mask=0;
     for(unsigned j=0;j<jointCount;++j)
@@ -732,8 +734,9 @@ struct AirPlan {
 inline thread_local AirPlan airPlan{};
 inline LegLayout& LearnLegLayout(const halo3_avatar::GpuMatrix* original,unsigned count,
                                  const UploadScope& u) noexcept {
-    auto* slot=legLayouts;
-    for(auto& entry:legLayouts) {
+    auto& layouts=pair.nativeAnimation ? nativeLayouts : legLayouts;
+    auto* slot=layouts;
+    for(auto& entry:layouts) {
         if(entry.model==u.model && entry.mesh==u.meshRegion && entry.bytes==u.bytes &&
            entry.unit==u.object && entry.generation==pair.seatGeneration &&
            entry.scale==pair.upperScale && entry.epoch==pair.sample.epoch) {
@@ -818,11 +821,45 @@ inline unsigned RebaseAirJoints(const LegLayout& l,const halo3_avatar::GpuPose& 
     return mask;
 }
 
+// Verified indices survive airborne divergence from the world bank. Never
+// substitute bank transforms for the submitted first-person animation.
+inline uint64_t NativeLayoutKey(const LegLayout& l,const halo3_avatar::GpuPose& raw,
+                                halo3_avatar::PelvisFrame& pelvis) noexcept {
+    if(pair.sample.available!=allLegJoints || VerifiedJoints(l)!=allLegJoints ||
+       !(pair.upperScale>0) || !std::isfinite(pair.upperScale)) return 0;
+    using Pose=h3_upper::SuitPose;
+    uint64_t key=0;
+    h3_upper::V hip{};
+    for(unsigned j=0;j<jointCount;++j) {
+        const auto& probe=pair.probes[j];
+        const auto& bone=raw[l.index[j]];
+        halo3_avatar::PelvisFrame frame{};
+        if(!frame.Read(bone,probe.skin.scale)) return 0;
+        const auto p=SkinPoint(bone,probe.bind);
+        if(!j) {
+            hip=p;
+            pelvis=frame;
+            const auto& m=probe.skin;
+            const auto b=probe.bind;
+            float d[3]{};
+            for(unsigned r=0;r<3;++r)
+                d[r]=m.translation[r]+m.scale*(m.rotation[r]*b.x+m.rotation[r+3]*b.y+m.rotation[r+6]*b.z);
+            const auto drift=Pose::Sub(hip,h3_upper::Read3(d));
+            if(!(Pose::Dot(drift,drift)<.45f*.45f*pair.upperScale*pair.upperScale)) return 0;
+        }
+        const auto limb=Pose::Sub(p,hip);
+        if(!(Pose::Dot(limb,limb)<2.56f*pair.upperScale*pair.upperScale)) return 0;
+        key=(key<<6)|(l.index[j]+1u);
+    }
+    return key;
+}
+
 // Only the private, mapped FP skin for this eye. Never write the source
 // skeleton, shared skin cache, controller pose, or simulation orientation.
 // One history per verified mesh. Integrate in the moving biped frame
 // before the current armor fit, so headset trim and aim are never delayed.
-CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
+CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original,
+                                const LegLayout* layout=nullptr) noexcept {
     const auto& u=uploadScope;
     CarriedMeshPose* slot=nullptr;
     for (auto& c : carriedMeshes) {
@@ -836,7 +873,13 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
         c.legs==u.legs && c.weapon==pair.carriedWeapon && c.object==u.object && c.model==u.model &&
         c.meshRegion==u.meshRegion && c.bytes==u.bytes;
     if (!same || c.nonce!=pair.nonce) {
-        const bool continuous=same && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=(pair.nativeAnimation ? 1u : 2u) &&
+        halo3_avatar::PelvisFrame pelvis{};
+        const auto key=layout ? NativeLayoutKey(*layout,original,pelvis) : 0;
+        if(layout) {
+            pair.sample.nativePelvis|=key!=0;
+            pair.sample.nativeFallback|=key==0;
+        }
+        const bool continuous=same && c.layoutKey==key && c.nonce && pair.nonce>c.nonce && pair.nonce-c.nonce<=(pair.nativeAnimation ? 1u : 2u) &&
             (!pair.animationScale || (std::hypot(pair.eyeOrigin[0]-c.origin[0],pair.eyeOrigin[1]-c.origin[1])<.5f*pair.animationScale &&
              std::fabs(pair.eyeOrigin[2]-c.origin[2])<.5f*pair.animationScale)) &&
             pair.timeUs>c.timeUs && pair.timeUs-c.timeUs<50000;
@@ -844,11 +887,13 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
         c.cursor=(c.cursor+1)%6;
         if(c.used<6) ++c.used;
         auto& latest=c.samples[c.cursor];
+        c.layoutKey=key;
+        latest.pelvis=pelvis;
         latest.us=pair.timeUs;
         std::memcpy(latest.eye,pair.eyeOrigin,sizeof(latest.eye));
         std::memcpy(latest.raw.data(),original.data(),u.bytes);
-        // All local meshes integrate the same 1/30 s interval in camera
-        // space. Midpoints between samples divide the interval. A held
+        // Integrate 1/30 s in the verified pelvis frame or the original
+        // moving view frame. Midpoints between samples divide the interval. A held
         // animation step advances every render even if the next key repeats.
         unsigned frames=0;
         float weights[6]{}, shifts[6][3]{};
@@ -864,13 +909,20 @@ CarriedMeshPose& AnimationPose(const halo3_avatar::GpuPose& original) noexcept {
             ++frames;
         }
         for(size_t bone=0;bone<u.bytes/sizeof(halo3_avatar::GpuMatrix);++bone) {
+            if(key && bone==layout->index[0]) {
+                c.pose[bone]=original[bone];
+                continue;
+            }
             auto result=original[bone];
             float total=0;
             const float zero[3]{};
             for(unsigned i=frames;i>0;--i) {
                 const unsigned k=i-1;
-                auto value=c.samples[(c.cursor+6-k)%6].raw[bone];
-                for(int j=0;j<3;++j) value[j*4+3]+=shifts[k][j];
+                const auto& sample=c.samples[(c.cursor+6-k)%6];
+                auto value=sample.raw[bone];
+                if(key) {
+                    if(k) value=pelvis.Carry(sample.pelvis,value);
+                } else for(int j=0;j<3;++j) value[j*4+3]+=shifts[k][j];
                 total+=weights[k];
                 result=i==frames ? value : halo3_avatar::SmoothCarriedBone(result,value,zero,weights[k]/total);
             }
@@ -902,10 +954,25 @@ void ObserveNativeLegs() noexcept {
         std::memcpy(original.data(),u.mapped,u.bytes);
         const bool filter=halo3_chest::target==halo3_chest::Target::Color &&
             u.object==pair.seatUnit && pair.fpOnly && pair.legRegions==3 && pair.legMask==3;
-        const auto& result=filter ? AnimationPose(original).pose : original;
+        const unsigned count=unsigned(u.bytes/sizeof(halo3_avatar::GpuMatrix));
+        const auto* layout=filter ? &LearnLegLayout(original.data(),count,u) : nullptr;
+        const auto* animation=filter ? &AnimationPose(original,layout) : nullptr;
+        const auto& result=animation ? animation->pose : original;
         if(filter) std::memcpy(u.mapped,result.data(),u.bytes);
         if(!filter && halo3_chest::target!=halo3_chest::Target::Color) return;
-        for(unsigned i=0;i<u.bytes/sizeof(halo3_avatar::GpuMatrix);++i)
+        if(animation && animation->layoutKey) {
+            auto& f=pair.sample;
+            for(unsigned j=0;j<jointCount;++j) {
+                const unsigned i=layout->index[j];
+                const auto bind=pair.probes[j].bind;
+                const auto raw=SkinPoint(original[i],bind);
+                const auto point=SkinPoint(result[i],bind);
+                if(!std::isfinite(raw.x+raw.y+raw.z+point.x+point.y+point.z)) continue;
+                if(!eye) f.rawJoint[j]=raw;
+                f.seen[eye]|=1u<<j;
+                f.joints[eye][j]=point;
+            }
+        } else for(unsigned i=0;i<count;++i)
             ObserveLegMatrix(original[i],result[i],eye);
         if(pair.poseClock && !pair.sample.firstWriteUs[eye])
             pair.sample.firstWriteUs[eye]=pair.poseClock();
